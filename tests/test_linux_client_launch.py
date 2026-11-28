@@ -63,18 +63,20 @@ def test_saved_renderer_reaches_proton_without_changing_translation_stack(
     assert command[:2] == [str(linux_installation.proton), 'run']
 
 
-@pytest.mark.parametrize('requested,has_dx12,expected', [
-    ('dx12', True, 'dx12'), ('dx11', True, 'dx11'), ('dx12', False, 'dx11'),
+@pytest.mark.parametrize('saved,preference,has_dx12,expected', [
+    ('dx12', 'auto', True, 'dx12'), ('dx11', 'auto', True, 'dx11'),
+    ('dx12', 'auto', False, 'dx11'), ('dx11', 'dx12', False, 'dx11'),
+    ('dx11', 'dx12', True, 'dx12'), ('dx12', 'dx11', True, 'dx11'),
 ])
 def test_selected_renderer_reaches_a_real_linux_probe_process(
-    prepared_launch, linux_installation, monkeypatch, tmp_path, requested, has_dx12, expected,
+    prepared_launch, linux_installation, monkeypatch, tmp_path, saved, preference, has_dx12, expected,
 ):
     request, _calls = prepared_launch
     monkeypatch.delenv('EVEJS_CLIENT_RENDERER', raising=False)
     monkeypatch.delenv('TRINITYPLATFORM', raising=False)
     config = linux_installation.root / 'tools/ClientSETUP/scripts/EvEJSConfig.bat'
     config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text(f'set "EVEJS_CLIENT_RENDERER={requested}"\n')
+    config.write_text(f'set "EVEJS_CLIENT_RENDERER={saved}"\n')
     renderer = linux_installation.client / 'bin64/_trinity_dx12.dll'
     if has_dx12:
         renderer.write_bytes(b'client renderer fixture')
@@ -90,7 +92,7 @@ def test_selected_renderer_reaches_a_real_linux_probe_process(
     linux_installation.proton.chmod(0o755)
     monkeypatch.setattr(linux_client.subprocess, 'Popen', _NATIVE_POPEN)
 
-    process = linux_client.perform_linux_client_launch(request)
+    process = linux_client.perform_linux_client_launch(replace(request, client_renderer=preference))
     try:
         assert process.wait(timeout=5) == 0
     finally:

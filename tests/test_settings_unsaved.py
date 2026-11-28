@@ -96,6 +96,28 @@ def test_settings_dirty_state_clears_only_after_load_or_successful_save(
     qapp.processEvents()
 
 
+def test_directx_selection_saves_and_reloads_for_the_next_launch(
+    qapp: QApplication, isolated_config: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.core import linux_installation
+    monkeypatch.setattr(linux_installation, "imported_settings", lambda _root: {})
+    page = SettingsPage()
+    combo = page.client_renderer_combo
+    assert combo.currentData() == "auto"
+
+    combo.setCurrentIndex(combo.findData("dx12"))
+    assert page.is_dirty()
+    page.save_settings()
+    assert config.load()["client_renderer"] == "dx12"
+
+    combo.setCurrentIndex(combo.findData("dx11"))
+    page.load_settings()
+    assert combo.currentText() == "DirectX 12"
+    assert not page.is_dirty()
+    page.deleteLater()
+    qapp.processEvents()
+
+
 def test_invalid_client_path_blocks_settings_save(
     qapp: QApplication,
     isolated_config: Path,

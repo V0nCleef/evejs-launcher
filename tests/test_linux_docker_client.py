@@ -73,7 +73,10 @@ def test_changed_docker_runtime_is_rejected(runtime):
         docker_client.require_docker_runtime(request, installation, inspector=inspector)
 
 
-def test_linux_docker_launch_uses_its_own_endpoint_scope_and_mod_backend(prepared_launch, tmp_path, monkeypatch):
+@pytest.mark.parametrize("renderer_preference,expected_renderer", [("auto", "dx12"), ("dx11", "dx11")])
+def test_linux_docker_launch_uses_its_own_endpoint_scope_and_mod_backend(
+    prepared_launch, tmp_path, monkeypatch, renderer_preference, expected_renderer,
+):
     from src.core import mod_api_runtime, mod_client_notifications
     from pathlib import Path
     request, calls = prepared_launch
@@ -83,7 +86,8 @@ def test_linux_docker_launch_uses_its_own_endpoint_scope_and_mod_backend(prepare
     _, _, _, context, probe = _fixture(compose_root)
     context = replace(context, game_port=28000, proxy_url='http://127.0.0.1:28002')
     request = replace(request, evejs_root=str(compose_root), linux_setup_root=original,
-                      launch_context=context, docker_auto_login_probe=probe, auto_login_enabled=False)
+                      launch_context=context, docker_auto_login_probe=probe, auto_login_enabled=False,
+                      client_renderer=renderer_preference)
     installation = linux_client.LinuxInstallation.load(original)
     (installation.client / 'bin64/_trinity_dx12.dll').write_bytes(b'renderer fixture')
     for root, selected in ((Path(original), 'dx11'), (compose_root, 'dx12')):
@@ -104,7 +108,7 @@ def test_linux_docker_launch_uses_its_own_endpoint_scope_and_mod_backend(prepare
     assert len(checks) == 2
     assert '/port:28000' in calls[0][0]
     assert calls[0][1]['env']['HTTP_PROXY'] == 'http://127.0.0.1:28002'
-    assert calls[0][1]['env']['TRINITYPLATFORM'] == 'dx12'
+    assert calls[0][1]['env']['TRINITYPLATFORM'] == expected_renderer
     assert mods[0][0][0] == str(compose_root)
     assert mods[0][1]['backend'] == 'docker'
     assert notifications[0]['backend'] == 'docker'

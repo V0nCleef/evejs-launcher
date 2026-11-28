@@ -558,6 +558,7 @@ def _prepare_and_spawn_client(request: ClientLaunchRequest) -> LaunchedProcess:
         launch_context=request.launch_context,
         auto_login=auto_login,
         hide_console=request.hide_console,
+        renderer_preference=request.client_renderer,
         **({"offline_client_sentry_dsn": offline_client_sentry_dsn} if offline_client_sentry_dsn else {}),
         **({"docker_mod_operation": request.docker_mod_operation} if request.docker_mod_operation is not None else {}),
         auto_login_server_password_bypass_verified=(
@@ -7189,6 +7190,7 @@ class MainWindow(QMainWindow):
             docker_auto_login_probe=docker_auto_login_probe,
             require_account_creation=new_account_requested,
             linux_setup_root=str(self._cfg.get("linux_setup_root", "")),
+            client_renderer=self._cfg.get("client_renderer", "auto"),
             docker_mod_operation=(self._mod_coordinator._context() if getattr(self, "_mod_coordinator", None) is not None
                                   and self._docker_managed() else None),
             overview_bridge=overview_bridge,

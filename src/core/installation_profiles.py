@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import uuid
 
+from .client_renderer import CLIENT_RENDERER_PREFERENCES
 
 WORLD_DEFAULTS = {
     "evejs_root": "", "client_path": "", "runtime_backend": "native",
@@ -16,7 +17,7 @@ WORLD_DEFAULTS = {
     "server_mode": "modded", "server_start_preference": "ask",
     "auto_start_server": False, "auto_start_market": False,
     "auto_login_enabled": True, "stagger_delay_sec": 3,
-    "client_settings_mode": "separate", "shared_settings_folder": "",
+    "client_settings_mode": "separate", "client_renderer": "auto", "shared_settings_folder": "",
     "shared_settings_source": {}, "hidden_characters": [],
     "hide_test_characters": True, "never_hide_characters": [],
     "hidden_character_ids": [], "never_hide_character_ids": [],
@@ -62,6 +63,7 @@ def _settings(values):
     for key, options in (("runtime_backend", {"native","docker_compose"}),
                          ("docker_control_policy", {"managed","connect_only"}),
                          ("client_settings_mode", {"shared","separate"}),
+                         ("client_renderer", CLIENT_RENDERER_PREFERENCES),
                          ("server_mode", {"modded","vanilla"})):
         if result[key] not in options:
             result[key] = WORLD_DEFAULTS[key]

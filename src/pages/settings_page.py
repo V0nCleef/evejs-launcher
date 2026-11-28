@@ -426,6 +426,18 @@ class SettingsPage(QWidget):
         launch_form = QFormLayout(launch_box)
         launch_form.setSpacing(10)
 
+        self.client_renderer_combo = ScrollSafeComboBox()
+        self.client_renderer_combo.addItem("Auto (EveJS default)", "auto")
+        self.client_renderer_combo.addItem("DirectX 11", "dx11")
+        self.client_renderer_combo.addItem("DirectX 12", "dx12")
+        renderer_help = (
+            "Applies the next time you launch a client. DirectX 12 falls back to DirectX 11 "
+            "if the copied client has no DirectX 12 renderer."
+        )
+        set_translatable_tooltip(self.client_renderer_combo, renderer_help)
+        set_translatable_accessible_description(self.client_renderer_combo, renderer_help)
+        launch_form.addRow("DirectX version", self.client_renderer_combo)
+
         self.stagger_delay_spin = ScrollSafeSpinBox()
         self.stagger_delay_spin.setRange(0, 30)
         self.stagger_delay_spin.setSuffix(" s")
@@ -1359,6 +1371,7 @@ class SettingsPage(QWidget):
         )
         self.proxy_url_edit.setText(str(cfg.get("proxy_url", "")))
         self._set_combo_data(self.client_settings_mode_combo, cfg.get("client_settings_mode", "separate"))
+        self._set_combo_data(self.client_renderer_combo, cfg.get("client_renderer", "auto"))
         self._populate_shared_profile_choices(cfg.get("shared_settings_source", {}))
         # Retain older folder imports for migration without exposing another
         # user decision or treating an unavailable legacy path as a save error.
@@ -1572,6 +1585,7 @@ class SettingsPage(QWidget):
             **({"linux_setup_root": self.linux_setup_root_edit.text().strip()}
                if hasattr(self, "linux_setup_root_edit") else {}),
             "client_settings_mode": self.client_settings_mode_combo.currentData() or "separate",
+            "client_renderer": self.client_renderer_combo.currentData() or "auto",
             "shared_settings_folder": self._legacy_shared_settings_folder,
             "shared_settings_source": self._selected_shared_profile_source(),
             "proxy_url": self.proxy_url_edit.text().strip(),

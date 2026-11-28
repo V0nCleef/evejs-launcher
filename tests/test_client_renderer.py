@@ -179,13 +179,41 @@ def test_renderer_reaches_final_spawn_for_both_backends(spawn_boundary, backend,
     assert f"effective={expected}" in caplog.text
 
 
-def test_missing_renderer_falls_back_before_spawn(spawn_boundary, caplog):
+@pytest.mark.parametrize("preference", ["auto", "dx12"])
+def test_missing_renderer_falls_back_before_spawn(spawn_boundary, caplog, preference):
     root, tq, captured = spawn_boundary
     _config(root, "set EVEJS_CLIENT_RENDERER=dx12\n")
     (tq / "bin64" / "_trinity_dx12.dll").unlink()
-    launcher.launch_client(str(root), tq, client_path=str(tq))
+    launcher.launch_client(str(root), tq, client_path=str(tq), renderer_preference=preference)
     assert captured["spawned"][0][1]["TRINITYPLATFORM"] == "dx11"
     assert "_trinity_dx12.dll is missing" in caplog.text
+
+
+@pytest.mark.parametrize("backend", ["native", "docker"])
+@pytest.mark.parametrize("preference,saved", [("dx11", "dx12"), ("dx12", "dx11")])
+def test_explicit_renderer_reaches_windows_spawn(spawn_boundary, backend, preference, saved):
+    root, tq, captured = spawn_boundary
+    _config(root, f"set EVEJS_CLIENT_RENDERER={saved}\n")
+    context = launcher.ClientLaunchContext.native()
+    if backend == "docker":
+        context = replace(context, target_identity="docker:fixture", game_port=32600, proxy_url="http://127.0.0.1:32602")
+
+    launcher.launch_client(str(root), tq, client_path=str(tq), launch_context=context,
+                           renderer_preference=preference)
+
+    assert captured["spawned"][0][1]["TRINITYPLATFORM"] == preference
+    assert captured["prepared_backend"] == backend
+
+
+def test_explicit_renderer_conflict_keeps_installed_dlss5_protected(spawn_boundary):
+    root, tq, captured = spawn_boundary
+    captured["installed"] = {"TRINITYPLATFORM": "dx12", "EVEJS_DLSS5": "on"}
+    with pytest.raises(ValueError, match="DirectX selection conflicts with a client mod"):
+        launcher.launch_client(str(root), tq, client_path=str(tq), renderer_preference="dx11")
+    assert captured["spawned"] == []
+
+    launcher.launch_client(str(root), tq, client_path=str(tq), renderer_preference="dx12")
+    assert captured["spawned"][0][1]["TRINITYPLATFORM"] == "dx12"
 
 
 def test_invalid_preference_does_not_spawn_and_notifies_prepared_mods(spawn_boundary):

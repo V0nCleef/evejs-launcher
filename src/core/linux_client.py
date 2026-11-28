@@ -465,6 +465,7 @@ def perform_linux_client_launch(request):
             mod_environment = {key.upper(): value for key, value in public_mods.environment.items()}
             configure_client_renderer(
                 request.evejs_root, exe.parent, env,
+                preference=request.client_renderer,
                 override=mod_environment.get('TRINITYPLATFORM'),
             )
             wait_for_client_endpoints(request.launch_context)

@@ -483,6 +483,7 @@ def launch_client(
     pre_spawn_check: Callable[[], None] | None = None,
     shared_settings: SharedClientSettings | None = None,
     hide_console: bool = False,
+    renderer_preference: str = "auto",
     offline_client_sentry_dsn: str | None = None,
     docker_mod_operation=None,
 ) -> subprocess.Popen:
@@ -502,6 +503,8 @@ def launch_client(
             launcher-patched client.
         hide_console: Suppress the client's debug console using its native
             switch when supported, independently of automatic login.
+        renderer_preference: Use Auto's stock resolver or explicitly request
+            DirectX 11 or DirectX 12 for this client.
 
     Returns:
         subprocess.Popen for the launched process.
@@ -606,6 +609,7 @@ def launch_client(
             mod_environment = {key.upper(): value for key, value in public_mods.environment.items()}
             renderer = configure_client_renderer(
                 evejs_root, exe.parent, env,
+                preference=renderer_preference,
                 override=dlss5_environment.get("TRINITYPLATFORM")
                 if dlss5_environment else mod_environment.get("TRINITYPLATFORM"),
                 override_source="installed DLSS5" if dlss5_environment else "client mod",

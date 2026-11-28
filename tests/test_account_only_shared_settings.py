@@ -46,6 +46,7 @@ def test_account_only_launch_uses_real_isolated_profile_preparation(
     cfg = {
         "evejs_root": str(tmp_path / "EveJS"), "client_path": str(client),
         "auto_login_enabled": auto_login_enabled, "client_settings_mode": "shared",
+        "client_renderer": "dx12",
         "shared_settings_folder": str(shared_folder),
         "shared_settings_source": {
             "username": "source-account", "account_id": 11,
@@ -66,6 +67,7 @@ def test_account_only_launch_uses_real_isolated_profile_preparation(
     assert request.shared_settings_source is None
     assert request.auto_login_enabled is auto_login_enabled
     assert request.hide_console is True
+    assert request.client_renderer == "dx12"
 
     monkeypatch.setattr(application, "wait_for_client_endpoints", lambda _context: None)
     monkeypatch.setattr(application, "inspect_client_auto_login_capability",
@@ -103,6 +105,7 @@ def test_account_only_launch_uses_real_isolated_profile_preparation(
         else:
             assert intent is None
         assert spawn.call_args.kwargs["hide_console"] is True
+        assert spawn.call_args.kwargs["renderer_preference"] == "dx12"
         spawn.call_args.kwargs["pre_spawn_check"]()
         endpoint_check.assert_called_once_with(request.launch_context)
     finally:

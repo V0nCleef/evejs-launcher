@@ -9,6 +9,7 @@ from pathlib import Path
 from .discovery import _find_batch_assignment, _read_batch_text
 
 
+CLIENT_RENDERER_PREFERENCES = ("auto", "dx11", "dx12")
 _VARIABLES = ("EVEJS_CLIENT_RENDERER", "TRINITYPLATFORM")
 _CONFIG_PATHS = (
     "tools/ClientSETUP/scripts/EvEJSConfig.bat",
@@ -52,16 +53,26 @@ def resolve_client_renderer(
     binary_directory: Path,
     environment: Mapping[str, str],
     *,
+    preference: str = "auto",
     override: str | None = None,
     override_source: str = "client mod",
 ) -> ClientRenderer:
     """Mirror Play.bat's saved/inherited preference and missing-DX12 fallback.
 
-    An already installed graphics integration can supply its existing explicit
-    override. That path remains independent of server configuration and journals.
-    No config, client binary or saved profile is written by this resolver.
+    A launcher preference overrides stock config and the inherited environment.
+    A graphics integration's explicit renderer requirement must also be met.
     """
-    if override is not None:
+    if preference not in CLIENT_RENDERER_PREFERENCES:
+        raise ValueError("The launcher renderer preference must be Auto, DirectX 11 or DirectX 12.")
+    if preference != "auto":
+        if override is not None and override.strip().casefold() != preference:
+            raise ValueError(
+                "The DirectX selection conflicts with a client mod. "
+                "Choose Auto under Settings → Launch or disable the conflicting mod."
+            )
+        requested = preference
+        source = "launcher setting"
+    elif override is not None:
         requested = override.strip().casefold()
         source = override_source
     else:
@@ -91,13 +102,14 @@ def configure_client_renderer(
     binary_directory: Path,
     environment: dict[str, str],
     *,
+    preference: str = "auto",
     override: str | None = None,
     override_source: str = "client mod",
 ) -> ClientRenderer:
     """Apply the same choice to the Windows or Proton child environment."""
     renderer = resolve_client_renderer(
         evejs_root, binary_directory, environment,
-        override=override, override_source=override_source,
+        preference=preference, override=override, override_source=override_source,
     )
     # Wine and Windows consume one canonical key, including when a mod used
     # different casing. Do not mutate the launcher's own process environment.

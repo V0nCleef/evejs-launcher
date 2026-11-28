@@ -2,6 +2,10 @@
 
 ## Changelog
 
+## v1.0.104 - 2026-11-28
+- Choose Auto, DirectX 11, or DirectX 12 under Settings → Launch. The choice is saved per installation and applies on the next EVE client launch on Windows and Linux through Proton. Thanks to PhaseChange for requesting it. 🫡
+- Keep the existing DX11 fallback when the copied client lacks its DX12 renderer. Report a conflict when a client mod requires a different renderer.
+
 ## v1.0.103 - 2026-11-28
 - Allow removal of disabled Native-only loader mods from Managed Docker when no removal helper is required. Undo Removal keeps the loader disabled.
 - Review missing mod registrations from the Mods page and clear them after confirmation. Keep an exact registry backup and preserve real recovery copies.

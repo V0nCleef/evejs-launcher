@@ -10,6 +10,7 @@ import tempfile
 
 from .i18n import normalize_language
 from .core.host import IS_LINUX, config_directory
+from .core.client_renderer import CLIENT_RENDERER_PREFERENCES
 from .core.installation_profiles import ensure_profiles, sync_active_profile, InstallationProfileError
 
 log = logging.getLogger(__name__)
@@ -22,6 +23,7 @@ DEFAULT_CONFIG = {
     "evejs_root": "",
     "client_path": "",
     "client_settings_mode": "separate",
+    "client_renderer": "auto",
     "shared_settings_folder": "",  # Blank uses the launcher-managed SharedSettings folder.
     "shared_settings_source": {},  # Explicit character/account settings template.
     "proxy_url": "http://127.0.0.1:26002",
@@ -132,6 +134,8 @@ def _migrate(stored: dict) -> dict:
     migrated["client_settings_mode"] = (
         "shared" if migrated.get("client_settings_mode") == "shared" else "separate"
     )
+    if migrated.get("client_renderer") not in CLIENT_RENDERER_PREFERENCES:
+        migrated["client_renderer"] = DEFAULT_CONFIG["client_renderer"]
     migrated["shared_settings_folder"] = _string_setting(migrated.get("shared_settings_folder"))
     migrated["shared_settings_source"] = normalize_shared_settings_source(migrated.get("shared_settings_source"))
     preference = migrated.get("server_start_preference")

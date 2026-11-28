@@ -1,6 +1,26 @@
 """Shared-client-settings controls and launch diagnostics in every UI language."""
 LANGUAGES = ("zh_CN", "ja", "ko", "fr", "de", "nl", "ru")
 _ROWS = {
+    "DirectX version": ("DirectX 版本", "DirectX バージョン", "DirectX 버전", "Version de DirectX", "DirectX-Version", "DirectX-versie", "Версия DirectX"),
+    "Auto (EveJS default)": ("自动（EveJS 默认）", "自動（EveJS の既定値）", "자동 (EveJS 기본값)", "Auto (réglage EveJS)", "Automatisch (EveJS-Standard)", "Automatisch (EveJS-standaard)", "Авто (настройка EveJS)"),
+    "Applies the next time you launch a client. DirectX 12 falls back to DirectX 11 if the copied client has no DirectX 12 renderer.": (
+        "下次启动客户端时生效。如果复制的客户端没有 DirectX 12 渲染器，将使用 DirectX 11。",
+        "次のクライアント起動時に適用されます。コピーしたクライアントに DirectX 12 レンダラーがなければ、DirectX 11 を使用します。",
+        "다음 클라이언트 실행 시 적용됩니다. 복사한 클라이언트에 DirectX 12 렌더러가 없으면 DirectX 11을 사용합니다.",
+        "S’applique au prochain lancement du client. Si le client copié ne contient pas le moteur de rendu DirectX 12, DirectX 11 est utilisé.",
+        "Gilt beim nächsten Start des Clients. Fehlt in der Client-Kopie der DirectX-12-Renderer, wird DirectX 11 verwendet.",
+        "Geldt bij de volgende start van de client. Als de gekopieerde client geen DirectX 12-renderer heeft, wordt DirectX 11 gebruikt.",
+        "Применяется при следующем запуске клиента. Если в копии клиента нет рендерера DirectX 12, используется DirectX 11.",
+    ),
+    "The DirectX selection conflicts with a client mod. Choose Auto under Settings → Launch or disable the conflicting mod.": (
+        "所选 DirectX 版本与客户端模组冲突。请在设置 → 启动中选择自动，或禁用冲突的模组。",
+        "選択した DirectX バージョンがクライアントモッドと競合します。「設定 → 起動」で自動を選ぶか、競合するモッドを無効にしてください。",
+        "선택한 DirectX 버전이 클라이언트 모드와 충돌합니다. 설정 → 실행에서 자동을 선택하거나 충돌하는 모드를 비활성화하세요.",
+        "La version de DirectX choisie est incompatible avec un mod client. Sélectionnez Auto dans Paramètres → Lancement ou désactivez le mod en conflit.",
+        "Die gewählte DirectX-Version steht mit einem Client-Mod in Konflikt. Wähle in Einstellungen → Start die Option Automatisch oder deaktiviere den betreffenden Mod.",
+        "De gekozen DirectX-versie conflicteert met een clientmod. Kies Automatisch onder Instellingen → Starten of schakel de betreffende mod uit.",
+        "Выбранная версия DirectX конфликтует с клиентским модом. Выберите «Авто» в разделе «Настройки → Запуск» или отключите конфликтующий мод.",
+    ),
     "Shared profile:": ("共享配置：", "共有プロファイル：", "공유 프로필:", "Profil partagé :", "Gemeinsames Profil:", "Gedeeld profiel:", "Общий профиль:"),
     "First character launched (automatic)": ("首次启动的角色（自动）", "最初に起動したキャラクター（自動）", "처음 실행한 캐릭터 (자동)", "Premier personnage lancé (automatique)", "Erster gestarteter Charakter (automatisch)", "Eerst gestarte personage (automatisch)", "Первый запущенный персонаж (автоматически)"),
     "Choose a character profile": ("选择角色配置", "キャラクターのプロファイルを選択", "캐릭터 프로필 선택", "Choisir un profil de personnage", "Charakterprofil auswählen", "Kies een personageprofiel", "Выберите профиль персонажа"),

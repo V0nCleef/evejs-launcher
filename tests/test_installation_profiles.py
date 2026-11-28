@@ -63,11 +63,16 @@ def test_config_persistence_captures_active_world_and_preserves_others(tmp_path,
     monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "config.json")
     cfg = ensure_profiles(config._default_config())
     cfg["evejs_root"] = "normal"
+    cfg["client_renderer"] = "dx11"
     cfg = add_profile(sync_active_profile(cfg), "Ironman", {"evejs_root": "ironman"})
     config.save(cfg)
     loaded = config.load()
     loaded = select_profile(loaded, loaded["installation_profiles"][-1]["id"])
+    assert loaded["client_renderer"] == "auto"
+    loaded["client_renderer"] = "dx12"
     loaded["game_port"] = 26123
     config.save(loaded)
     assert config.load()["game_port"] == 26123
+    assert config.load()["client_renderer"] == "dx12"
+    assert select_profile(config.load(), "default")["client_renderer"] == "dx11"
     assert select_profile(config.load(), "default")["evejs_root"] == "normal"
