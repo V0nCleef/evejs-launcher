@@ -107,6 +107,13 @@ def load_mod_inventory(root: str) -> ModInventory:
         quarantined = tuple(record for record in records if record.status == "quarantined")
         pending = any(record.transaction is not None for record in records)
         moved_mod_notice = _moved_mod_notice(root, records, mods)
+        if moved_mod_notice and not (pending or update_pending):
+            try:
+                registry_repair_preview = packages.registry_repair_preview()
+            except (OSError, ValueError, RuntimeError):
+                # Missing files with recovery state remain visible in the
+                # notice and cannot be forgotten from the inventory.
+                pass
         for mod in mods:
             if packages.can_manage(mod):
                 removable.add(folder_key(mod))

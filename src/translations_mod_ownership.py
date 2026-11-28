@@ -2,6 +2,50 @@
 LANGUAGE_CODES = ('zh_CN', 'ja', 'ko', 'fr', 'de', 'nl', 'ru')
 
 _PHRASES = {
+    'Missing mod folders': (
+        '缺少模组文件夹', '見つからないモッドフォルダー', '누락된 모드 폴더',
+        'Dossiers de mods manquants', 'Fehlende Mod-Ordner', 'Ontbrekende modmappen', 'Отсутствующие папки модов',
+    ),
+    'Some loader folders were removed outside the launcher. Review which registrations to clear.': (
+        '部分加载器模组文件夹已在启动器外移除。请检查要清除的注册记录。',
+        '一部のローダーモッドのフォルダーがランチャーの外で削除されました。削除する登録を確認してください。',
+        '일부 로더 모드 폴더가 런처 외부에서 삭제되었습니다. 지울 등록을 확인하세요.',
+        'Certains dossiers de mods à chargeur ont été supprimés en dehors du lanceur. Vérifiez les enregistrements à effacer.',
+        'Einige Loader-Mod-Ordner wurden außerhalb des Launchers entfernt. Prüfe, welche Einträge gelöscht werden sollen.',
+        'Sommige loadermappen zijn buiten de launcher verwijderd. Controleer welke registraties je wilt wissen.',
+        'Некоторые папки загрузчиков модов удалены вне лаунчера. Проверьте, какие записи нужно очистить.',
+    ),
+    'Review missing mods': (
+        '检查缺失的模组', '見つからないモッドを確認', '누락된 모드 확인',
+        'Vérifier les mods manquants', 'Fehlende Mods prüfen', 'Ontbrekende mods bekijken', 'Проверить отсутствующие моды',
+    ),
+    'Review missing mod registrations. An exact backup is kept.': (
+        '检查缺失模组的注册记录。将保留完全一致的备份。',
+        '見つからないモッドの登録を確認します。元の内容の完全なバックアップが保存されます。',
+        '누락된 모드의 등록을 확인합니다. 원본과 동일한 백업을 보관합니다.',
+        'Vérifiez les enregistrements des mods manquants. Une sauvegarde exacte est conservée.',
+        'Prüfe die Einträge für fehlende Mods. Eine exakte Sicherung wird aufbewahrt.',
+        'Bekijk de registraties van ontbrekende mods. Een exacte reservekopie blijft bewaard.',
+        'Проверьте записи об отсутствующих модах. Точная резервная копия сохраняется.',
+    ),
+    'Clear registrations for {count} missing mod folders?\n\n{folders}\n\nOnly launcher records for the listed folders will be cleared. An exact registry backup is kept.': (
+        '清除 {count} 个缺失模组文件夹的注册记录？\n\n{folders}\n\n仅清除所列文件夹的启动器记录。将保留完全一致的注册记录备份。',
+        '見つからない {count} 個のモッドフォルダーの登録を削除しますか？\n\n{folders}\n\n一覧にあるフォルダーのランチャー登録のみを削除します。登録情報の完全なバックアップが保存されます。',
+        '누락된 모드 폴더 {count}개의 등록을 지울까요?\n\n{folders}\n\n목록에 있는 폴더의 런처 기록만 지웁니다. 레지스트리의 정확한 백업을 보관합니다.',
+        'Effacer les enregistrements de {count} dossiers de mods manquants ?\n\n{folders}\n\nSeules les entrées du lanceur pour les dossiers listés seront effacées. Une sauvegarde exacte du registre est conservée.',
+        'Einträge für {count} fehlende Mod-Ordner löschen?\n\n{folders}\n\nNur die Launcher-Einträge für die aufgeführten Ordner werden gelöscht. Eine exakte Sicherung der Registry wird aufbewahrt.',
+        'Registraties voor {count} ontbrekende modmappen wissen?\n\n{folders}\n\nAlleen launcherrecords voor de getoonde mappen worden gewist. Een exacte reservekopie van het register blijft bewaard.',
+        'Очистить записи о {count} отсутствующих папках модов?\n\n{folders}\n\nБудут удалены только записи лаунчера для указанных папок. Точная резервная копия реестра сохраняется.',
+    ),
+    'Missing mod registrations were cleared.\n\nBackup: {path}': (
+        '已清除缺失模组的注册记录。\n\n备份：{path}',
+        '見つからないモッドの登録を削除しました。\n\nバックアップ：{path}',
+        '누락된 모드의 등록을 지웠습니다.\n\n백업: {path}',
+        'Les enregistrements de mods manquants ont été effacés.\n\nSauvegarde : {path}',
+        'Die Einträge für fehlende Mods wurden gelöscht.\n\nSicherung: {path}',
+        'Registraties van ontbrekende mods zijn gewist.\n\nReservekopie: {path}',
+        'Записи об отсутствующих модах удалены.\n\nРезервная копия: {path}',
+    ),
     'OWNERSHIP': (
         '归属待确认', '管理情報', '관리 정보', 'PROPRIÉTÉ', 'ZUORDNUNG', 'BEHEER', 'ВЛАДЕНИЕ',
     ),

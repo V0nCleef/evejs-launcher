@@ -2,6 +2,10 @@
 
 ## Changelog
 
+## v1.0.103 - 2026-11-28
+- Allow removal of disabled Native-only loader mods from Managed Docker when no removal helper is required. Undo Removal keeps the loader disabled.
+- Review missing mod registrations from the Mods page and clear them after confirmation. Keep an exact registry backup and preserve real recovery copies.
+
 ## v1.0.102 - 2026-11-28
 - Fix Managed Docker Apply & Recreate Server after a mod adds or removes its Docker storage declaration. The launcher can replace its previous generated override and restore it if Apply fails. Thanks to JcKalck for reporting it. 🫡
 

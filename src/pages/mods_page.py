@@ -1597,10 +1597,9 @@ class ModsPage(QWidget):
         self._scroll.verticalScrollBar().setValue(self._restore_scroll_position)
 
     def _request_registry_action(self):
-        if self._inventory.registry_conflict:
-            if self._inventory.registry_repair_preview is not None:
-                self.registry_repair_requested.emit(self._inventory.registry_repair_preview)
-        else:
+        if self._inventory.registry_repair_preview is not None:
+            self.registry_repair_requested.emit(self._inventory.registry_repair_preview)
+        elif self._inventory.relocation_preview is not None:
             self.registry_relocation_requested.emit(self._inventory.relocation_preview)
 
     def _update_summary_and_actions(self) -> None:
@@ -1651,21 +1650,30 @@ class ModsPage(QWidget):
         preview = self._inventory.relocation_preview
         repair = self._inventory.registry_repair_preview
         conflict = self._inventory.registry_conflict
-        self.registry_banner.setVisible(preview is not None or conflict)
+        missing = repair is not None and bool(repair.missing_folders)
+        self.registry_banner.setVisible(preview is not None or conflict or missing)
         set_translatable_text(self.registry_banner_title,
+                              "Missing mod folders" if missing else
                               "Mod ownership needs repair" if conflict else "Finish setting up mods for this folder")
         set_translatable_text(self.registry_banner_description, (
+            "Some loader folders were removed outside the launcher. Review which registrations to clear."
+            if missing else
             "Duplicate records claim the same mod folder. Review a verified repair before applying mods. Your mod files and enabled states stay as they are."
             if conflict and repair is not None else
             "Duplicate records claim the same mod folder, but a safe repair could not be verified. Keep the registry for individual review."
             if conflict else
             "This EveJS folder looks like it was copied or moved. Register it here so the launcher can recognize the mods it manages. Existing mod files and enabled states stay as they are."
         ))
-        set_translatable_text(self.register_mods_btn, "Review repair" if conflict else "Register mods here")
-        set_translatable_accessible_description(self.register_mods_btn,
+        set_translatable_text(self.register_mods_btn,
+                              "Review missing mods" if missing else "Review repair" if conflict else "Register mods here")
+        set_translatable_accessible_description(
+            self.register_mods_btn,
+            "Review missing mod registrations. An exact backup is kept."
+            if missing else
             "Review a verified repair of duplicate mod ownership. An exact backup is kept."
             if conflict else
-            "Register this copied EveJS folder after confirmation. Existing mod files and enabled states stay as they are, and a backup is kept.")
+            "Register this copied EveJS folder after confirmation. Existing mod files and enabled states stay as they are, and a backup is kept.",
+        )
         register_reason = (
             "Register this folder with one confirmation. A backup is kept and existing mod files are unchanged."
         )
@@ -1675,13 +1683,16 @@ class ModsPage(QWidget):
                 if repair is not None else
                 "A safe ownership repair could not be verified. Keep the registry for individual review."
             )
+        if missing:
+            register_reason = "Review missing mod registrations. An exact backup is kept."
         if not self._can_mutate():
             register_reason = self._disabled_reason()
         elif self._lifecycle_busy:
             register_reason = "Wait for the active server lifecycle operation to finish."
         set_translatable_tooltip(self.register_mods_btn, register_reason)
         self.register_mods_btn.setEnabled(
-            editable and (repair is not None if conflict else preview is not None and not self._inventory.registry_error)
+            editable and (repair is not None if conflict or missing else
+                          preview is not None and not self._inventory.registry_error)
         )
         self.undo_remove_btn.setEnabled(editable and bool(self._inventory.quarantined))
         self.recover_mods_btn.setVisible(self._inventory.recovery_pending)

@@ -73,6 +73,53 @@ def test_missing_installed_folder_reimport_does_not_add_an_owner(world, tmp_path
     assert service.registry_path.read_bytes() == before
     assert files(world) == original_files
     assert len(service.records()) == 1
+    preview = load_mod_inventory(str(world)).registry_repair_preview
+    assert preview is not None and preview.missing_folders == ('mods/Example',)
+    backup = service.repair_registry(preview)
+    assert backup.read_bytes() == before
+    assert not service.records()
+    assert not load_mod_inventory(str(world)).moved_mod_notice
+    assert service.import_package(package, folder_name='Example').status == 'installed'
+
+
+def test_missing_mod_repair_rechecks_folder_absence_after_review(world, tmp_path):
+    service = LocalModPackages(world)
+    service.import_package(source(tmp_path), folder_name='Example')
+    folder = world / 'mods/Example'
+    held = world / 'held-original'
+    folder.rename(held)
+    before = service.registry_path.read_bytes()
+    preview = service.registry_repair_preview()
+    held.rename(world / 'mods/example')
+    with pytest.raises(LocalModPackageError):
+        service.repair_registry(preview)
+    assert service.registry_path.read_bytes() == before
+    assert (world / 'mods/example/loader.js.disabled').is_file()
+    assert not list(service.registry_path.parent.glob('registry.before-missing-repair-*.json'))
+
+
+@pytest.mark.parametrize('archive_exists', [False, True], ids=['stale-path', 'recovery-copy'])
+def test_missing_restored_mod_is_reviewable_only_if_no_archive_remains(world, tmp_path, archive_exists):
+    service = LocalModPackages(world)
+    service.import_package(source(tmp_path), folder_name='Example')
+    archived = service.remove(scan_mods(world)[0])
+    restored = service.restore(archived.record_id)
+    assert restored.archive_path == archived.archive_path
+    archive_path = world / restored.archive_path
+    folder = world / restored.relative_path
+    folder.rename(archive_path if archive_exists else world / 'held-original')
+    raw = service.registry_path.read_bytes()
+
+    preview = load_mod_inventory(str(world)).registry_repair_preview
+    if archive_exists:
+        assert preview is None
+        assert archive_path.is_dir()
+        assert service.registry_path.read_bytes() == raw
+    else:
+        assert preview is not None and preview.missing_folders == ('mods/Example',)
+        assert service.repair_registry(preview).read_bytes() == raw
+        assert not service.records()
+        assert (world / 'held-original/loader.js.disabled').is_file()
 
 
 def test_public_display_id_may_still_repeat_in_distinct_folders(world, tmp_path):
@@ -331,6 +378,50 @@ def owner_and_coordinator(page, world):
     return owner, coordinator
 
 
+def test_docker_remove_button_archives_a_disabled_native_only_loader(qapp, world, tmp_path, monkeypatch):
+    import time
+    from src.core.service_status import DockerControlPolicy, RuntimeBackend
+    from src.ui import mod_coordinator as module
+
+    package = source(tmp_path)
+    manifest = package / MANIFEST_FILENAME
+    content = json.loads(manifest.read_text())
+    content["supportedBackends"] = ["native"]
+    manifest.write_text(json.dumps(content))
+    (package / "loader.js").rename(package / "loader.js.disabled")
+    service = LocalModPackages(world)
+    record = service.import_package(package, folder_name="Example")
+    page = show_page(world)
+    page.set_runtime_context(RuntimeBackend.DOCKER_COMPOSE, DockerControlPolicy.MANAGED)
+    page.show_inventory(load_mod_inventory(str(world)))
+    owner, coordinator = owner_and_coordinator(page, world)
+    owner._docker_mode = lambda: True
+    owner._docker_setup_draft = lambda: object()
+    owner._docker_log_target_factory = lambda: lambda: pytest.fail("Removal contacted Docker")
+    owner._current_observed_docker_target_identity = lambda: None
+    owner._native_game_running = lambda **_kwargs: False
+    page.remove_mod_requested.connect(coordinator.remove)
+    warnings = []
+    monkeypatch.setattr(module.QMessageBox, 'question', lambda *_args: module.QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(module.QMessageBox, 'warning', lambda *_args: warnings.append(_args[-1]))
+    button = page._rows[0].remove_btn
+    assert button.isEnabled() and not page._rows[0].toggle.isEnabled()
+
+    button.click()
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        qapp.processEvents()
+        if coordinator._token is None and page._inventory.quarantined:
+            break
+        time.sleep(0.005)
+    assert coordinator._token is None and not warnings
+    assert page.undo_remove_btn.isEnabled()
+    assert page._inventory.quarantined[0].record_id == record.record_id
+    assert not (world / record.relative_path).exists()
+    owner.deleteLater()
+    page.deleteLater()
+
+
 def test_cancelled_repair_does_not_create_a_backup_or_change_registry(qapp, world, tmp_path, monkeypatch):
     from src.ui import mod_coordinator as module
     service, first, value, raw = broken(world, tmp_path)
@@ -379,21 +470,43 @@ def test_confirmation_rechecks_its_target_before_starting_a_worker(qapp, world, 
     page.deleteLater()
 
 
-def test_confirmed_repair_uses_the_real_worker_and_refreshes_ownership(qapp, world, tmp_path, monkeypatch):
+@pytest.mark.parametrize('missing', [False, True], ids=['duplicate', 'missing-folder'])
+def test_confirmed_repair_uses_the_real_worker_and_refreshes_ownership(qapp, world, tmp_path, monkeypatch, missing):
     import time
+    from src.core.service_status import DockerControlPolicy, RuntimeBackend
     from src.ui import mod_coordinator as module
-    service, first, value, raw = broken(world, tmp_path)
+    if missing:
+        service = LocalModPackages(world)
+        package = source(tmp_path)
+        service.import_package(package, folder_name='Old')
+        service.import_package(package, folder_name='Current')
+        (world / 'mods/Old').rename(world / 'held-original')
+        raw = service.registry_path.read_bytes()
+    else:
+        service, _, _, raw = broken(world, tmp_path)
     page = show_page(world)
     owner, coordinator = owner_and_coordinator(page, world)
-    warnings, notices = [], []
-    monkeypatch.setattr(module.QMessageBox, 'question', lambda *_args: module.QMessageBox.StandardButton.Yes)
+    if missing:
+        page.set_runtime_context(RuntimeBackend.DOCKER_COMPOSE, DockerControlPolicy.CONNECT_ONLY)
+        assert not page.register_mods_btn.isEnabled()
+        page.set_runtime_context(RuntimeBackend.DOCKER_COMPOSE, DockerControlPolicy.MANAGED)
+        owner._docker_mode = lambda: True
+        assert page.register_mods_btn.text() == 'Review missing mods'
+        assert page.register_mods_btn.isEnabled()
+    warnings, notices, questions = [], [], []
+
+    def confirm(*args):
+        questions.append(args[2])
+        return module.QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(module.QMessageBox, 'question', confirm)
     monkeypatch.setattr(module.QMessageBox, 'warning', lambda *_args: warnings.append(_args[-1]))
     monkeypatch.setattr(module.QMessageBox, 'information', lambda *_args: notices.append(_args[-1]))
     page.register_mods_btn.click()
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
         qapp.processEvents()
-        if coordinator._token is None and not page._inventory.registry_error:
+        if coordinator._token is None and page._inventory.registry_repair_preview is None:
             break
         time.sleep(0.005)
     assert coordinator._token is None and not warnings
@@ -402,7 +515,15 @@ def test_confirmed_repair_uses_the_real_worker_and_refreshes_ownership(qapp, wor
     assert len(service.records()) == 1
     assert notices and 'Backup:' in notices[0]
     assert page._rows[0].remove_btn.text() == 'REMOVE'
-    assert [p.read_bytes() for p in service.registry_path.parent.glob('registry.before-duplicate-repair-*.json')] == [raw]
+    assert questions
+    if missing:
+        assert 'mods/Old' in questions[0] and 'mods/Current' not in questions[0]
+        assert service.records()[0].relative_path == 'mods/Current'
+        assert service._load()['order'] == ['mods/current|example.mod']
+        assert not page._inventory.moved_mod_notice
+        assert files(world / 'mods/Current') == files(world / 'held-original')
+    kind = 'missing' if missing else 'duplicate'
+    assert [p.read_bytes() for p in service.registry_path.parent.glob(f'registry.before-{kind}-repair-*.json')] == [raw]
     owner.deleteLater()
     page.deleteLater()
 

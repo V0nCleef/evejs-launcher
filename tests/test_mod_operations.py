@@ -277,6 +277,60 @@ def test_settings_only_package_enables_without_a_helper(tmp_path):
     assert not scan_mods(tmp_path)[0].active
 
 
+@pytest.mark.parametrize(
+    "active,helper,pending",
+    [(False, False, False), (True, False, False), (False, True, False), (False, False, True)],
+    ids=["disabled", "active", "requires-helper", "pending-cleanup"],
+)
+def test_docker_removal_of_native_only_loader_is_limited_to_disabled_private_files(
+    tmp_path, monkeypatch, active, helper, pending,
+):
+    installed = package(tmp_path, "Alpha", helper=helper)
+    declaration = json.loads(installed.manifest_path.read_text())
+    declaration["supportedBackends"] = ["native"]
+    installed.manifest_path.write_text(json.dumps(declaration))
+    if not active:
+        (installed.path / "loader.js").rename(installed.path / "loader.js.disabled")
+    current = scan_mods(tmp_path)[0]
+    assert current.valid and current.active is active
+    assert LocalModPackages(tmp_path).can_manage(current)
+    operation = ModOperationContext(tmp_path, backend="docker")
+    monkeypatch.setattr(mod_api_runtime, "run_helper_process",
+                        lambda *args, **kwargs: pytest.fail("An unsupported helper ran"))
+    if active or helper:
+        with pytest.raises(RuntimeError, match="does not support the selected backend"):
+            remove_local_mod(current, operation)
+        assert current.path.is_dir()
+        return
+    if pending:
+        packages = LocalModPackages(tmp_path)
+        record = packages.adopt(current)
+        registry = packages._load()
+        packages._put(registry, replace(record, cleanup={
+            "ready": False, "state": "pending", "message": "Finish the previous cleanup.",
+        }))
+        packages._save(registry)
+        before = packages.registry_path.read_bytes()
+        with pytest.raises(LocalModCleanupPending, match="Finish the previous cleanup"):
+            remove_local_mod(current, operation)
+        assert packages.registry_path.read_bytes() == before
+        assert (current.path / "loader.js.disabled").is_file()
+        return
+
+    with pytest.raises(RuntimeError, match="does not support the selected backend"):
+        change_mod_state(current, True, operation)
+    disabled = current.path / "loader.js.disabled"
+    disabled.rename(current.path / "loader.js")
+    with pytest.raises(RuntimeError, match="does not support the selected backend"):
+        remove_local_mod(current, operation)
+    (current.path / "loader.js").rename(disabled)
+    removed = remove_local_mod(current, operation)
+    assert removed.status == "quarantined"
+    assert not current.path.exists()
+    LocalModPackages(tmp_path).restore(removed.record_id)
+    assert not scan_mods(tmp_path)[0].active
+
+
 def test_integrated_disable_waits_for_declared_cleanup(tmp_path, monkeypatch):
     mod = package(tmp_path, "Alpha", helper=True)
     data = json.loads(mod.manifest_path.read_text())

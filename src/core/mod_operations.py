@@ -31,26 +31,39 @@ class ModOperationContext:
     docker_target_identity: str | None = None
     docker_base_target_factory: object | None = None
 
-    def capture(self, mod: Mod) -> ModSettingsContext:
+    def capture(self, mod: Mod, *, for_removal: bool = False) -> ModSettingsContext:
+        context = ModSettingsContext(self.evejs_root, mod.path, self.client_root)
+        if mod.evejs_root is None or mod.evejs_root.resolve() != context.evejs_root:
+            raise RuntimeError("The mod belongs to a different EveJS installation. Refresh Mods.")
+        if (
+            for_removal
+            and self.backend == "docker"
+            and self.backend not in mod.supported_backends
+            and mod.valid
+            and mod.active is False
+            and mod.activation_kind is ActivationKind.LOADER_RENAME
+        ):
+            api = mod.api_descriptor.launcher_api if mod.api_descriptor else None
+            if api is None or "prepare_remove" not in api.capabilities:
+                return context
         from .mod_host import mod_unavailable_reason
         reason = mod_unavailable_reason(mod)
         if reason:
             raise RuntimeError(reason)
-        context = ModSettingsContext(self.evejs_root, mod.path, self.client_root)
-        if mod.evejs_root is None or mod.evejs_root.resolve() != context.evejs_root:
-            raise RuntimeError("The mod belongs to a different EveJS installation. Refresh Mods.")
         if self.backend not in mod.supported_backends:
             raise RuntimeError("This mod does not support the selected backend.")
         return context
 
-    def current(self, mod: Mod) -> Mod:
-        context = self.capture(mod)
+    def current(self, mod: Mod, *, for_removal: bool = False) -> Mod:
+        context = self.capture(mod, for_removal=for_removal)
         matches = [item for item in scan_mods(context.evejs_root) if item.path == context.mod_folder]
         if len(matches) != 1:
             raise RuntimeError("The selected mod is no longer installed. Refresh Mods.")
         current = matches[0]
         if (current.id, current.api_descriptor, current.activation_kind) != (mod.id, mod.api_descriptor, mod.activation_kind):
             raise RuntimeError("The mod declaration changed. Refresh Mods before retrying.")
+        if for_removal:
+            self.capture(current, for_removal=True)
         return current
 
 
@@ -138,8 +151,7 @@ def run_public_action(mod: Mod, action: str, operation: ModOperationContext):
         return _helper_locked(current, action, operation)
 
 
-def _remove_shared_contributions(mod: Mod, operation: ModOperationContext) -> None:
-    context = operation.capture(mod)
+def _remove_shared_contributions(context: ModSettingsContext, operation: ModOperationContext) -> None:
     global_owner = ContributionOwner(context.evejs_root, context.mod_folder.relative_to(context.evejs_root).as_posix())
     roots = {context.evejs_root}
     if context.client_root is not None:
@@ -177,16 +189,26 @@ def _remove_shared_contributions(mod: Mod, operation: ModOperationContext) -> No
 def cleanup_gate(operation: ModOperationContext):
     """Called under the package's root lease before any unload or folder move."""
     def prepare(request):
-        mod = operation.current(request.mod)
+        for_removal = request.action == "remove"
+        mod = operation.current(request.mod, for_removal=for_removal)
+        context = operation.capture(mod, for_removal=for_removal)
+        if for_removal and operation.backend not in mod.supported_backends and request.record:
+            pending = request.record.cleanup
+            if pending and pending.get("ready") is False:
+                raise LocalModCleanupPending(CleanupDecision(
+                    False, str(pending.get("state", "cleanup_pending")),
+                    str(pending.get("message", "Cleanup is not complete.")),
+                    bool(pending.get("restartRequired")),
+                ))
         api = mod.api_descriptor.launcher_api if mod.api_descriptor else None
-        action = "prepare_remove" if request.action == "remove" else "prepare_disable"
+        action = "prepare_remove" if for_removal else "prepare_disable"
         if api is not None and action in api.capabilities:
             result = _helper_locked(mod, action, operation)
             if not result.success or result.state != "ready":
                 return CleanupDecision(False, result.state, result.message, bool(result.restart_required))
         elif mod.activation_kind is ActivationKind.CLIENT_PACKAGE:
             return CleanupDecision(False, "provider-missing", "This client mod must declare a cleanup action before it can be disabled or removed.")
-        _remove_shared_contributions(mod, operation)
+        _remove_shared_contributions(context, operation)
         return CleanupDecision(True, message="Cleanup is complete.")
     return prepare
 
@@ -238,5 +260,5 @@ def change_mod_state(mod: Mod, desired: bool, operation: ModOperationContext) ->
 
 
 def remove_local_mod(mod: Mod, operation: ModOperationContext):
-    current = operation.current(mod)
+    current = operation.current(mod, for_removal=True)
     return LocalModPackages(operation.evejs_root).remove(current, cleanup_gate=cleanup_gate(operation))

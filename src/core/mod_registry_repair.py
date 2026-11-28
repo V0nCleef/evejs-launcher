@@ -1,4 +1,4 @@
-"""Explicit, evidence-preserving repair of redundant installed-folder claims.
+"""Explicit, evidence-preserving repair of installed-folder registrations.
 
 This never repairs JSON corruption, adopts an external package, modifies a mod,
 or decides which interrupted transaction should win. Ordinary readers remain
@@ -15,6 +15,20 @@ from .local_mod_packages import (
 )
 from .mod_lifecycle_lock import acquire_mod_lifecycle_lock
 from .mod_manifest import scan_mods
+
+
+def _archive_is_absent(packages: LocalModPackages, relative_path: str) -> bool:
+    if not relative_path:
+        return True
+    # Undo Removal retains the registry's archive path after moving its
+    # folder back. An existing or unverified archive still needs protection.
+    try:
+        packages._path(relative_path).lstat()
+    except FileNotFoundError:
+        return True
+    except (OSError, LocalModPackageError):
+        return False
+    return False
 
 
 def _snapshot(packages: LocalModPackages):
@@ -34,7 +48,28 @@ def _snapshot(packages: LocalModPackages):
             groups[_relative(record.relative_path).as_posix().casefold()].append(record)
     duplicates = {key: records for key, records in groups.items() if len(records) > 1}
     if not duplicates:
-        raise LocalModPackageError("The mod registry has no duplicate installed-folder claims.")
+        mods_folder = packages._path("mods")
+        try:
+            _ordinary(mods_folder, directory=True)
+            existing_names = {entry.name.casefold() for entry in mods_folder.iterdir()}
+        except FileNotFoundError:
+            existing_names = set()
+        missing = [
+            record for (record,) in groups.values()
+            if record.package_kind == "loader"
+            and (record.cleanup is None or record.cleanup.get("ready") is True)
+            and _relative(record.relative_path).name.casefold() not in existing_names
+            and _archive_is_absent(packages, record.archive_path)
+        ]
+        if not missing:
+            raise LocalModPackageError("There are no safely removable missing mod registrations.")
+        preview = RegistryRepairPreview(
+            root=str(packages.root), registry_sha256=hashlib.sha256(content).hexdigest(),
+            removed_record_ids=tuple(sorted(record.record_id for record in missing)),
+            retained_record_ids=(), duplicate_folder_count=0, package_fingerprints=(),
+            missing_folders=tuple(sorted(record.relative_path for record in missing)),
+        )
+        return registry, content, preview
     if len(duplicates) > 64:
         raise LocalModPackageError("Too many conflicting folders need individual ownership review. The registry was left unchanged.")
     mods = scan_mods(packages.root)
@@ -103,7 +138,8 @@ def repair_registry(packages: LocalModPackages, preview: RegistryRepairPreview):
         if current != preview:
             raise LocalModPackageError("Mod ownership or package files changed after review. Refresh Mods before repairing.")
         try:
-            backup = packages._backup_registry(content, purpose='duplicate-repair')
+            purpose = "missing-repair" if preview.missing_folders else "duplicate-repair"
+            backup = packages._backup_registry(content, purpose=purpose)
         except (OSError, ValueError, RuntimeError):
             raise LocalModPackageError("Could not create a verified registry backup. No ownership records were changed.") from None
         reread, second_content, second_preview = _checked_snapshot(packages)
@@ -111,6 +147,13 @@ def repair_registry(packages: LocalModPackages, preview: RegistryRepairPreview):
             raise LocalModPackageError("Mod ownership changed while creating its backup. The reviewed registry was not replaced.")
         repaired = {**registry, 'records': {key: row for key, row in registry['records'].items()
                                           if key not in preview.removed_record_ids}}
+        if preview.missing_folders:
+            order_keys = {
+                _relative(registry["records"][key]["relative_path"]).as_posix().casefold()
+                + "|" + registry["records"][key]["mod_id"].casefold()
+                for key in preview.removed_record_ids
+            }
+            repaired["order"] = [key for key in registry["order"] if key not in order_keys]
         try:
             packages._save(repaired, expected_content=content)
             if packages._load() != repaired:

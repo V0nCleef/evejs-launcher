@@ -698,16 +698,26 @@ class ModCoordinator(QObject):
             QMessageBox.warning(self.window, "Repair Mod Ownership",
                                 "The selected folder, runtime or repair preview changed. Nothing was changed; refresh Mods.")
             return
-        names = [folder[:96] for folder, _fingerprint in preview.package_fingerprints]
+        missing = bool(preview.missing_folders)
+        names = [folder[:96] for folder in preview.missing_folders] if missing else [
+            folder[:96] for folder, _fingerprint in preview.package_fingerprints
+        ]
         folders = "\n".join(names[:6])
         if len(names) > 6:
             folders += "\n" + format_ui_phrase("Additional folders: {count}", count=len(names) - 6)
-        message = format_ui_phrase(
-            "Repair duplicate mod records?\n\nFolders: {folders}\n\nVerified redundant records: {count}\n\n"
-            "Keep the matching owner, current mod order and enabled states. An exact backup is kept. "
-            "Mod files, settings and saved data are not changed.",
-            folders=folders, count=len(preview.removed_record_ids),
-        )
+        if missing:
+            message = format_ui_phrase(
+                "Clear registrations for {count} missing mod folders?\n\n{folders}\n\n"
+                "Only launcher records for the listed folders will be cleared. An exact registry backup is kept.",
+                folders=folders, count=len(preview.removed_record_ids),
+            )
+        else:
+            message = format_ui_phrase(
+                "Repair duplicate mod records?\n\nFolders: {folders}\n\nVerified redundant records: {count}\n\n"
+                "Keep the matching owner, current mod order and enabled states. An exact backup is kept. "
+                "Mod files, settings and saved data are not changed.",
+                folders=folders, count=len(preview.removed_record_ids),
+            )
         # A modal runs a nested event loop. Reserve this operation before
         # entering it so automatic inventory refreshes cannot steal the slot.
         review_token = object()
@@ -742,7 +752,11 @@ class ModCoordinator(QObject):
                 return
             if result.success:
                 QMessageBox.information(self.window, "Mod Ownership Repaired",
-                                        format_ui_phrase("Duplicate ownership records were repaired.\n\nBackup: {path}", path=str(result.value)))
+                                        format_ui_phrase(
+                                            "Missing mod registrations were cleared.\n\nBackup: {path}" if missing else
+                                            "Duplicate ownership records were repaired.\n\nBackup: {path}",
+                                            path=str(result.value),
+                                        ))
             else:
                 QMessageBox.warning(self.window, "Repair Mod Ownership", result.error)
 
@@ -811,7 +825,8 @@ class ModCoordinator(QObject):
             self.window._on_mod_remove_requested(mod)
             return
         try:
-            context = self._context(mod)
+            context = self._context()
+            context.capture(mod, for_removal=True)
         except Exception as exc:
             QMessageBox.warning(self.window, "Mod Operation", str(exc))
             return

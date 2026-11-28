@@ -107,6 +107,7 @@ class RegistryRepairPreview:
     retained_record_ids: tuple[str, ...]
     duplicate_folder_count: int
     package_fingerprints: tuple[tuple[str, str], ...]
+    missing_folders: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -501,7 +502,7 @@ class LocalModPackages:
         )
 
     def _backup_registry(self, content: bytes, *, purpose: str = "relocation") -> Path:
-        if purpose not in {"relocation", "duplicate-repair"}:
+        if purpose not in {"relocation", "duplicate-repair", "missing-repair"}:
             raise LocalModPackageError("Unsupported mod registry backup purpose.")
         directory = self._path(REGISTRY_DIRECTORY)
         _ordinary(directory, directory=True)
@@ -532,7 +533,7 @@ class LocalModPackages:
         raise LocalModPackageError("Could not allocate a unique backup path; the copied registry was not registered.")
 
     def registry_repair_preview(self) -> RegistryRepairPreview:
-        """Read-only review of proven redundant ownership; never guesses by age."""
+        """Review redundant claims or registrations whose loader folders are missing."""
         from .mod_registry_repair import registry_repair_preview
         return registry_repair_preview(self)
 
