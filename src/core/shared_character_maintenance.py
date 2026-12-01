@@ -1,4 +1,4 @@
-"""Offline schema-35 character operations with detached execution and verified install."""
+"""Offline shared GameStore character operations with detached execution and verified install."""
 from dataclasses import replace
 from datetime import datetime, timezone
 import json

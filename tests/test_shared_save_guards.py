@@ -84,7 +84,7 @@ def _installation(root, version):
     return save_migration.SaveInstallation(root.name, root, {})
 
 
-@pytest.mark.parametrize("release", ["261125.3", "261126.2"])
+@pytest.mark.parametrize("release", ["261125.3", "261126.2", "261130.2"])
 def test_copy_accepts_shared_release_and_blocks_incomplete_setup(tmp_path, release):
     source = _installation(tmp_path / "source", release)
     target = _installation(tmp_path / "target", release)
@@ -106,6 +106,14 @@ def test_copy_does_not_treat_a_legacy_save_as_a_shared_release_transfer(tmp_path
         save_migration.review_transfer(request)
     with pytest.raises(save_migration.SaveMigrationError, match="same verified EveJS base version"):
         save_migration.review_transfer(replace(request, source=new, destination=old))
+
+
+def test_launcher_copy_refuses_to_convert_between_shared_save_schemas(tmp_path):
+    old = _installation(tmp_path / "schema35", "261126.2")
+    new = _installation(tmp_path / "schema36", "261130.2")
+    request = save_migration.Transfer(old, new, move=False, carry_market=True)
+    with pytest.raises(save_migration.SaveMigrationError, match="same verified EveJS base version"):
+        save_migration.review_transfer(request)
 
 
 @pytest.mark.parametrize("verified_original", [True, False])

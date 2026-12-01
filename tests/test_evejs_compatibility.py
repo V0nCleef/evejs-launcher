@@ -72,7 +72,7 @@ def _runtime_root(
     return root
 
 
-@pytest.mark.parametrize("release", ["261125.3", "261126.2"])
+@pytest.mark.parametrize("release", ["261125.3", "261126.2", "261130.2"])
 def test_shared_release_config_and_pending_setup_use_selected_root(tmp_path, release):
     root = _runtime_root(tmp_path, version=release)
     state_path = root / "_local/setup-state.json"

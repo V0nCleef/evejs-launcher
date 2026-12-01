@@ -32,7 +32,7 @@ def _wallet_balances(con: sqlite3.Connection, char_id: int | None = None) -> dic
     """Read only authoritative personal balances; never load wallet histories."""
     if (
         con.execute("PRAGMA application_id").fetchone()[0] == 0x45564744
-        and con.execute("PRAGMA user_version").fetchone()[0] == 35
+        and con.execute("PRAGMA user_version").fetchone()[0] in (35, 36)
     ):
         sql = "SELECT character_id, balance_cents / 100.0 FROM character_wallets"
         identity = "character_id"

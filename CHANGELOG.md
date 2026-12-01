@@ -2,6 +2,12 @@
 
 ## Changelog
 
+## v1.0.105 - 2026-12-01
+- Support stock EveJS 261130.2 and its schema 36 GameStore on Windows and Linux. The launcher checks the installed save format before startup and reports when the official save upgrade is required.
+- Read character rosters and wallets from schema 36. Support reviewed offline character maintenance and same-release Save Migration while preserving paired Game and Market data.
+- Allow Linux Native offline rename on supported shared saves with local Node.js, including systems where the EVE client is not set up.
+- EVE build 3724492 passed Windows Native login. Linux gameplay with this EveJS version still requires a matching Linux Setup and Proton. Back up the Game and Market databases before using EveJS's official upgrade tools.
+
 ## v1.0.104 - 2026-11-28
 - Choose Auto, DirectX 11, or DirectX 12 under Settings → Launch. The choice is saved per installation and applies on the next EVE client launch on Windows and Linux through Proton. Thanks to PhaseChange for requesting it. 🫡
 - Keep the existing DX11 fallback when the copied client lacks its DX12 renderer. Report a conflict when a client mod requires a different renderer.

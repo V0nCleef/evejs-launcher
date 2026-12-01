@@ -52,6 +52,42 @@ def test_native_active_port_blocks_rename(tmp_path):
             rename._require_native_offline(storage, tmp_path)
 
 
+def test_linux_shared_native_rename_uses_storage_node_without_client_setup(tmp_path, monkeypatch):
+    _metadata(tmp_path, "261130.2")
+    game = tmp_path / "_local/gameStore/gamestore.sqlite"
+    game.parent.mkdir(parents=True)
+    game.touch()
+    storage = rename.SaveStorage(tmp_path, {"game": game}, "/opt/qa/node", (26000,))
+    checked = []
+
+    def offline(selected, root):
+        checked.append((selected, root))
+
+    def unexpected_setup(_root):
+        pytest.fail("Offline rename tried to resolve Linux client setup")
+
+    def execute(args, **kwargs):
+        assert checked == [(storage, tmp_path)]
+        assert args[0] == storage.node
+        assert kwargs["env"]["EVEJS_GAMESTORE_DATA_DIR"] == str(game.parent / "data")
+        assert "NODE_OPTIONS" not in kwargs["env"]
+        request = json.loads(kwargs["input"])
+        result = {"ok": True, "operationId": request["operationId"], "characterId": 701,
+                  "name": "New Pilot", "changed": True, "backupCreated": True}
+        return subprocess.CompletedProcess(args, 0, (rename._RESULT_PREFIX + json.dumps(result)).encode())
+
+    monkeypatch.setattr(rename, "IS_LINUX", True)
+    monkeypatch.setattr(rename, "_native", lambda *_: storage)
+    monkeypatch.setattr(rename, "_require_native_offline", offline)
+    monkeypatch.setattr(rename, "node_executable", unexpected_setup)
+    monkeypatch.setattr(rename, "node_environment", unexpected_setup)
+    monkeypatch.setenv("NODE_OPTIONS", "fixture")
+    monkeypatch.setattr(rename.subprocess, "run", execute)
+
+    result = rename._native_call(_request(tmp_path), tmp_path, "linux-shared-rename")
+    assert result.changed and result.backup_path.is_relative_to(game.parent)
+
+
 def _project(root, mode="volume"):
     config = {
         "name": "rename-qa",

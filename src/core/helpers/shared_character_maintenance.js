@@ -21,9 +21,9 @@ async function main() {
   }
   const handlers = { create: createCharacter, delete: deleteCharacterOrAccount };
   if (!Object.hasOwn(handlers, payload.operation)) throw new Error("Unsupported character maintenance operation.");
-  const { Sqlite, legacyNames } = verifyRelease(root, { characterMaintenance: true });
-  readStore(Sqlite, file, connection => {
-    assertIdle(connection, assertSchema(connection, legacyNames));
+  const reviewed = verifyRelease(root, { characterMaintenance: true });
+  readStore(reviewed.Sqlite, file, connection => {
+    assertIdle(connection, assertSchema(connection, reviewed));
     if (payload.operation === "delete") {
       const market = connection.prepare(`
         SELECT 1 FROM market_escrows AS escrow
@@ -40,8 +40,8 @@ async function main() {
     database, "launcher-shared-character-maintenance", () => {},
     () => handlers[payload.operation](database, source, payload),
   );
-  readStore(Sqlite, file, connection => {
-    assertIdle(connection, assertSchema(connection, legacyNames));
+  readStore(reviewed.Sqlite, file, connection => {
+    assertIdle(connection, assertSchema(connection, reviewed));
     if (connection.pragma("integrity_check(1)", { simple: true }) !== "ok" ||
         connection.pragma("foreign_key_check").length) {
       throw new Error("The updated game save failed integrity verification.");

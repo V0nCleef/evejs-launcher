@@ -3,7 +3,7 @@
 WALLET_LOOKUP_SCRIPT = r'''
 function walletBalanceQuery(db) {
   if (db.pragma('application_id', {simple:true}) === 0x45564744 &&
-      db.pragma('user_version', {simple:true}) === 35) {
+      [35, 36].includes(db.pragma('user_version', {simple:true}))) {
     return db.prepare('SELECT balance_cents / 100.0 AS balance FROM character_wallets WHERE legacy_key=?');
   }
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='walletAuthorityState'").get()) {

@@ -7,9 +7,9 @@ const path = require("node:path");
 const versionMetadata = new Map([
   ["261125.3", "b5d079c0ad77cac247c7ffeae2237d542c0562dccc43b6f45d05ade34e79558a"],
   ["261126.2", "c9bec0de76c0b9909335b965b5f8a15f5bdcfba65c7b1bb3346fb1e54497e773"],
+  ["261130.2", "00830f2e01d1e91efc344ec3d36ab846ea6e3a90ea5fcf9ad4d02256e50a9bc8"],
 ]);
 const applicationId = 0x45564744;
-const schemaVersion = 35;
 const gameStore = "server/src/gameStore";
 const definitions = Object.freeze({
   [gameStore + "/index.js"]: "359c8ce0dd2e6d0d8e0b9021f100567d6dcef6f33a1dc825cd5a61478be9f6bd",
@@ -23,8 +23,6 @@ const definitions = Object.freeze({
   "server/src/services/character/characterNameRuntime.js": "3751ca932f8f391e5758b17c8c47c793547dd4f12ae1ad476c8d8622cad3c715",
   "server/src/config/dataRoot.js": "d5b428a8554a5295267bcdd4ec36a695024aaf7b8311bd416c82f6837d7fac37",
 });
-const schemaSources = "7786e2566dd50ce969bd3ac90b010c6a560fa2dda0180ba35c3bb9c7196829df";
-const schemaSql = "01230834449e5e2c1fa72917348bfdbe15dc405fd1015d152cd41ab45c3ca5de";
 const runtimeTables = Object.freeze({
   _migrations: [
     "0b0bf94684f715006e2888df96041c8a3f05cabeda0439312b23063b50a49a9b",
@@ -39,6 +37,32 @@ const characterOperations = Object.freeze({
   "server/src/services/character/characterDeletionRuntime.js": "c5d4469f5a0e64d4bde47c7f21a8d2f62006ec65e84ffa1950d054f462aa7f00",
   "server/src/services/_shared/identityAllocator.js": "1004a37500e5657bec50043d223923e84df08a09480808a026bd60745331269b",
   "server/src/services/account/accountRoleProfiles.js": "6dba306c68c6f7c0c780f9f55b0663cb8716150455b0a6a803cf3a4d8102a67f",
+});
+const schema35 = Object.freeze({
+  version: 35,
+  sources: "7786e2566dd50ce969bd3ac90b010c6a560fa2dda0180ba35c3bb9c7196829df",
+  sql: "01230834449e5e2c1fa72917348bfdbe15dc405fd1015d152cd41ab45c3ca5de",
+  definitions,
+  characterOperations,
+});
+const schema36 = Object.freeze({
+  version: 36,
+  sources: "e01dc26bf4f912c80fd9a060f4aab13b038b619256efb8c9e61d267c80b90ef5",
+  sql: "40ff605e4e7ec3fdae5b7cb1fe19380563ac1195e9266a69bbef815fc9e32cc8",
+  definitions: {
+    ...definitions,
+    [gameStore + "/index.js"]: "4c28a5e35c1ab2eee2977fc346b45fcb580916980f05c87b3d43a939e07c9f1b",
+    [gameStore + "/sqliteStore.js"]: "a71fc068a276bb146ffdfc23291362dfcbfb8a6cd24bf981ebaefed4b84a9ee0",
+    [gameStore + "/persistenceWorker.js"]: "e54ffb25681c85431c99795f4e3463888ace10681f53f904e1d5c172961b601f",
+    [gameStore + "/persistenceWorker.worker.js"]: "ba20a0f3d60f01e8ffa70a6de985cdca82fac0157494c93e16c86bd6fc420255",
+  },
+  characterOperations: {
+    ...characterOperations,
+    "server/src/services/character/charService.js": "49f21180ac4486ef98623831a19625fa24aae65a52411c26799465e0de03ab59",
+    "server/src/services/character/characterState.js": "7e4148a142fd135e5f5cb51cdaad578e1ebdeaecad6223b659656c2dedeab77e",
+    "server/src/services/character/characterDeletionRuntime.js": "a53abb54b96ce87831aa0d3f25aaa95b445b92b1fae54c9b03ae0d8b96bfc45a",
+    "server/src/services/_shared/identityAllocator.js": "e083356c464846489fc62326f0b0e7fe0bdd2bba707e40f988974da9585039db",
+  },
 });
 
 function problem(code, message) {
@@ -77,7 +101,8 @@ function verifyRelease(root, { characterMaintenance = false } = {}) {
   if (!metadataHash || digest(sourceText(path.join(root, "config/version.json"))) !== metadataHash) {
     throw problem("UNSUPPORTED_RELEASE", "The shared GameStore release metadata could not be verified.");
   }
-  const expected = characterMaintenance ? { ...definitions, ...characterOperations } : definitions;
+  const schema = pkg.version === "261130.2" ? schema36 : schema35;
+  const expected = characterMaintenance ? { ...schema.definitions, ...schema.characterOperations } : schema.definitions;
   for (const [relative, hash] of Object.entries(expected)) {
     if (digest(sourceText(path.join(root, relative))) !== hash) {
       throw problem("UNSUPPORTED_RELEASE", `The shared GameStore definitions differ from EveJS ${pkg.version}.`);
@@ -87,7 +112,7 @@ function verifyRelease(root, { characterMaintenance = false } = {}) {
   ordinary(schemaPath, true);
   const members = fs.readdirSync(schemaPath).sort();
   const hashes = Object.fromEntries(members.map(name => [name, digest(sourceText(path.join(schemaPath, name)))]));
-  if (digest(JSON.stringify(hashes)) !== schemaSources) {
+  if (digest(JSON.stringify(hashes)) !== schema.sources) {
     throw problem("UNSUPPORTED_RELEASE", `The shared GameStore schema code differs from EveJS ${pkg.version}.`);
   }
   const sqlite = path.join(root, "server/node_modules/better-sqlite3");
@@ -103,13 +128,13 @@ function verifyRelease(root, { characterMaintenance = false } = {}) {
   // Stock conversion keeps retired JSON tables from older saves. The exact
   // table shape is still checked below, and related triggers remain disallowed.
   legacyNames.add("industrialHirelingContracts");
-  return { Sqlite: require(sqlite), legacyNames };
+  return { Sqlite: require(sqlite), legacyNames, schema };
 }
 
-function assertSchema(connection, legacyNames) {
-  const invalid = () => problem("UNSUPPORTED_LAYOUT", "The save is not a verified EveJS schema-35 database.");
+function assertSchema(connection, { legacyNames, schema }) {
+  const invalid = () => problem("UNSUPPORTED_LAYOUT", `The save is not a verified EveJS schema-${schema.version} database.`);
   if (connection.pragma("application_id", { simple: true }) !== applicationId ||
-      connection.pragma("user_version", { simple: true }) !== schemaVersion) {
+      connection.pragma("user_version", { simple: true }) !== schema.version) {
     throw invalid();
   }
   const rows = connection.prepare(
@@ -133,7 +158,7 @@ function assertSchema(connection, legacyNames) {
       core.push(row);
     }
   }
-  if (!hasMigrations || digest(JSON.stringify(core)) !== schemaSql) throw invalid();
+  if (!hasMigrations || digest(JSON.stringify(core)) !== schema.sql) throw invalid();
   return new Set(rows.filter(row => row[0] === "table").map(row => row[1]));
 }
 
@@ -159,10 +184,10 @@ function assertIdle(connection, tables) {
 }
 
 function reviewTransfer(root, file, market, freshMarket) {
-  const { Sqlite, legacyNames } = verifyRelease(root);
+  const reviewed = verifyRelease(root);
   if (!file) return; // An unused destination may have its runtime ready and no saved database.
-  readStore(Sqlite, file, connection => {
-    const tables = assertSchema(connection, legacyNames);
+  readStore(reviewed.Sqlite, file, connection => {
+    const tables = assertSchema(connection, reviewed);
     assertIdle(connection, tables);
     if (!market) return;
     if (freshMarket && (

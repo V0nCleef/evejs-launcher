@@ -12,6 +12,8 @@ import subprocess
 from uuid import uuid4
 
 from .evejs_compatibility import EveJSSetupRequired, SHARED_GAME_STORE_RELEASES, require_completed_evejs_setup
+from .host import IS_LINUX, external_process_environment
+from .mod_evejs_compatibility import installed_evejs_version
 from .mod_lifecycle_lock import acquire_mod_lifecycle_lease
 from .native_runtime import node_environment, node_executable
 from .platform import get_hidden_process_flags
@@ -208,9 +210,13 @@ def _native_call(request: CharacterRenameRequest, root: Path, operation: str) ->
     if not storage.files["game"].is_file():
         raise CharacterRenameError(_ERROR_MESSAGES["UNSUPPORTED_LAYOUT"])
     _require_native_offline(storage, root)
-    node = node_executable(root)
+    if IS_LINUX and installed_evejs_version(root) in SHARED_GAME_STORE_RELEASES:
+        # Offline shared-store maintenance already resolved the Native Node executable.
+        node, inherited = storage.node, external_process_environment()
+    else:
+        node, inherited = node_executable(root), node_environment(root)
     environment = {
-        key: value for key, value in node_environment(root).items()
+        key: value for key, value in inherited.items()
         if not key.upper().startswith("EVEJS_") and key.upper() not in {"NODE_OPTIONS", "NODE_PATH"}
     }
     environment.update(

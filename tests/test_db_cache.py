@@ -11,20 +11,21 @@ import pytest
 from src.core import db
 
 
-def test_shared_save_reads_authoritative_balance_without_wallet_view(tmp_path):
+@pytest.mark.parametrize("schema", [35, 36])
+def test_shared_save_reads_authoritative_balance_without_wallet_view(tmp_path, schema):
     path = tmp_path / "gamestore.sqlite"
     with closing(sqlite3.connect(path)) as connection, connection:
-        connection.executescript("""
+        connection.executescript(f"""
             PRAGMA application_id = 1163282244;
-            PRAGMA user_version = 35;
+            PRAGMA user_version = {schema};
             CREATE TABLE account_records(key TEXT, json TEXT);
             CREATE VIEW accounts AS SELECT * FROM account_records;
             CREATE TABLE character_records(key TEXT, json TEXT);
             CREATE VIEW characters AS SELECT * FROM character_records;
             CREATE TABLE character_wallets(character_id INTEGER PRIMARY KEY, balance_cents INTEGER);
             CREATE VIEW walletAuthorityState AS SELECT bogus() AS json;
-            INSERT INTO account_records VALUES ('fixture', '{"id":1}');
-            INSERT INTO character_records VALUES ('2', '{"accountId":1,"characterName":"Pilot","balance":9}');
+            INSERT INTO account_records VALUES ('fixture', '{{"id":1}}');
+            INSERT INTO character_records VALUES ('2', '{{"accountId":1,"characterName":"Pilot","balance":9}}');
             INSERT INTO character_wallets VALUES (2, 54321);
         """)
 

@@ -328,7 +328,7 @@ async function main(proof) {
   readDisk(Sqlite, file, (connection) => {
     if (shared) {
       try {
-        sharedStore.assertIdle(connection, sharedStore.assertSchema(connection, shared.legacyNames));
+        sharedStore.assertIdle(connection, sharedStore.assertSchema(connection, shared));
       } catch (error) {
         throw problem(error.sharedStoreCode || "UNSUPPORTED_LAYOUT");
       }
