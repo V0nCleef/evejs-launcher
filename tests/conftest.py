@@ -42,3 +42,6 @@ def close_main_window(qapp):
         qapp.sendPostedEvents(window, QEvent.Type.DeferredDelete)
 
     return close
+
+
+from tools.pytest_retention import pytest_configure, pytest_sessionfinish

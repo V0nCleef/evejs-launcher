@@ -1,3 +1,34 @@
+## Automatic build and test housekeeping
+
+Use `build.bat` (Windows) or `scripts/build_linux.sh` (Linux). These runners build
+in `.qa/managed`, read back the generated archive and verify every file against
+the expansion, then promote the usual `dist/` output. They keep one current
+expanded build/package and one previous verified archive per edition/platform
+under `dist/.previous/`. Successful intermediate output is removed automatically.
+The archive check verifies packaging integrity, not runtime/release acceptance;
+normal qualification and publication proofs are still required.
+
+Direct `python -m pytest` now owns a unique project-local temporary directory and
+removes it after a successful session. `python tools/run_tests.py -- <test paths>`
+also captures command output and JUnit. For packaged diagnostics use
+`python tools/run_tests.py --headless <absolute exe> --mode immediate`.
+Result JSON is preserved before successful diagnostic payloads are removed.
+Explicit external `--basetemp` and xdist worker directories remain caller-owned.
+
+The newest two failed payloads and latest 20 compact reports per scenario remain;
+command logs retain at most their last 8 MiB. Cleanup retries on subsequent runs.
+Use runner `--keep "reason"` only for a fixture needed for follow-up work. Pins,
+unclosed runs and their leases are protected and require deliberate retirement.
+No historical `.qa`, external TEMP, shared dependency, save or installed client
+is adopted for automatic deletion. Links and their targets are not traversed;
+protected link skeletons or open files are reported for review. Changed/unowned
+`dist` output is preserved and blocks replacement. A stale build lock is never
+silently stolen: inspect its PID and unfinished run before retiring it.
+
+Do not invoke PyInstaller directly for routine builds: that bypasses retention.
+Frozen release scripts stay historical; new release drivers must use the managed
+runner and keep their qualification/publication receipts outside its payload.
+
 # Build Launcher 1.0.85
 
 Use Windows x64, CPython 3.12.14 and requirements-build.txt. The recorded builder
