@@ -282,3 +282,40 @@ def test_partial_original_cleanup_uses_verified_original_recovery(package, monke
     assert calls == ["verify", "recover", "verify"]
     assert json.loads(journal.read_bytes())["phase"] == "rolled_back"
     assert not mod_updates._grant_path(journal).exists()
+
+
+def test_author_generator_reproduces_approved_tree_for_active_stock(tmp_path):
+    import importlib.util
+    from pathlib import Path
+    from src.core.managed_mod_update import approved_tree_fingerprint
+    repository = Path(__file__).resolve().parents[1]
+    path = repository / "examples/tools/build_managed_update.py"
+    spec = importlib.util.spec_from_file_location("author_generator", path)
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    example = repository / "examples/mods/orbit-counter"
+    packages = LocalModPackages(tmp_path)
+    root = tmp_path / "mods" / "Historical"
+    shutil.copytree(example, root)
+    (root / "loader.js.disabled").rename(root / "loader.js")
+    archives = []
+    for version in ("1.0.0", "1.0.1"):
+        archive = tmp_path / f"Orbit-{version}.zip"
+        with zipfile.ZipFile(archive, "w") as bundle:
+            for file in example.iterdir():
+                data = file.read_bytes()
+                if file.name == "evejs-launcher.mod.json":
+                    manifest = json.loads(data)
+                    manifest["version"] = version
+                    if version == "1.0.1":
+                        data = json.dumps(manifest).encode()
+                bundle.writestr("Orbit/" + file.name, data)
+        archives.append(archive)
+    offer = json.loads(generator.build(*archives, ["counter-format.json"]).read_bytes())
+    original, candidate = archives
+    assert offer["fromPackageFingerprint"] == mod_updates.package_fingerprint(root, packages)
+    preview = packages.inspect(original)
+    assert offer["fromPackageFingerprint"] == approved_tree_fingerprint(
+        original, preview, packages.limits, hashlib.sha256(original.read_bytes()).hexdigest())
+    assert offer["zipSHA256"] == hashlib.sha256(candidate.read_bytes()).hexdigest()
+    assert set(offer["helperFiles"]) == {"orbit-helper.cjs", "counter-format.json"}

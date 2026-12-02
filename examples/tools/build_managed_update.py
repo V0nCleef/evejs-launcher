@@ -58,7 +58,9 @@ def inspect_release(path, inputs):
         members["loader.js"] = members.pop(loaders[0])
         tree = hashlib.sha256()
         for name, digest in sorted(members.items()):
-            tree.update((b"D" if digest is None else b"F") + name.encode("utf-8") + b"\0")
+            # Protocol v1 separates the UTF-8 path from its fixed-size digest
+            # with a literal backslash and zero. Backslashes are invalid in paths.
+            tree.update((b"D" if digest is None else b"F") + name.encode("utf-8") + rb"\0")
             if digest is not None:
                 tree.update(digest)
     return spec, helpers, archive_hash, tree.hexdigest()
