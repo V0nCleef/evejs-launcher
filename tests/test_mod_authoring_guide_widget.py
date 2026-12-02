@@ -241,19 +241,23 @@ def test_plain_chinese_prose_and_opt_in_handoff_preserve_code(qapp, tmp_path):
 
 
 @pytest.mark.parametrize("language", [option.code for option in LANGUAGES])
-def test_managed_update_guide_and_example_links(qapp, language):
+def test_managed_update_guide_and_example_links(qapp, language, tmp_path):
+    import zipfile
     original_language = current_language()
     try:
         set_language(language)
         guide = ModAuthoringGuide(bundle_root=ROOT)
-        for path in ("evejs-launcher.mod.json", "orbit-helper.cjs", "counter-format.json"):
-            guide._follow_link(QUrl("07-mod-updates.md"))
-            assert "1.0.107" in guide.browser.toPlainText()
-            guide._follow_link(QUrl("../../examples/mods/orbit-counter/" + path))
-            assert guide.location.text() == "examples/mods/orbit-counter/" + path
-            assert guide.browser.toPlainText().strip()
-            guide._follow_link(QUrl("../../../docs/how-to-make-a-mod/07-mod-updates.md"))
-        guide._follow_link(QUrl("../../examples/tools/build_managed_update.py"))
-        assert "def build(" in guide.browser.toPlainText()
+        guide._follow_link(QUrl("07-mod-updates.md"))
+        assert "1.0.107" in guide.browser.toPlainText()
+        assert not guide.export_examples.isHidden()
+        page = next(p for p in guide._source["pages"] if p["id"] == "example-files")
+        guide._follow_link(QUrl(Path(page["path"]).name))
+        assert guide.location.text() == page["path"]
+        archive = tmp_path / "examples.zip"
+        guide._write_examples(archive)
+        with zipfile.ZipFile(archive) as examples:
+            for path in (ROOT / "examples/mods/orbit-counter").iterdir():
+                assert examples.read(path.relative_to(ROOT).as_posix()) == path.read_bytes()
+            assert examples.read("examples/tools/build_managed_update.py") == (ROOT / "examples/tools/build_managed_update.py").read_bytes()
     finally:
         set_language(original_language)

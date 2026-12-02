@@ -78,7 +78,7 @@ def test_eligibility_requires_matching_author_contract(package, tmp_path):
 def test_changed_host_helper_is_refused_before_cleanup(package, tmp_path, monkeypatch):
     mod, operation = package
     offer, downloader = replacement(mod, tmp_path, helper=b"// different helper")
-    monkeypatch.setattr(mod_updates, "_offline_docker_update_identity", lambda _: "b"*64)
+    monkeypatch.setattr(mod_updates, "_offline_docker_update_identity", lambda _, **options: "b"*64)
     with pytest.raises(ModUpdateError, match="helper input changed"):
         mod_updates.install_release(mod, offer, operation, guard=lambda: None, downloader=downloader,
                                     approved_host_release=mod_updates.review_host_update(mod, offer, operation))
@@ -141,7 +141,7 @@ def test_recovery_preserves_evidence_when_authority_or_bytes_change(package, mon
     elif change == "client":
         operation = replace(operation, client_root=operation.client_root.parent)
     monkeypatch.setattr(mod_updates, "_offline_docker_update_identity",
-                        lambda _: ("d" if change == "project" else "b")*64)
+                        lambda _, **options: ("d" if change == "project" else "b")*64)
     with pytest.raises(ModUpdateError):
         mod_updates.recover_update(journal, operation, guard=lambda: None)
     assert journal.read_bytes() == before
@@ -152,7 +152,7 @@ def test_recover_interruption_after_original_cleanup(package, monkeypatch):
     mod, operation = package
     journal = prepared(mod, operation, 5)
     (mod.path / "loader.js").rename(mod.path / "loader.js.disabled")
-    monkeypatch.setattr(mod_updates, "_offline_docker_update_identity", lambda _: "b"*64)
+    monkeypatch.setattr(mod_updates, "_offline_docker_update_identity", lambda _, **options: "b"*64)
     calls = []
     def enable(restored, enabled, captured):
         assert restored.id == mod.id and restored.version == mod.version and captured.before_host_helper is not None and enabled
@@ -175,7 +175,7 @@ def test_recover_interruption_after_original_cleanup(package, monkeypatch):
 def test_worker_rechecks_scoped_approval_before_cleanup(package, tmp_path, monkeypatch, change):
     mod, ctx = package
     offer, download = replacement(mod, tmp_path)
-    monkeypatch.setattr(mod_updates, "_offline_docker_update_identity", lambda _: "b"*64)
+    monkeypatch.setattr(mod_updates, "_offline_docker_update_identity", lambda _, **options: "b"*64)
     review = mod_updates.review_host_update(mod, offer, ctx)
     if change == "connect_only":
         ctx = replace(ctx, docker_control_policy="connect_only")
@@ -186,7 +186,7 @@ def test_worker_rechecks_scoped_approval_before_cleanup(package, tmp_path, monke
     if change == "target":
         ctx = replace(ctx, client_root=ctx.client_root.parent)
     if change == "project":
-        monkeypatch.setattr(mod_updates, "_offline_docker_update_identity", lambda _: "c"*64)
+        monkeypatch.setattr(mod_updates, "_offline_docker_update_identity", lambda _, **options: "c"*64)
     if change == "state":
         (mod.path / "loader.js").rename(mod.path / "loader.js.disabled")
     if change == "staging":
@@ -264,7 +264,7 @@ def test_partial_original_cleanup_uses_verified_original_recovery(package, monke
     data = json.loads(journal.read_bytes())
     data["phase"] = "disabling"
     mod_updates._save(journal, data)
-    monkeypatch.setattr(mod_updates, "_offline_docker_update_identity", lambda _: "b"*64)
+    monkeypatch.setattr(mod_updates, "_offline_docker_update_identity", lambda _, **options: "b"*64)
     calls = []
     def verify(current, packages, operation, expected, enabled):
         operation.before_host_helper(current)

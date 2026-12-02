@@ -44,7 +44,7 @@ Publish the ZIP, ordinary .update.json and .managed-update.json together on the 
 
 On each host OS, enable the old ZIP in a disposable local project, stop services and close clients. Use Mods → Check for updates → Update. Verify the reloaded version, data and settings. Repeat with a controlled verification failure and confirm the original is enabled after restart. Cleanup must touch only owned effects. Recovery must tolerate repeated calls. A changed helper, changed installation or missing approval stops the operation.
 
-[Orbit Counter](../../examples/mods/orbit-counter/evejs-launcher.mod.json) · [orbit-helper.cjs](../../examples/mods/orbit-counter/orbit-helper.cjs) · [counter-format.json](../../examples/mods/orbit-counter/counter-format.json) · [build_managed_update.py](../../examples/tools/build_managed_update.py)
+[Save example files as ZIP…](15-example-files.md) · `examples/mods/orbit-counter/` · `examples/tools/build_managed_update.py`
 
 ---
 
