@@ -5,7 +5,8 @@ only package folders; it never guesses at or overwrites external client files.
 """
 from __future__ import annotations
 
-from dataclasses import replace
+from contextlib import nullcontext
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import logging
@@ -19,26 +20,103 @@ from .mod_api_manifest import read_api_manifest, _relative_path, _safe_path
 from .mod_lifecycle_lock import acquire_mod_lifecycle_lock
 from .mod_manifest import ActivationKind, scan_mods, set_mod_active_locked
 from .mod_operations import change_mod_state, cleanup_gate
+from .managed_mod_update import PROTOCOL, host_helper as uses_host_helper, matches_entry, verify_helper_inputs, approved_tree_fingerprint, sha256_hex, package_fingerprint
 from .mod_relationships import plan_mod_order
 from .mod_settings_schema import parse_settings_schema
 from .mod_evejs_compatibility import installed_evejs_version, supports_evejs
-from .mod_update_source import ModUpdateError, Version, download_release
+from .mod_update_source import ModRelease, ModUpdateError, Version, download_release
 from .mod_enabled_updates import PHASES as ENABLED_PHASES, install_enabled_release, recover_enabled_release
 from .mod_api_manifest import ENABLED_UPDATE_PROTOCOL
 
 UPDATE_ROOT = Path('_local/launcher-mod-updates')
 _DOCKER_PACKAGE_UPDATE_SCHEMA = 3
+_DOCKER_HOST_HELPER_SCHEMA = 5
 
 
-def supports_docker_package_update(descriptor):
-    """Managed Docker can replace local packages that have no runtime provider."""
+def _directory_identity(path):
+    if path is None:
+        raise ModUpdateError('Select the original physical EVE client for this mod update.')
+    root = path.resolve(strict=True)
+    info = root.stat()
+    if not root.is_dir() or not info.st_ino:
+        raise ModUpdateError('The physical EVE client directory cannot be identified.')
+    identity = f'{os.path.normcase(str(root))}\0{info.st_dev}\0{info.st_ino}'
+    return hashlib.sha256(os.fsencode(identity)).hexdigest()
+
+
+@dataclass(frozen=True)
+class HostUpdateReview:
+    offer: ModRelease
+    enabled: bool
+    target: str
+    installation: str
+    client_path: str
+    client: str
+    docker: str
+
+
+def review_host_update(mod, offer, operation):
+    if operation.backend != 'docker' or operation.docker_control_policy != 'managed':
+        raise ModUpdateError('Choose a local managed Docker installation for this host operation.')
+    mod = operation.current(mod)
+    if not supports_docker_package_update(mod.api_descriptor, offer):
+        raise ModUpdateError('A reviewed managed Docker host update is required.')
+    if package_fingerprint(mod.path, LocalModPackages(operation.evejs_root)) != offer.managed_host.original:
+        raise ModUpdateError('The installed package differs from the author-reviewed original.')
+    client = _directory_identity(operation.client_root)
+    return HostUpdateReview(offer, mod.active, str(mod.path.resolve(strict=True)),
+                            _directory_identity(operation.evejs_root), str(operation.client_root.resolve(strict=True)),
+                            client, _offline_docker_update_identity(operation))
+
+
+def _guard_physical_client(guard, operation, expected):
+    def checked():
+        guard()
+        if _directory_identity(operation.client_root) != expected:
+            raise ModUpdateError('Return to the original physical EVE client to continue this Docker update.')
+    return checked
+
+
+def _update_lease(root):
+    # Keep one transaction owner while the ordinary helper acquires and
+    # releases its installation and physical-client leases at each phase.
+    folder = _safe_path(root, _relative_path('_local/managed-host-update-lock', 'Update lock'), 'Update lock')
+    folder.mkdir(parents=True, exist_ok=True)
+    return acquire_mod_lifecycle_lock(folder, timeout_sec=0)
+
+
+def _verify_host_package_locked(mod, packages, operation, expected, enabled):
+    # The caller holds the installation lease. The verify helper may inspect
+    # companion ownership under the selected physical client, as during install.
+    from .mod_api_runtime import run_mod_helper_locked
+    if (not mod.api_descriptor or not uses_host_helper(mod.api_descriptor)
+            or package_fingerprint(mod.path, packages) != expected):
+        raise ModUpdateError('The Docker helper package changed during the update.')
+    if not enabled:
+        return
+    context = operation.capture(mod)
+    lease = nullcontext() if context.client_root == packages.root else acquire_mod_lifecycle_lock(context.client_root)
+    with lease:
+        operation.before_host_helper(mod)
+        result = run_mod_helper_locked(mod.api_descriptor, 'verify', context, backend='docker').require_ready()
+        if (result.contributions or result.environment or result.arguments or result.restart_required
+                or result.client_preparation is not None
+                or (result.receipt is not None and result.receipt.state != 'active')):
+            raise ModUpdateError('The Docker verification provider requested changes.')
+        if operation.current(mod) != mod or package_fingerprint(mod.path, packages) != expected:
+            raise ModUpdateError('The Docker helper package changed during verification.')
+
+
+def supports_docker_package_update(descriptor, release=None):
+    """Accept a plain loader or a host helper with an explicit release contract."""
     return (
         descriptor is not None
         and descriptor.kind == 'loader'
         and descriptor.activation_strategy == ActivationKind.LOADER_RENAME.value
         and 'docker' in descriptor.supported_backends
-        and descriptor.launcher_api is None
         and descriptor.docker is None
+        and (descriptor.launcher_api is None or (release is not None and release.metadata_verified
+            and release.source == descriptor.updates and matches_entry(descriptor, release.managed_host) and release.managed_host.from_version == descriptor.version))
     )
 
 
@@ -80,10 +158,54 @@ def _require_docker_update_identity(operation, identity):
         raise ModUpdateError('Return to the original managed Docker project before continuing this mod update.')
 
 
+def _guarded_host_operation(operation, packages, data, guard):
+    expected = {data['oldVersion']: data['hostOriginal'], data['newVersion']: data['hostCandidate']}
+    def check(mod):
+        if operation.docker_control_policy != 'managed':
+            raise ModUpdateError('Return to the original local managed Docker installation.')
+        guard()
+        _require_docker_update_identity(operation, data['dockerTargetIdentity'])
+        if (_directory_identity(packages.root) != data['hostRootIdentity']
+                or _directory_identity(operation.client_root) != data['hostClientIdentity']
+                or mod.path != packages.root / data['target'] or mod.id != data['modId']
+                or not uses_host_helper(mod.api_descriptor)
+                or mod.api_descriptor.updates.repository != data['hostRepository']
+                or package_fingerprint(mod.path, packages) != expected.get(mod.version)):
+            raise ModUpdateError('The reviewed host package or its installation changed.')
+    return replace(operation, before_host_helper=check)
+
+
+def _grant_path(journal):
+    from .host import state_directory
+    root = state_directory()
+    # Read-only lookups during legacy recovery should not create a new state root.
+    if not root.exists():
+        return root / 'managed-mod-updates' / (journal.parent.name + '.json')
+    name = _relative_path('managed-mod-updates/' + journal.parent.name + '.json', 'Host update approval')
+    return _safe_path(root, name, 'Host update approval')
+
+
+def _grant_fields(journal, data):
+    fields = ('schemaVersion', 'packageKind', 'target', 'recordId', 'modId', 'oldVersion', 'newVersion',
+              'enabled', 'dockerTargetIdentity', 'hostProtocol', 'hostClientIdentity', 'hostRootIdentity',
+              'hostOriginal', 'hostCandidate', 'hostApprovedArchive', 'hostRepository')
+    return dict(journal=str(journal.resolve()), **{key: data.get(key) for key in fields})
+
+
+def _write_grant(journal, data):
+    path = _grant_path(journal)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with path.open('x', encoding='utf-8') as stream:
+        json.dump(_grant_fields(journal, data), stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
 def _save(path, data):
     # Until a Docker operation is finished, older launchers must refuse its
     # journal instead of treating it as a Native recovery.
-    if data['schemaVersion'] == _DOCKER_PACKAGE_UPDATE_SCHEMA and data['phase'] in {'complete', 'rolled_back'}:
+    host_terminal = data['schemaVersion'] == _DOCKER_HOST_HELPER_SCHEMA and data['phase'] in {'complete', 'rolled_back'}
+    if data['schemaVersion'] in {_DOCKER_PACKAGE_UPDATE_SCHEMA, _DOCKER_HOST_HELPER_SCHEMA} and data['phase'] in {'complete', 'rolled_back'}:
         data['schemaVersion'] = 1
     temporary = path.with_suffix('.tmp')
     with temporary.open('w', encoding='utf-8') as stream:
@@ -91,6 +213,11 @@ def _save(path, data):
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(temporary, path)
+    if host_terminal:
+        try:
+            _grant_path(path).unlink(missing_ok=True)
+        except OSError:
+            logging.getLogger(__name__).warning('Could not retire the completed approval for %s.', path)
 
 
 def _jobs(root):
@@ -114,7 +241,15 @@ def _jobs(root):
             and data.get('packageKind') == 'loader'
             and isinstance(data.get('dockerTargetIdentity'), str)
         )
+        if data.get('schemaVersion') == _DOCKER_HOST_HELPER_SCHEMA:
+            ordinary_schema = data.get('packageKind') == 'loader' and data.get('hostProtocol') == PROTOCOL and all(
+                sha256_hex(data.get(key))
+                for key in ('hostRootIdentity', 'dockerTargetIdentity', 'hostClientIdentity', 'hostOriginal', 'hostCandidate', 'hostApprovedArchive')
+            )
         ordinary = ordinary_schema and data.get('phase') in {'prepared', 'disabled', 'swapping', 'installed', 'complete', 'rolled_back', 'recovering'}
+        if data.get('hostProtocol') and data.get('phase') not in {'complete', 'rolled_back'}:
+            ordinary = (data.get('schemaVersion') == _DOCKER_HOST_HELPER_SCHEMA and ordinary_schema
+                        and (ordinary or data.get('phase') == 'disabling'))
         enabled = data.get('schemaVersion') == 2 and data.get('mode') == ENABLED_UPDATE_PROTOCOL and data.get('phase') in ENABLED_PHASES
         if not ordinary and not enabled:
             raise ModUpdateError('Unsupported mod update recovery record.')
@@ -134,12 +269,20 @@ def _current(root, target):
     return matches[0]
 
 
-def install_release(mod, release, operation, *, guard, downloader=download_release, progress=None):
+def install_release(mod, release, operation, *, guard, downloader=download_release, progress=None, approved_host_release=None):
     """Called by the reserved mod worker, with an immutable target context.
 
     Every runtime mutation is preceded by the caller's stop/reachability guard.
     The package remains disabled until the final provider install succeeds.
     """
+    descriptor = mod.api_descriptor
+    scoped = uses_host_helper(descriptor)
+    lease = _update_lease(operation.evejs_root) if scoped else nullcontext()
+    with lease:
+        return _install_release(mod, release, operation, guard=guard, downloader=downloader, progress=progress, approved_host_release=approved_host_release)
+
+
+def _install_release(mod, release, operation, *, guard, downloader, progress, approved_host_release):
     def report(phase, done=0, total=0):
         # Qt signal emitters require all three arguments, including during
         # phases that have no byte counts yet.
@@ -159,9 +302,17 @@ def install_release(mod, release, operation, *, guard, downloader=download_relea
         raise ModUpdateError('The selected mod release is not newer than the installed version.')
     docker_identity = None
     if operation.backend == 'docker' and descriptor.kind != 'client-package':
-        if not supports_docker_package_update(descriptor):
+        if not supports_docker_package_update(descriptor, release):
             raise ModUpdateError('This mod does not support in-launcher Docker updates.')
-        docker_identity = _offline_docker_update_identity(operation)
+        if descriptor.launcher_api:
+            if not isinstance(approved_host_release, HostUpdateReview):
+                raise ModUpdateError('Confirm the source, exact ZIP and author host helper before updating.')
+            if approved_host_release != review_host_update(current, release, operation):
+                raise ModUpdateError('The selected release, installation, client or Docker project changed after review.')
+            docker_identity = approved_host_release.docker
+        else:
+            docker_identity = _offline_docker_update_identity(operation)
+    host_helper = bool(docker_identity and descriptor.launcher_api)
     packages = LocalModPackages(operation.evejs_root)
     if pending_updates(packages.root):
         raise ModUpdateError('Recover the previous mod update before installing another update.')
@@ -188,8 +339,32 @@ def install_release(mod, release, operation, *, guard, downloader=download_relea
             raise ModUpdateError('The package EveJS compatibility differs from its release metadata.')
         if operation.backend not in candidate.supported_backends:
             raise ModUpdateError('The update does not support the selected backend.')
-        if docker_identity and not supports_docker_package_update(candidate):
+        if docker_identity and not (uses_host_helper(candidate) if host_helper else supports_docker_package_update(candidate)):
             raise ModUpdateError('The new version needs a Docker update procedure from the mod author.')
+        if docker_identity and bool(candidate.launcher_api) != host_helper:
+            raise ModUpdateError('The release changes the Docker lifecycle contract. Review it manually.')
+        if host_helper:
+            contract = release.managed_host
+            try:
+                candidate_tree = approved_tree_fingerprint(archive, preview, packages.limits, contract.archive)
+            except ValueError as exc:
+                raise ModUpdateError(str(exc)) from exc
+            if package_fingerprint(stage, packages) != candidate_tree:
+                raise ModUpdateError('The staged package differs from the approved archive.')
+            if package_fingerprint(current.path, packages) != contract.original:
+                raise ModUpdateError('The installed package differs from the author-reviewed original.')
+            try:
+                for item in (descriptor, candidate):
+                    verify_helper_inputs(item, contract)
+            except ValueError as exc:
+                raise ModUpdateError(str(exc)) from exc
+            old_manifest = json.loads(descriptor.manifest_path.read_bytes())
+            new_manifest = json.loads(candidate.manifest_path.read_bytes())
+            if ({k: v for k, v in old_manifest.items() if k != 'version'}
+                    != {k: v for k, v in new_manifest.items() if k != 'version'}):
+                raise ModUpdateError('The author host lifecycle or package declaration changed.')
+            client_identity = approved_host_release.client
+            guard = _guard_physical_client(guard, operation, client_identity)
         if candidate.launcher_api:
             from src.updater.github import _read_version
             if Version.parse(candidate.launcher_api.min_launcher_version) > Version.parse(_read_version()):
@@ -221,8 +396,22 @@ def install_release(mod, release, operation, *, guard, downloader=download_relea
                     enabled=current.active, recordId=record.record_id, oldFingerprint='')
         if docker_identity:
             data.update(schemaVersion=_DOCKER_PACKAGE_UPDATE_SCHEMA, dockerTargetIdentity=docker_identity)
+        if host_helper:
+            data.update(schemaVersion=_DOCKER_HOST_HELPER_SCHEMA, hostClientIdentity=client_identity,
+                        hostProtocol=PROTOCOL, hostApprovedArchive=contract.archive,
+                        hostRootIdentity=approved_host_release.installation, hostRepository=release.source.repository,
+                        hostOriginal=contract.original,
+                        hostCandidate=candidate_tree)
+            operation = _guarded_host_operation(operation, packages, data, guard)
+            operation.before_host_helper(current)
+            _write_grant(journal, data)
         _save(journal, data)
         if current.active:
+            if host_helper:
+                guard()
+                _require_docker_update_identity(operation, docker_identity)
+                data['phase'] = 'disabling'
+                _save(journal, data)
             # The complete replacement relationship plan was checked above.
             # Dependents stay configured while the stopped target is replaced.
             packages.disable(current, cleanup_gate=cleanup_gate(operation), for_update=True)
@@ -235,6 +424,8 @@ def install_release(mod, release, operation, *, guard, downloader=download_relea
             disabled = _current(packages.root, current.path)
             if disabled.active or disabled.version != current.version:
                 raise ModUpdateError('The installed mod changed during the update. Recover before retrying.')
+            if host_helper and package_fingerprint(current.path, packages) != data['hostOriginal']:
+                raise ModUpdateError('The original Docker package changed before replacement.')
             for filename in preserved:
                 old = _safe_path(current.path, _relative_path(filename, 'Preserved file'), 'Preserved file')
                 new = _safe_path(stage, _relative_path(filename, 'Preserved file'), 'Preserved file')
@@ -248,6 +439,8 @@ def install_release(mod, release, operation, *, guard, downloader=download_relea
                 raise ModUpdateError('Preserving settings changed the candidate declaration; the update was refused.')
             if preview.has_loader:
                 set_mod_active_locked(replace(disabled, path=stage, api_descriptor=None), False)
+            if host_helper and package_fingerprint(stage, packages) != data['hostCandidate']:
+                raise ModUpdateError('Preservation changed the reviewed Docker host package.')
             data.update(phase='swapping', oldFingerprint=_fingerprint(current.path, packages.limits))
             _save(journal, data)
             current.path.rename(backup)
@@ -260,11 +453,18 @@ def install_release(mod, release, operation, *, guard, downloader=download_relea
             guard()
             if docker_identity:
                 _require_docker_update_identity(operation, docker_identity)
+            if host_helper and package_fingerprint(replacement.path, packages) != data['hostCandidate']:
+                raise ModUpdateError('The Docker host package changed before activation.')
             change_mod_state(replacement, True, operation)
         report("Verifying installation")
         verified = _current(packages.root, current.path)
         if verified.version != release.version or verified.active != data['enabled']:
             raise ModUpdateError('The updated package did not retain its expected version and enabled state.')
+        if host_helper:
+            guard()
+            with acquire_mod_lifecycle_lock(packages.root):
+                _require_docker_update_identity(operation, docker_identity)
+                _verify_host_package_locked(verified, packages, operation, data['hostCandidate'], data['enabled'])
         data['phase'] = 'complete'
         _save(journal, data)
         return 'Update complete.'
@@ -272,7 +472,7 @@ def install_release(mod, release, operation, *, guard, downloader=download_relea
         if journal.exists():
             try:
                 report("Restoring previous version")
-                recover_update(journal, operation, guard=guard)
+                _recover_update(journal, operation, guard=guard)
                 if json.loads(journal.read_text(encoding='utf-8'))['phase'] == 'complete':
                     return 'Update complete.'
             except Exception as recovery:
@@ -284,6 +484,16 @@ def install_release(mod, release, operation, *, guard, downloader=download_relea
 
 
 def recover_update(journal, operation, *, guard):
+    jobs = dict(_jobs(operation.evejs_root))
+    if journal not in jobs:
+        raise ModUpdateError('The update recovery record is not registered in this root.')
+    scoped = jobs[journal].get('schemaVersion') == _DOCKER_HOST_HELPER_SCHEMA
+    lease = _update_lease(operation.evejs_root) if scoped else nullcontext()
+    with lease:
+        return _recover_update(journal, operation, guard=guard)
+
+
+def _recover_update(journal, operation, *, guard):
     packages = LocalModPackages(operation.evejs_root)
     matches = [(path, data) for path, data in _jobs(packages.root) if path == journal]
     if len(matches) != 1:
@@ -291,10 +501,23 @@ def recover_update(journal, operation, *, guard):
     journal, data = matches[0]
     if data['phase'] in {'complete', 'rolled_back'}:
         return
+    grant = _grant_path(journal)
+    if grant.exists() or data.get('schemaVersion') == _DOCKER_HOST_HELPER_SCHEMA:
+        if data.get('schemaVersion') != _DOCKER_HOST_HELPER_SCHEMA or not grant.is_file():
+            raise ModUpdateError('The managed Docker recovery record has no matching user approval.')
+        _ordinary(grant, directory=False)
+        if grant.stat().st_size > 8192 or json.loads(grant.read_bytes()) != _grant_fields(journal, data):
+            raise ModUpdateError('The reviewed host update and recovery record no longer match.')
     if data.get('schemaVersion') == 2:
         if ('dockerImageBefore' in data) != (operation.backend == 'docker'):
             raise ModUpdateError('Return to the original runtime before continuing this enabled mod update.')
         return recover_enabled_release(journal, data, operation, guard=guard)
+    host_helper = data['schemaVersion'] == _DOCKER_HOST_HELPER_SCHEMA
+    if host_helper:
+        if operation.docker_control_policy != 'managed' or _directory_identity(packages.root) != data['hostRootIdentity']:
+            raise ModUpdateError('Return to the original local managed Docker installation for recovery.')
+        guard = _guard_physical_client(guard, operation, data['hostClientIdentity'])
+        operation = _guarded_host_operation(operation, packages, data, guard)
     docker_identity = data.get('dockerTargetIdentity')
     if docker_identity is not None:
         if not isinstance(docker_identity, str) or data.get('packageKind') != 'loader':
@@ -305,9 +528,14 @@ def recover_update(journal, operation, *, guard):
     target = _safe_path(packages.root, _relative_path(data['target'], 'Update target'), 'Update target')
     if target.parent != packages.root / 'mods' or type(data.get('enabled')) is not bool:
         raise ModUpdateError('Invalid update recovery target.')
+    def require_recovery_contract(descriptor):
+        if docker_identity and (not (uses_host_helper(descriptor) if host_helper else supports_docker_package_update(descriptor))
+                                or bool(descriptor.launcher_api) != host_helper):
+            raise ModUpdateError('The Docker mod declaration changed during recovery.')
+
     backup = journal.parent / 'previous'
     guard()
-    if data['phase'] == 'prepared' and not backup.exists() and data.get('packageKind') == 'loader':
+    if data['phase'] in {'prepared', 'disabling'} and not backup.exists() and data.get('packageKind') == 'loader':
         # A refused old cleanup has not swapped the package. Prove the exact
         # original is still active/owned and verify it without installing again.
         from .mod_api_runtime import run_mod_helper_locked
@@ -318,14 +546,27 @@ def recover_update(journal, operation, *, guard):
             record = next((row for row in packages.records() if row.record_id == data.get('recordId')), None)
             if (record is None or record.relative_path != data['target'] or record.mod_id != data['modId']
                     or restored.id != data['modId'] or restored.version != data['oldVersion']
-                    or restored.active != data['enabled']
-                    or _fingerprint(target, packages.limits) != record.fingerprint):
+                    or not host_helper and (restored.active != data['enabled']
+                        or _fingerprint(target, packages.limits) != record.fingerprint)):
                 raise ModUpdateError('The original prepared update changed; automatic no-op recovery stopped.')
             descriptor = restored.api_descriptor
-            if docker_identity and not supports_docker_package_update(descriptor):
-                raise ModUpdateError('The Docker mod declaration changed during recovery.')
+            require_recovery_contract(descriptor)
             api = descriptor.launcher_api if descriptor else None
-            if data['enabled'] and api and {'install', 'prepare_disable', 'prepare_remove'}.intersection(api.capabilities):
+            if host_helper:
+                if restored.active and not data['enabled']:
+                    raise ModUpdateError('The prepared Docker package was enabled by another operation.')
+                from .mod_api_runtime import ModApiRuntimeError
+                from .mod_operations import _helper_locked
+                try:
+                    _verify_host_package_locked(restored, packages, operation, data['hostOriginal'], restored.active)
+                except ModApiRuntimeError:
+                    if data['phase'] != 'disabling' or not restored.active:
+                        raise
+                    # An interrupted prepare_disable may have changed companion state
+                    # before the loader rename. Repair only through the approved original.
+                    _helper_locked(restored, 'recover', operation).require_ready()
+                    _verify_host_package_locked(restored, packages, operation, data['hostOriginal'], True)
+            elif data['enabled'] and api and {'install', 'prepare_disable', 'prepare_remove'}.intersection(api.capabilities):
                 if 'verify' not in api.capabilities:
                     raise ModUpdateError('The unchanged original package needs its verification provider before recovery.')
                 if operation.backend == "docker":
@@ -340,9 +581,12 @@ def recover_update(journal, operation, *, guard):
                     raise ModUpdateError('Prepared update verification requested changes instead of proving the original state.')
                 if operation.current(restored) != restored or _fingerprint(target, packages.limits) != record.fingerprint:
                     raise ModUpdateError('The original package changed during prepared update recovery.')
-            data['phase'] = 'rolled_back'
+            # A crash may leave the original loader disabled just before the
+            # journal records the completed cleanup. Restore its enabled intent.
+            data['phase'] = 'disabled' if restored.active != data['enabled'] else 'rolled_back'
             _save(journal, data)
-        return
+        if data['phase'] == 'rolled_back':
+            return
     if backup.exists():
         if _fingerprint(backup, packages.limits) != data['oldFingerprint']:
             raise ModUpdateError('The retained previous package changed; automatic recovery stopped.')
@@ -350,8 +594,9 @@ def recover_update(journal, operation, *, guard):
             installed = _current(packages.root, target)
             if installed.id != data['modId'] or installed.version != data['newVersion']:
                 raise ModUpdateError('The installed folder changed identity; automatic recovery stopped.')
-            if docker_identity and not supports_docker_package_update(installed.api_descriptor):
-                raise ModUpdateError('The Docker mod declaration changed during recovery.')
+            require_recovery_contract(installed.api_descriptor)
+            if host_helper and package_fingerprint(target, packages) != data['hostCandidate']:
+                raise ModUpdateError('The installed Docker helper package changed. Recovery is pending.')
             # Cleanup is required even if install failed before recording ON.
             api = installed.api_descriptor.launcher_api if installed.api_descriptor else None
             if installed.active or (api and 'prepare_disable' in api.capabilities):
@@ -362,6 +607,8 @@ def recover_update(journal, operation, *, guard):
             if _fingerprint(backup, packages.limits) != data['oldFingerprint']:
                 raise ModUpdateError('The previous package changed during recovery.')
             if target.exists():
+                if host_helper and package_fingerprint(target, packages) != data['hostCandidate']:
+                    raise ModUpdateError('The Docker candidate changed during cleanup. Recovery is pending.')
                 target.rename(journal.parent / ('failed-' + uuid.uuid4().hex))
             backup.rename(target)
             data['phase'] = 'recovering'
@@ -369,12 +616,21 @@ def recover_update(journal, operation, *, guard):
     restored = _current(packages.root, target)
     if restored.id != data['modId'] or restored.version != data['oldVersion']:
         raise ModUpdateError('Recovery could not identify the previous package.')
-    if docker_identity and not supports_docker_package_update(restored.api_descriptor):
-        raise ModUpdateError('The Docker mod declaration changed during recovery.')
+    require_recovery_contract(restored.api_descriptor)
+    if host_helper and package_fingerprint(target, packages) != data['hostOriginal']:
+        raise ModUpdateError('The restored Docker helper package changed. Recovery is pending.')
     if data['enabled']:
         guard()
         if docker_identity:
             _require_docker_update_identity(operation, docker_identity)
         change_mod_state(restored, True, operation)
+    if host_helper:
+        guard()
+        with acquire_mod_lifecycle_lock(packages.root):
+            _require_docker_update_identity(operation, docker_identity)
+            final = _current(packages.root, target)
+            if final.active != data['enabled']:
+                raise ModUpdateError('The restored Docker package has an unexpected activation state.')
+            _verify_host_package_locked(final, packages, operation, data['hostOriginal'], data['enabled'])
     data['phase'] = 'rolled_back'
     _save(journal, data)

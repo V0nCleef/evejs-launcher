@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 import os
+from typing import Callable
 from pathlib import Path
 
 from .local_mod_packages import CleanupDecision, CleanupRequest, LocalModCleanupPending, LocalModPackages
@@ -30,6 +31,8 @@ class ModOperationContext:
     docker_target_factory: object | None = None
     docker_target_identity: str | None = None
     docker_base_target_factory: object | None = None
+    docker_control_policy: str | None = None
+    before_host_helper: Callable[[Mod], None] | None = None
 
     def capture(self, mod: Mod, *, for_removal: bool = False) -> ModSettingsContext:
         context = ModSettingsContext(self.evejs_root, mod.path, self.client_root)
@@ -132,11 +135,14 @@ def _helper_locked(mod: Mod, action: str, operation: ModOperationContext, *, ima
     # Loader helpers can also own a client companion. Serialize their explicit
     # installation/cleanup against other roots preparing or spawning that client.
     lock_root = context.client_root if (context.client_root is not None and
-        descriptor.launcher_api is not None and 'prepare_profile' in descriptor.launcher_api.capabilities) else root
+        (operation.before_host_helper is not None or (descriptor.launcher_api is not None
+         and 'prepare_profile' in descriptor.launcher_api.capabilities))) else root
     # The outer EveJS lease prevents package replacement. Client helpers also
     # serialize against every launch/settings save using that physical client.
     lease = nullcontext() if lock_root == context.evejs_root else acquire_mod_lifecycle_lock(lock_root)
     with lease:
+        if operation.before_host_helper is not None:
+            operation.before_host_helper(mod)
         result = run_mod_helper_locked(descriptor, action, context, backend=operation.backend)
         if result.success and result.state == "ready":
             commit_helper_contributions_locked(result)

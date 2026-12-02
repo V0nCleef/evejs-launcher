@@ -1,7 +1,7 @@
 """Explicit consent before downloading and installing third-party mod code."""
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
+    QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
     QVBoxLayout, QWidget,
 )
 
@@ -50,6 +50,7 @@ class ModUpdateWarningDialog(QDialog):
         label(tr('GitHub source'), 'sourceHeading', detail_layout)
         self.source_label = label(release.page_url, 'source', detail_layout)
         self.source_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.detail_layout = detail_layout
         body.addWidget(details)
 
         warning = QFrame()
@@ -104,3 +105,21 @@ class ModUpdateWarningDialog(QDialog):
         if screen:
             available = screen.availableGeometry()
             self.resize(min(700, available.width() - 40), min(610, available.height() - 60))
+
+    def require_host_approval(self, review):
+        contract = review.offer.managed_host
+        details = QLabel(f"{tr('Installation')}: {review.target}\n"
+                         f"{tr('EVE client directory')}: {review.client_path}\n"
+                         f"{tr('Managed Docker project identity')}: {review.docker}\n"
+                         f"{tr('Host helper')}: {contract.entry} (Node)\n"
+                         f"{tr('Release ZIP SHA-256')}: {contract.archive}\n"
+                         f"{tr('Installed package fingerprint')}: {contract.original}")
+        details.setTextFormat(Qt.TextFormat.PlainText)
+        details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        details.setWordWrap(True)
+        self.detail_layout.addWidget(details)
+        self.host_consent = QCheckBox(tr("Allow this author's helper to run on this computer for this update and rollback."))
+        self.host_consent.setChecked(False)
+        self.detail_layout.addWidget(self.host_consent)
+        self.confirm_btn.setEnabled(False)
+        self.host_consent.toggled.connect(self.confirm_btn.setEnabled)

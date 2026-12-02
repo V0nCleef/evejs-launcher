@@ -17,6 +17,7 @@ class ModUpdateDialog(QDialog):
         self._mod = mod
         self._release = release
         self.running = False
+        self.host_contract = self.approved_host_release = None
         self.progress_received.connect(self.show_progress, Qt.ConnectionType.QueuedConnection)
         self.setObjectName('modUpdateDialog')
         self.setProperty('deepSignal', True)
@@ -92,8 +93,13 @@ class ModUpdateDialog(QDialog):
         if self.running:
             return
         warning = ModUpdateWarningDialog(self._mod, self._release, self)
+        if self.host_contract is not None:
+            warning.require_host_approval(self.host_contract)
         try:
             if warning.exec() == QDialog.DialogCode.Accepted:
+                if self.host_contract is not None and not warning.host_consent.isChecked():
+                    return
+                self.approved_host_release = self.host_contract
                 self.start_requested.emit()
         finally:
             warning.deleteLater()

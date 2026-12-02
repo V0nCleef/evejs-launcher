@@ -142,7 +142,7 @@ def test_cached_update_offer_follows_docker_control_policy(qapp, tmp_path, monke
     controller.attach(page)
     row = page._rows[0]
     monkeypatch.setattr(mod_update_controller, 'supports_docker_package_update',
-                        lambda descriptor: not loader_needs_helper)
+                        lambda descriptor, offer=None: not loader_needs_helper)
     messages = []
     monkeypatch.setattr(mod_update_controller.QMessageBox, 'information',
                         lambda _parent, _title, message: messages.append(message))

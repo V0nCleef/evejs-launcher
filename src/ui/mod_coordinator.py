@@ -223,7 +223,7 @@ class ModCoordinator(QObject):
         context = ModOperationContext(root, client, backend, profiles_root=client_profiles_root(cfg, PROFILES_ROOT),
             docker_target_factory=self.window._docker_log_target_factory() if backend == "docker" else None,
             docker_target_identity=self.window._current_observed_docker_target_identity() if backend == "docker" else None,
-            docker_base_target_factory=base_factory)
+            docker_base_target_factory=base_factory, docker_control_policy=draft.control_policy if base_factory else None)
         if mod is not None:
             context.capture(mod)
         return context

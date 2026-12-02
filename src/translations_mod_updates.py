@@ -170,6 +170,78 @@ _PHRASES.update({
     ),
 })
 
+_PHRASES.update({'Checking the selected managed Docker project.': ('正在检查所选的托管 Docker 项目。',
+                                                   '選択した管理対象の Docker プロジェクトを確認しています。',
+                                                   '선택한 관리형 Docker 프로젝트를 확인하고 있습니다.',
+                                                   'Vérification du projet Docker géré sélectionné.',
+                                                   'Das ausgewählte verwaltete Docker-Projekt wird geprüft.',
+                                                   'Het geselecteerde beheerde Docker-project wordt '
+                                                   'gecontroleerd.',
+                                                   'Проверяется выбранный управляемый проект Docker.'),
+ 'Managed Docker project identity': ('托管 Docker 项目标识',
+                                     '管理対象 Docker プロジェクトの識別子',
+                                     '관리형 Docker 프로젝트 식별자',
+                                     'Identifiant du projet Docker géré',
+                                     'Kennung des verwalteten Docker-Projekts',
+                                     'Identiteit van het beheerde Docker-project',
+                                     'Идентификатор управляемого проекта Docker'),
+ 'EVE client directory': ('EVE 客户端目录',
+                          'EVE クライアントのディレクトリ',
+                          'EVE 클라이언트 디렉터리',
+                          'Dossier du client EVE',
+                          'Verzeichnis des EVE-Clients',
+                          'Map van de EVE-client',
+                          'Каталог клиента EVE'),
+ 'Host helper': ('主机辅助程序',
+                 'ホスト側のヘルパー',
+                 '호스트 도우미',
+                 'Programme auxiliaire sur l’hôte',
+                 'Hilfsprogramm auf dem Host',
+                 'Hulpprogramma op de host',
+                 'Вспомогательная программа на хосте'),
+ 'Release ZIP SHA-256': ('发布 ZIP 的 SHA-256',
+                         'リリース ZIP の SHA-256',
+                         '릴리스 ZIP의 SHA-256',
+                         'SHA-256 du ZIP de la version',
+                         'SHA-256 des Release-ZIP',
+                         'SHA-256 van het release-ZIP-bestand',
+                         'SHA-256 ZIP-архива выпуска'),
+ 'Installed package fingerprint': ('已安装软件包的指纹',
+                                   'インストール済みパッケージの指紋',
+                                   '설치된 패키지 지문',
+                                   'Empreinte du paquet installé',
+                                   'Fingerabdruck des installierten Pakets',
+                                   'Vingerafdruk van het geïnstalleerde pakket',
+                                   'Отпечаток установленного пакета'),
+ "Allow this author's helper to run on this computer for this update and rollback.": ('允许此作者的辅助程序在本机上运行，以执行本次更新及回滚。',
+                                                                                      'この更新とロールバックのために、この作者のヘルパーをこのコンピューターで実行することを許可します。',
+                                                                                      '이번 업데이트와 롤백을 위해 이 작성자의 '
+                                                                                      '도우미를 이 컴퓨터에서 실행하도록 '
+                                                                                      '허용합니다.',
+                                                                                      'Autoriser le programme '
+                                                                                      'auxiliaire de cet '
+                                                                                      'auteur à s’exécuter sur '
+                                                                                      'cet ordinateur pour '
+                                                                                      'cette mise à jour et '
+                                                                                      'son annulation.',
+                                                                                      'Das Hilfsprogramm '
+                                                                                      'dieses Autors für '
+                                                                                      'dieses Update und '
+                                                                                      'dessen Rücknahme auf '
+                                                                                      'diesem Computer '
+                                                                                      'ausführen lassen.',
+                                                                                      'Het hulpprogramma van '
+                                                                                      'deze auteur mag op deze '
+                                                                                      'computer draaien voor '
+                                                                                      'deze update en het '
+                                                                                      'terugdraaien ervan.',
+                                                                                      'Разрешить запуск '
+                                                                                      'вспомогательной '
+                                                                                      'программы этого автора '
+                                                                                      'на этом компьютере для '
+                                                                                      'данного обновления и '
+                                                                                      'его отката.')})
+
 SOURCE_PHRASES = tuple(_PHRASES)
 UI_PHRASES_BY_LANGUAGE = {
     language: {source: values[index] for source, values in _PHRASES.items()}

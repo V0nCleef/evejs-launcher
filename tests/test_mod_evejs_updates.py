@@ -7,7 +7,7 @@ from src.core.mod_update_source import parse_update_source, check_update, ModUpd
 from src.core.mod_updates import install_release
 from src.core.mod_operations import ModOperationContext
 from src.core.mod_manifest import scan_mods
-from test_mod_updates import fixture
+from test_mod_updates import fixture, replacement_includes_layout
 
 
 def feed(restrictions):

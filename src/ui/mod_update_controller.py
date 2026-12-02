@@ -8,9 +8,10 @@ from PyQt6.QtWidgets import QDialog
 from src.i18n import translate_ui_phrase as tr
 from src.core.application_operations import active_mutations
 from src.core.mod_manifest import ActivationKind
+from src.core.managed_mod_update import host_helper
 from src.core.mod_update_source import check_update
 from src.core.mod_evejs_compatibility import installed_evejs_version
-from src.core.mod_updates import install_release, pending_updates, recover_update, supports_docker_package_update
+from src.core.mod_updates import install_release, pending_updates, recover_update, review_host_update, supports_docker_package_update
 from src.core.overview_patch import is_eve_client_running
 from src.core.service_status import RuntimeBackend
 from src.widgets.localized_dialogs import LocalizedMessageBox as QMessageBox
@@ -41,7 +42,8 @@ class ModUpdateController(QObject):
 
     def key(self, mod):
         version = self.host._page._inventory.evejs_version
-        return (str(mod.evejs_root), str(mod.path), mod.version, repr(mod.api_descriptor), version)
+        return (str(mod.evejs_root), str(mod.path), mod.version, repr(mod.api_descriptor), version,
+                self.host._page._runtime_backend if host_helper(mod.api_descriptor) else None)
 
     def inventory_ready(self):
         page = self.host._page
@@ -60,7 +62,7 @@ class ModUpdateController(QObject):
             return page._disabled_reason()
         if (page._runtime_backend is RuntimeBackend.DOCKER_COMPOSE
                 and mod.activation_kind is not ActivationKind.CLIENT_PACKAGE
-                and not supports_docker_package_update(mod.api_descriptor)):
+                and not supports_docker_package_update(mod.api_descriptor, self.offers.get(self.key(mod)))):
             return DOCKER_UPDATE_UNAVAILABLE
         return ''
 
@@ -89,19 +91,21 @@ class ModUpdateController(QObject):
         if not due and not manual and page._evejs_root in self.checked_roots:
             return
         root = page._evejs_root
+        backend = page._runtime_backend
         def operation():
             evejs_version = installed_evejs_version(root)
             def one(mod):
                 try:
+                    options = {'managed_host': True} if backend is RuntimeBackend.DOCKER_COMPOSE and host_helper(mod.api_descriptor) else {}
                     return mod, check_update(mod.api_descriptor.updates, mod.version,
-                        evejs_version=evejs_version, expected_mod_id=mod.id), ''
+                        evejs_version=evejs_version, expected_mod_id=mod.id, **options), ''
                 except Exception as exc:
                     return mod, None, str(exc)
             with ThreadPoolExecutor(max_workers=4) as pool:
                 results = list(pool.map(one, due))
             return results, pending_updates(root)
         def present(result):
-            if root != page._evejs_root:
+            if root != page._evejs_root or backend != page._runtime_backend:
                 return
             if not result.success:
                 if manual:
@@ -158,6 +162,24 @@ class ModUpdateController(QObject):
             QMessageBox.warning(self.host.window, tr('Mod update'), str(exc))
             return
         dialog = ModUpdateDialog(mod, offer, self.host.window)
+        needs_review = context.backend == 'docker' and host_helper(mod.api_descriptor)
+        if needs_review:
+            dialog.update_btn.setEnabled(False)
+            dialog.running = True
+            dialog.status.setText(tr('Checking the selected managed Docker project…'))
+            dialog.status.show()
+            def reviewed(result):
+                dialog.running = False
+                if result.success:
+                    dialog.host_contract = result.value
+                    dialog.update_btn.setEnabled(True)
+                    dialog.status.hide()
+                else:
+                    dialog.status.setText(result.error)
+            if not self.host.run(lambda: review_host_update(mod, offer, context), reviewed):
+                dialog.deleteLater()
+                return
+
         def completed(result):
             if not result.success:
                 self.host._page.suppress_next_inventory_feedback()
@@ -186,9 +208,10 @@ class ModUpdateController(QObject):
             def guard():
                 self.guard(backend=context.backend, client_package=mod.activation_kind is ActivationKind.CLIENT_PACKAGE)
 
+            options = {'approved_host_release': dialog.approved_host_release} if needs_review else {}
             def operation():
                 guard()
-                return install_release(mod, offer, context, guard=guard, progress=progress)
+                return install_release(mod, offer, context, guard=guard, progress=progress, **options)
 
             launched = self.host.run(operation, completed)
             if not launched:

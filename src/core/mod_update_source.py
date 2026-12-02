@@ -12,6 +12,7 @@ import logging
 from urllib.parse import urlsplit, unquote
 
 from ..updater.tls import update_ssl_context
+from .managed_mod_update import ManagedHostUpdate, read_contract, sha256_hex
 
 
 class ModUpdateError(ValueError):
@@ -102,6 +103,7 @@ class ModRelease:
     mod_id: str = ""
     evejs_versions: tuple[str, ...] | None = None
     metadata_verified: bool = False
+    managed_host: ManagedHostUpdate | None = None
 
 
 def _release_url(url, source, *, asset=False):
@@ -184,7 +186,39 @@ def validate_release_metadata(release, payload, *, expected_mod_id=None):
     return replace(release, mod_id=payload['id'], evejs_versions=versions, metadata_verified=True)
 
 
-def check_update(source, installed, *, evejs_version=None, expected_mod_id=None, opener=github_open):
+def _managed_offer(release, assets, installed, opener, metadata_digest, metadata_url):
+    if not re.fullmatch(r'sha256:[0-9a-f]{64}', metadata_digest or '') or not release.digest:
+        return release
+    zip_name = release.source.asset.replace('{version}', release.version)
+    base = f'https://github.com/{release.source.repository}/releases/'
+    download = f'{base}download/{release.tag}/'
+    if (release.page_url != base + 'tag/' + release.tag or release.download_url != download + zip_name
+            or metadata_url != download + zip_name[:-4] + '.update.json'):
+        return release
+    name = zip_name[:-4] + '.managed-update.json'
+    matches = [item for item in assets if isinstance(item, dict) and item.get('name') == name]
+    if len(matches) != 1:
+        return release
+    item = matches[0]
+    size, digest = item.get('size'), item.get('digest')
+    if (item.get('state') != 'uploaded' or type(size) is not int or not 0 < size <= 65536
+            or not isinstance(digest, str) or not digest.startswith('sha256:') or not sha256_hex(digest[7:])):
+        return release
+    try:
+        url = _release_url(item.get('browser_download_url'), release.source, asset=True)
+        if url != download + name:
+            return release
+        with opener(url) as response:
+            raw = response.read(65537)
+        if len(raw) != size or hashlib.sha256(raw).hexdigest() != digest[7:]:
+            raise ValueError('Managed update manifest integrity check failed.')
+        return replace(release, managed_host=read_contract(raw, release, installed))
+    except (OSError, ValueError, TypeError) as exc:
+        logging.getLogger(__name__).warning('Managed Docker helper update unavailable: %s', exc)
+        return release
+
+
+def check_update(source, installed, *, evejs_version=None, expected_mod_id=None, opener=github_open, managed_host=False):
     # Bounded discovery: 100 most recent releases, no recursive repository crawl.
     with opener(f"https://api.github.com/repos/{source.repository}/releases?per_page=100") as response:
         data = response.read(4 * 1024 * 1024 + 1)
@@ -223,6 +257,8 @@ def check_update(source, installed, *, evejs_version=None, expected_mod_id=None,
                 logging.getLogger(__name__).warning(
                     'Mod update %s %s has unconfirmed EveJS support; declaration is advisory.',
                     candidate.mod_id, candidate.version)
+            if managed_host:
+                return _managed_offer(candidate, entry['assets'], installed, opener, digest, url)
             return candidate
         except (ValueError, TypeError) as exc:
             logging.getLogger(__name__).warning('Rejected mod update metadata for %s: %s', source.repository, exc)
