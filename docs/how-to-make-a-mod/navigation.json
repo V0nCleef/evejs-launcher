@@ -348,7 +348,12 @@
     "examples/mods/portable-helper-demo/loader.js.disabled",
     "examples/mods/configure-layout-demo/evejs-launcher.mod.json",
     "examples/mods/configure-layout-demo/evejs-launcher.settings-layout.json",
-    "examples/mods/configure-layout-demo/README.md"
+    "examples/mods/configure-layout-demo/README.md",
+    "examples/tools/build_managed_update.py",
+    "examples/mods/orbit-counter/evejs-launcher.mod.json",
+    "examples/mods/orbit-counter/orbit-helper.cjs",
+    "examples/mods/orbit-counter/counter-format.json",
+    "examples/mods/orbit-counter/loader.js.disabled"
   ],
   "references": [
     {

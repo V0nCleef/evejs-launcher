@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 3,
+  "id": "example.orbit-counter",
+  "displayName": "Orbit Counter",
+  "version": "1.0.0",
+  "kind": "loader",
+  "supportedBackends": [
+    "native",
+    "docker"
+  ],
+  "activation": {
+    "strategy": "loader_rename"
+  },
+  "restart": "game_server",
+  "launcherApi": {
+    "version": 1,
+    "minLauncherVersion": "1.0.107",
+    "helper": {
+      "runtime": "node",
+      "path": "orbit-helper.cjs"
+    },
+    "capabilities": [
+      "install",
+      "verify",
+      "prepare_disable",
+      "prepare_remove",
+      "recover"
+    ]
+  },
+  "updates": {
+    "provider": "github",
+    "repository": "ExampleAuthor/Orbit-Counter",
+    "asset": "Orbit-{version}.zip",
+    "channel": "stable",
+    "tagPrefix": "v"
+  }
+}

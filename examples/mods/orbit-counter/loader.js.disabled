@@ -1,0 +1,4 @@
+"use strict";
+
+// A fresh server process can read the loaded example version.
+module.exports = Object.freeze({version: require("./evejs-launcher.mod.json").version});

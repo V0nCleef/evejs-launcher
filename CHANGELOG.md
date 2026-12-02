@@ -2,6 +2,9 @@
 
 ## Changelog
 
+## v1.0.107 - 2026-12-02
+- Mods can now update a host-helper loader in a stopped, locally managed Docker project when the author provides a verified transition and the player approves it. The Make a Mod guide includes the release format and a portable example.
+
 ## v1.0.106 - 2026-12-02
 - Back up Game and Market together from the new **Saves** page. Restore a verified backup into a matching EveJS installation with a rollback copy, or use **Copy or Move** to transfer between installations. The new tabs follow the launcher's animation setting.
 - Open the official EveJS updater from the release ZIP, with a save backup option before handing off. Supported Windows Native and Managed Docker installations use the official updater. Linux Native hands off to Linux Setup. Thanks to DieNastie for requesting this. 🫡

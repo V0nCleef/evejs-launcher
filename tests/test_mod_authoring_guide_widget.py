@@ -238,3 +238,22 @@ def test_plain_chinese_prose_and_opt_in_handoff_preserve_code(qapp, tmp_path):
             assert all(name.startswith('examples/') and '..' not in name for name in bundle.namelist())
     finally:
         guide.close()
+
+
+@pytest.mark.parametrize("language", [option.code for option in LANGUAGES])
+def test_managed_update_guide_and_example_links(qapp, language):
+    original_language = current_language()
+    try:
+        set_language(language)
+        guide = ModAuthoringGuide(bundle_root=ROOT)
+        for path in ("evejs-launcher.mod.json", "orbit-helper.cjs", "counter-format.json"):
+            guide._follow_link(QUrl("07-mod-updates.md"))
+            assert "1.0.107" in guide.browser.toPlainText()
+            guide._follow_link(QUrl("../../examples/mods/orbit-counter/" + path))
+            assert guide.location.text() == "examples/mods/orbit-counter/" + path
+            assert guide.browser.toPlainText().strip()
+            guide._follow_link(QUrl("../../../docs/how-to-make-a-mod/07-mod-updates.md"))
+        guide._follow_link(QUrl("../../examples/tools/build_managed_update.py"))
+        assert "def build(" in guide.browser.toPlainText()
+    finally:
+        set_language(original_language)
