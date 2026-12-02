@@ -385,7 +385,7 @@ class NavPanel(QFrame):
             translate("nav.characters"), navigation_icon("characters")
         )
         self.btn_save_migration = NavButton(
-            translate_ui_phrase("Save Migration"), navigation_icon("save_migration")
+            translate_ui_phrase("Saves"), navigation_icon("save_migration")
         )
         self.btn_mods = NavButton(translate("nav.mods"), navigation_icon("mods"))
         self.btn_tools = NavButton(translate("nav.tools"), navigation_icon("tools"))
@@ -470,7 +470,7 @@ class NavPanel(QFrame):
         self.command_label.setText(translate("nav.command_deck"))
         self.btn_home.setText(translate("nav.home"))
         self.btn_characters.setText(translate("nav.characters"))
-        self.btn_save_migration.setText(translate_ui_phrase("Save Migration"))
+        self.btn_save_migration.setText(translate_ui_phrase("Saves"))
         self.btn_mods.setText(translate("nav.mods"))
         self.btn_tools.setText(translate("nav.tools"))
         self.btn_settings.setText(translate("nav.settings"))

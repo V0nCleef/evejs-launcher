@@ -13,7 +13,6 @@ from pathlib import Path
 from PyQt6.QtCore import QDate, QLocale, Qt
 from PyQt6.QtGui import QFont, QPixmap
 from PyQt6.QtWidgets import (
-    QDialog,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -26,6 +25,7 @@ from PyQt6.QtWidgets import (
 from src.constants import SEMANTIC_COLORS as S
 from src.i18n import current_language, translate_ui_phrase
 from src.theme import load_fonts
+from src.updater.drag_window import UpdateDragWindow
 from src.widgets.deep_signal_background import operations_scene_path
 from src.widgets.ui_translation import (
     register_translatable_widget_tree,
@@ -33,7 +33,7 @@ from src.widgets.ui_translation import (
 )
 
 
-class UpdateDialog(QDialog):
+class UpdateDialog(UpdateDragWindow):
     """Modal dialog informing the user about a newer launcher version.
 
     Parameters
@@ -101,11 +101,6 @@ class UpdateDialog(QDialog):
         # scrollable notes yield space before the bottom action rail can move
         # off-screen on scaled or remote desktops.
         self.setFixedSize(self._DESIGN_WIDTH, self._DESIGN_HEIGHT)
-        self.setWindowFlags(
-            Qt.WindowType.Dialog
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-        )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         self.setModal(True)
         self.setAccessibleName("Launcher update available")
@@ -465,7 +460,7 @@ class UpdateDialog(QDialog):
         )
 
     def _fit_to_available_screen(self, available_height: int | None = None) -> None:
-        """Keep the frameless action rail inside the active screen.
+        """Keep the action rail inside the active screen.
 
         ``available_height`` is injectable for deterministic geometry tests;
         production uses the screen selected by Qt for this dialog.

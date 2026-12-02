@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from PyQt6.QtGui import QCloseEvent
+from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
+from PyQt6.QtGui import QCloseEvent, QMouseEvent, QWindow
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QDialog
 
 from src.i18n import format_ui_phrase, set_language, translate_ui_phrase
@@ -13,6 +15,87 @@ from src.updater.dialog import UpdateDialog
 from src.updater import handoff
 from src.updater.handoff import UpdateHandoff, UpdateHandoffWindow
 from src.updater.progress_dialog import UpdateProgressDialog
+
+
+def _assert_movable_update_window(dialog):
+    flags = dialog.windowFlags()
+    assert flags & Qt.WindowType.FramelessWindowHint
+    assert not flags & Qt.WindowType.WindowStaysOnTopHint
+
+
+@pytest.mark.parametrize("surface, area", [
+    ("available", "hero_banner"),
+    ("available", "background"),
+    ("progress", "hero_banner"),
+    ("progress", "status_panel"),
+    ("progress", "progress_bar"),
+])
+def test_frameless_updater_moves_from_the_noninteractive_surface(qapp, monkeypatch, surface, area):
+    monkeypatch.setattr(QWindow, "startSystemMove", lambda window: False)
+    dialog = (UpdateDialog("1.0.104", "v1.0.105", "", "", "") if surface == "available"
+              else UpdateProgressDialog("v1.0.105"))
+    dialog.move(45, 50)
+    dialog.show()
+    qapp.processEvents()
+    try:
+        start = dialog.pos()
+        if area == "background":
+            pointer = dialog.mapToGlobal(QPoint(9, dialog.height() // 2))
+        else:
+            content = getattr(dialog, area)
+            pointer = content.mapToGlobal(content.rect().center())
+        receiver = dialog.childAt(dialog.mapFromGlobal(pointer)) or dialog
+        delta = QPoint(70, 38)
+        left, no_button = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+
+        def send(kind, position, button, buttons):
+            qapp.sendEvent(receiver, QMouseEvent(kind, QPointF(receiver.mapFromGlobal(position)),
+                                                QPointF(position), button, buttons, Qt.KeyboardModifier.NoModifier))
+
+        send(QEvent.Type.MouseButtonPress, pointer, left, left)
+        send(QEvent.Type.MouseMove, pointer + delta, no_button, left)
+        send(QEvent.Type.MouseButtonRelease, pointer + delta, left, no_button)
+        assert dialog.pos() == start + delta
+        send(QEvent.Type.MouseMove, pointer, no_button, left)
+        assert dialog.pos() == start + delta
+    finally:
+        if isinstance(dialog, UpdateProgressDialog):
+            dialog.allow_close()
+        dialog.close()
+
+
+def test_update_controls_keep_their_own_mouse_gestures(qapp, monkeypatch):
+    moves = []
+    monkeypatch.setattr(QWindow, "startSystemMove", lambda window: moves.append(window) or False)
+    dialog = UpdateDialog("1.0.104", "v1.0.105", "Some changes", "", "")
+    dialog.show()
+    qapp.processEvents()
+    try:
+        viewport = dialog._changelog_view.viewport()
+        point = viewport.rect().center()
+        QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, pos=point)
+        # A press ignored by a text child may reach the dialog directly.
+        position = viewport.mapToGlobal(point)
+        event = QMouseEvent(QEvent.Type.MouseButtonPress, QPointF(dialog.mapFromGlobal(position)),
+                            QPointF(position), Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+                            Qt.KeyboardModifier.NoModifier)
+        qapp.sendEvent(dialog, event)
+        QTest.mouseClick(dialog._remind_btn, Qt.MouseButton.LeftButton)
+        assert dialog.result() == QDialog.DialogCode.Rejected
+        assert not dialog.isVisible()
+        assert not moves
+    finally:
+        dialog.close()
+
+
+def test_install_progress_can_move_and_go_behind_other_apps(qapp):
+    dialog = UpdateProgressDialog("v1.0.105")
+    try:
+        dialog.set_stage("install", "Waiting for file locks to settle (10s)…")
+        _assert_movable_update_window(dialog)
+        assert not dialog.windowFlags() & Qt.WindowType.WindowCloseButtonHint
+    finally:
+        dialog.deleteLater()
 
 
 def _phase_states(dialog: UpdateProgressDialog) -> list[str]:
@@ -30,6 +113,7 @@ def test_available_update_uses_release_uplink_hierarchy_without_losing_choices(
         "2026-08-13T12:00:00Z",
     )
     try:
+        _assert_movable_update_window(dialog)
         assert dialog.objectName() == "updateAvailableDialog"
         assert dialog.property("deepSignal") is True
         assert dialog.accessibleName() == "Launcher update available"
@@ -333,6 +417,7 @@ def test_handoff_window_identifies_the_standalone_update_agent(qapp) -> None:
         "v1.0.33",
     )
     try:
+        _assert_movable_update_window(window)
         assert window.property("handoffMode") is True
         assert window.context_label.text() == "DEEP SIGNAL // UPDATE AGENT"
         assert window.window_heading.text() == "Applying launcher update"

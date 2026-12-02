@@ -669,3 +669,27 @@ _CLIENT_SETTINGS_VALUES = {
 SOURCE_PHRASES += _CLIENT_SETTINGS_PHRASES
 for _language, _catalog in UI_PHRASES_BY_LANGUAGE.items():
     _catalog.update(zip(_CLIENT_SETTINGS_PHRASES, _CLIENT_SETTINGS_VALUES[_language], strict=True))
+
+_SAVE_ACTIONS = (
+    "Saves", "Back Up Save", "Restore from File", "Copy or Move",
+    "Create Save Backup…", "Choose Save Backup…", "Back up from", "Restore to", "Close Client…",
+)
+_SAVE_LABELS = {
+    "nl": ("Spelstanden", "Back-up maken", "Herstellen uit bestand", "Kopiëren of verplaatsen",
+           "Spelstand back-uppen…", "Back-up kiezen…", "Back-up van", "Herstellen naar", "Client sluiten…"),
+    "de": ("Spielstände", "Spielstand sichern", "Aus Datei wiederherstellen", "Kopieren oder verschieben",
+           "Sicherung erstellen…", "Sicherung auswählen…", "Sichern von", "Wiederherstellen nach", "Client schließen…"),
+    "fr": ("Sauvegardes", "Sauvegarder la partie", "Restaurer depuis un fichier", "Copier ou déplacer",
+           "Créer une sauvegarde…", "Choisir une sauvegarde…", "Sauvegarder depuis", "Restaurer vers", "Fermer le client…"),
+    "ru": ("Сохранения", "Создать копию", "Восстановить из файла", "Копировать или переместить",
+           "Создать резервную копию…", "Выбрать резервную копию…", "Источник копии", "Восстановить в", "Закрыть клиент…"),
+    "zh_CN": ("存档", "备份存档", "从文件恢复", "复制或移动",
+              "创建存档备份…", "选择存档备份…", "备份来源", "恢复到", "关闭客户端…"),
+    "ja": ("セーブデータ", "セーブをバックアップ", "ファイルから復元", "コピーまたは移動",
+           "バックアップを作成…", "バックアップを選択…", "バックアップ元", "復元先", "クライアントを閉じる…"),
+    "ko": ("저장 데이터", "저장 데이터 백업", "파일에서 복원", "복사 또는 이동",
+           "백업 만들기…", "백업 선택…", "백업 원본", "복원 대상", "클라이언트 닫기…"),
+}
+SOURCE_PHRASES += _SAVE_ACTIONS
+for _language, _catalog in UI_PHRASES_BY_LANGUAGE.items():
+    _catalog.update(zip(_SAVE_ACTIONS, _SAVE_LABELS[_language], strict=True))

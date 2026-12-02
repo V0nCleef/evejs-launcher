@@ -266,7 +266,11 @@ def _run_ui(app, handoff, linux_startup, headless, runtime_check, instance) -> i
 
     def recover_runtime():
         recovered = resume_runtime_handoff(window, sys.executable)
-        if recovered.game or recovered.market or recovered.clients:
+        sessions = getattr(window, "_client_sessions", None)
+        clients = sessions.restore(window._tracker, window._cfg) if sessions is not None else 0
+        if sessions is not None and recovered.clients and not clients:
+            sessions.save(window._tracker, window._cfg)
+        if recovered.game or recovered.market or recovered.clients or clients:
             window._update_status_bar()
             window._refresh_characters()
         return recovered

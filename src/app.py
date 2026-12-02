@@ -46,6 +46,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .widgets.localized_dialogs import (
+    LocalizedFileDialog as QFileDialog,
     LocalizedInputDialog as QInputDialog,
     LocalizedMessageBox as QMessageBox,
 )
@@ -625,7 +626,9 @@ class MainWindow(QMainWindow):
         )
         if resolved_client_path is not None:
             self._cfg["client_path"] = str(resolved_client_path)
+        from .core.client_sessions import ClientSessions
         self._tracker = ProcessTracker()
+        self._client_sessions = ClientSessions()
         self._tool_window_timers: set[QTimer] = set()
         self._server_proc: subprocess.Popen | None = None
         self._market_proc: subprocess.Popen | None = None
@@ -820,6 +823,7 @@ class MainWindow(QMainWindow):
         self._home_page.kill_all_clicked.connect(self._kill_all_clients)
 
         self._characters_page.launch_character.connect(self._on_character_launch)
+        self._characters_page.close_client_requested.connect(self._close_character_client)
         self._characters_page.character_order_changed.connect(self._on_character_order_changed)
         self._characters_page.group_selection_changed.connect(
             self._on_group_selection_changed
@@ -850,6 +854,7 @@ class MainWindow(QMainWindow):
         self._mod_coordinator.attach(self._mods_page)
         self._tools_page.open_settings_requested.connect(self._open_settings_page)
         self._tools_page.launch_requested.connect(self._on_tool_launch_requested)
+        self._tools_page.evejs_update_requested.connect(self._on_evejs_update_requested)
         self._settings_page.linux_maintenance_requested.connect(self._open_linux_maintenance)
 
         self._status_bar.console_toggled.connect(self._on_console_toggled)
@@ -1256,6 +1261,54 @@ class MainWindow(QMainWindow):
             self._linux_maintenance_dialog = None
             self._set_operation_controls_busy(False)
             dialog.deleteLater()
+            self._refresh_characters()
+
+    def _on_evejs_update_requested(self) -> None:
+        from .core.application_operations import running_runtime_components, update_blocked
+        from .core.evejs_update_handoff import snapshot_target
+        from .core.host import IS_LINUX
+        from .widgets.evejs_update_dialog import EveJSUpdateDialog
+
+        title = "Update EveJS from ZIP"
+        if update_blocked(self):
+            QMessageBox.information(self, title, "Wait for the current launcher operation to finish.")
+            return
+        running = running_runtime_components(self)
+        if running:
+            QMessageBox.information(self, title, "Close EVE clients and stop Game and Market first.")
+            return
+        try:
+            target = snapshot_target(self._cfg, self._docker_setup_draft() if self._docker_mode() else None)
+            if IS_LINUX and target.docker:
+                raise ValueError("Linux Setup updates Native installations. For Docker on Linux, follow EveJS’s Docker update guide.")
+        except (OSError, ValueError, RuntimeError) as exc:
+            QMessageBox.warning(self, title, str(exc))
+            return
+        archive, _ = QFileDialog.getOpenFileName(self, "Select the EveJS release ZIP", "", "ZIP archives (*.zip)")
+        if not archive:
+            return
+        if update_blocked(self) or running_runtime_components(self):
+            QMessageBox.information(self, title, "Wait for launcher operations to finish and stop Game, Market and EVE clients.")
+            return
+        # A modal picker can yield to queued settings or profile changes.
+        try:
+            if target != snapshot_target(self._cfg, self._docker_setup_draft() if self._docker_mode() else None):
+                raise ValueError("The selected installation changed. Choose the release ZIP again.")
+            dialog = EveJSUpdateDialog(target, Path(archive).resolve(strict=True), self)
+        except (OSError, ValueError, RuntimeError) as exc:
+            QMessageBox.warning(self, title, str(exc))
+            return
+        self._evejs_update_dialog = dialog
+        self._cancel_data_loads()
+        self._characters_page.cancel_portrait_loads(invalidate=True)
+        self._set_operation_controls_busy(True)
+        try:
+            dialog.exec()
+        finally:
+            self._evejs_update_dialog = None
+            self._set_operation_controls_busy(False)
+            dialog.deleteLater()
+            self._tools_page.refresh_tools()
             self._refresh_characters()
 
     def _on_tool_launch_requested(
@@ -2561,6 +2614,7 @@ class MainWindow(QMainWindow):
         return (
             getattr(self, "_lifecycle_thread", None) is not None
             or getattr(self, "_linux_maintenance_dialog", None) is not None
+            or getattr(self, "_evejs_update_dialog", None) is not None
             or update_active(self)
             or getattr(self, "_mod_operation_request", None) is not None
             or getattr(self, "_drone_recovery_request", None) is not None
@@ -2571,6 +2625,9 @@ class MainWindow(QMainWindow):
     def _update_allows_mutation(self) -> bool:
         """Recheck after modal confirmations before reserving a mutation."""
         from .core.application_operations import update_active
+        if getattr(self, "_evejs_update_dialog", None) is not None:
+            QMessageBox.information(self, "Operation In Progress", "Close the EveJS updater before changing the runtime.")
+            return False
         if not update_active(self):
             return True
         QMessageBox.information(
@@ -7226,11 +7283,16 @@ class MainWindow(QMainWindow):
     ) -> None:
         """Track a successfully created process and start its window restorer."""
         request = result.request
-        self._tracker.add(
+        tracked = self._tracker.add(
             request.username,
             request.character_name,
             result.process,
         )
+        if tracked is not None:
+            tracked.character_id = request.character_id
+        sessions = getattr(self, "_client_sessions", None)
+        if sessions is not None:
+            sessions.save(self._tracker, self._cfg)
         log.info(
             "Launched client for %s as %s (pid=%s auto_login_requested=%s character_id=%s)",
             request.username,
@@ -8185,6 +8247,26 @@ class MainWindow(QMainWindow):
                 format_ui_phrase("Terminated {count} client(s).", count=count),
             )
 
+    def _close_character_client(self, username: str, character_name: str, character_id: int) -> None:
+        if not self._update_allows_mutation():
+            return
+        client = self._tracker.client_for_character(username, character_id, character_name)
+        if client is None:
+            return
+        answer = QMessageBox.question(
+            self, "Close EVE client?",
+            f"End the EVE client launched for {character_name}?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if (answer != QMessageBox.StandardButton.Yes or not self._update_allows_mutation()
+                or self._tracker.client_for_character(username, character_id, character_name) is not client):
+            return
+        if not self._tracker.kill(client.pid):
+            QMessageBox.warning(self, "Close EVE client", "The client could not be closed.")
+            return
+        self._prune_and_update()
+
     def _on_hide_character(self, username: str, character_name: str, character_id: int) -> None:
         identity = self._character_action_identity(username, character_name, character_id)
         if identity is None:
@@ -8273,7 +8355,8 @@ class MainWindow(QMainWindow):
 
     def _refresh_characters(self) -> None:
         """Schedule one serialized account refresh outside the GUI thread."""
-        if getattr(self, "_save_migration_thread", None) is not None:
+        if (getattr(self, "_save_migration_thread", None) is not None
+                or getattr(self, "_evejs_update_dialog", None) is not None):
             return
         if self._close_in_progress or vars(self).get("_runtime_startup_deferred", False):
             return
@@ -8929,7 +9012,11 @@ class MainWindow(QMainWindow):
         return self._data_load_active() or portrait_active
 
     def _prune_and_update(self) -> None:
-        if self._tracker.prune_dead() > 0:
+        removed = self._tracker.prune_dead()
+        sessions = getattr(self, "_client_sessions", None)
+        if sessions is not None and (removed or sessions.pending):
+            sessions.save(self._tracker, self._cfg)
+        if removed > 0:
             # Cards and group eligibility use cached account data, so repair
             # their process state synchronously before the slower data reload.
             self._refresh_character_views()
@@ -10498,6 +10585,9 @@ class MainWindow(QMainWindow):
 
     def _close_launcher(self, event) -> None:
         """The existing guarded real shutdown, independent of X-to-tray."""
+        if getattr(self, "_evejs_update_dialog", None) is not None:
+            event.ignore()
+            return
         if getattr(self, "_character_rename_thread", None) is not None:
             event.ignore()
             return

@@ -2,6 +2,12 @@
 
 ## Changelog
 
+## v1.0.106 - 2026-12-02
+- Back up Game and Market together from the new **Saves** page. Restore a verified backup into a matching EveJS installation with a rollback copy, or use **Copy or Move** to transfer between installations. The new tabs follow the launcher's animation setting.
+- Open the official EveJS updater from the release ZIP, with a save backup option before handing off. Supported Windows Native and Managed Docker installations use the official updater. Linux Native hands off to Linux Setup. Thanks to DieNastie for requesting this. 🫡
+- Move the frameless launcher update windows by dragging their artwork, panels, or background. Other apps can come in front throughout the countdown. Thanks to JcKalck and Chaos/Alsora/Soralsa for reporting this, and to Shrawr and Flynn for confirming it. 🫡
+- Reconnect to verified EVE clients that are still running after the launcher reopens. Use **Close Client…** on a character card to close that one session. Thanks to JcKalck for requesting it. 🫡
+
 ## v1.0.105 - 2026-12-01
 - Support stock EveJS 261130.2 and its schema 36 GameStore on Windows and Linux. The launcher checks the installed save format before startup and reports when the official save upgrade is required.
 - Read character rosters and wallets from schema 36. Support reviewed offline character maintenance and same-release Save Migration while preserving paired Game and Market data.

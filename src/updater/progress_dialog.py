@@ -6,7 +6,6 @@ from pathlib import Path
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont, QPixmap
 from PyQt6.QtWidgets import (
-    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -19,6 +18,7 @@ from PyQt6.QtWidgets import (
 from src.constants import SEMANTIC_COLORS as S
 from src.i18n import translate_ui_phrase
 from src.theme import load_fonts
+from src.updater.drag_window import UpdateDragWindow
 from src.widgets.deep_signal_background import operations_scene_path
 from src.widgets.ui_translation import (
     register_translatable_widget_tree,
@@ -27,7 +27,7 @@ from src.widgets.ui_translation import (
 )
 
 
-class UpdateProgressDialog(QDialog):
+class UpdateProgressDialog(UpdateDragWindow):
     """Keep the user informed while an update downloads and installs."""
 
     _STAGES = {
@@ -65,11 +65,6 @@ class UpdateProgressDialog(QDialog):
         # The standalone updater can use different native font fallback
         # metrics, so stay safely above the full header's minimum size hint.
         self.setFixedSize(620, 430)
-        self.setWindowFlags(
-            Qt.WindowType.Dialog
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-        )
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         self.setAccessibleName("Launcher update progress")

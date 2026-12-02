@@ -162,6 +162,7 @@ class CharactersPage(QWidget):
     """Character grid with search and detail panel."""
 
     launch_character = pyqtSignal(str, str, int)  # username, char_name, char_id
+    close_client_requested = pyqtSignal(str, str, int)
     character_selected = pyqtSignal(str, str, int)  # username, char_name, char_id
     hide_character = pyqtSignal(str, str, int)
     rename_character_requested = pyqtSignal(str, str, int)
@@ -583,6 +584,7 @@ class CharactersPage(QWidget):
                     parent=self._grid_container,
                 )
                 card.launched.connect(self.launch_character.emit)
+                card.close_client_requested.connect(self.close_client_requested.emit)
                 card.selected.connect(self._on_card_selected)
                 card.hide_requested.connect(self.hide_character.emit)
                 card.rename_requested.connect(self.rename_character_requested.emit)
@@ -615,6 +617,7 @@ class CharactersPage(QWidget):
                 sec_status=f"{char.security_status:.2f}",
             )
             card.set_status(self._status_for(username, char))
+            card.can_close_client = self._owns_character_client(username, char)
             card.set_launch_available(
                 self._launch_available,
                 self._launch_unavailable_reason,
@@ -675,7 +678,7 @@ class CharactersPage(QWidget):
         if self._tracker is None:
             return Status.READY
         running_char = self._tracker.get_running_character(username)
-        if running_char == char.name:
+        if self._owns_character_client(username, char):
             # Still in the launch window (EVE takes 10-15s to show its window)
             if self._tracker.is_account_launching(
                 username,
@@ -686,6 +689,15 @@ class CharactersPage(QWidget):
         if running_char is not None:
             return Status.SAME_ACCOUNT_ONLINE
         return Status.READY
+
+    def _owns_character_client(self, username, character) -> bool:
+        tracker = self._tracker
+        if tracker is None:
+            return False
+        lookup = getattr(tracker, "client_for_character", None)
+        if callable(lookup):
+            return lookup(username, character.char_id, character.name) is not None
+        return tracker.get_running_character(username) == character.name
 
     def _schedule_launch_status_refresh(self) -> None:
         """Refresh at the next exact process-grace boundary on the GUI thread."""
@@ -724,6 +736,7 @@ class CharactersPage(QWidget):
                 status = self._status_for(username, character)
                 changed = changed or card._status is not status
                 card.set_status(status)
+                card.can_close_client = self._owns_character_client(username, character)
         self._sync_selected_detail_status()
         if self.status_combo.currentData() is not None:
             self._apply_filter(self.search_edit.text())

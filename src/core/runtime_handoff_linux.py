@@ -104,6 +104,7 @@ def prepare(owner, executable):
         alias = getattr(client.process, 'settings_alias', None)
         records.append({'kind': 'client', 'client': capture_client(client.process),
             'username': client.username, 'character': client.character_name,
+            'character_id': client.character_id,
             'started': client.started_at.isoformat(), 'seen_window': client.has_seen_window,
             'alias': [str(path) for path in alias] if alias is not None else None})
     if not records:
@@ -170,6 +171,9 @@ def resume(owner, executable):
                 datetime.fromisoformat(record['started'])
                 if type(record.get('seen_window')) is not bool:
                     raise ValueError('Invalid Linux client window metadata.')
+                character_id = record.get('character_id')
+                if character_id is not None and (type(character_id) is not int or character_id <= 0):
+                    raise ValueError('Invalid Linux character identity.')
                 pins = record['client']['processes']
                 if not isinstance(pins, list):
                     raise ValueError('Invalid Linux client identities.')
@@ -184,7 +188,7 @@ def resume(owner, executable):
         for record in records:
             kind = record['kind']
             if kind == 'client':
-                from .linux_client_identity import PinnedClientProcess
+                from .linux_client_identity import PinnedClientProcess, restore_client_alias
                 started = datetime.fromisoformat(record['started'])
                 if owner._tracker.is_account_running(record['username']):
                     result['skipped'] += 1
@@ -194,24 +198,10 @@ def resume(owner, executable):
                 except (OSError, ValueError):
                     result['skipped'] += 1
                     continue
-                alias = record.get('alias')
-                if isinstance(alias, list) and len(alias) == 2 and all(isinstance(path, str) for path in alias):
-                    from .linux_installation import LinuxInstallation
-                    from .linux_client import settings_base
-                    import re
-                    try:
-                        path, target = map(Path, alias)
-                        cfg = vars(owner)['_cfg']
-                        root = (cfg.get('linux_setup_root') or cfg['evejs_root']) if cfg.get('runtime_backend') == 'docker_compose' else cfg['evejs_root']
-                        installation = LinuxInstallation.load(root)
-                        if (path.parent == settings_base(installation)
-                                and re.fullmatch(r'settings_EveJSLauncher_run_[a-f0-9]{32}', path.name)
-                                and path.is_symlink() and path.resolve() == target):
-                            process.settings_alias = (path, target)
-                    except (OSError, ValueError):
-                        pass  # Preserve an alias whose installation is unavailable.
+                restore_client_alias(process, record.get('alias'), vars(owner)['_cfg'])
                 client = owner._tracker.add(record['username'], record['character'], process)
                 client.started_at = started
+                client.character_id = record.get('character_id')
                 client.has_seen_window = record['seen_window']
                 result['clients'] += 1
                 continue

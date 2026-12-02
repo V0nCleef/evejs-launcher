@@ -254,6 +254,7 @@ class CharacterCard(CharacterCardMotion, QFrame):
     hide_requested = pyqtSignal(str, str, int)
     manage_groups_requested = pyqtSignal(str, str, int)
     rename_requested = pyqtSignal(str, str, int)
+    close_client_requested = pyqtSignal(str, str, int)
     delete_character_requested = pyqtSignal(str, str, int)
     delete_account_requested = pyqtSignal(str, str, int)
     reorder_dropped = pyqtSignal(object, bool)
@@ -292,6 +293,7 @@ class CharacterCard(CharacterCardMotion, QFrame):
         self._dragged = False
         self._drop_after = None
         self._actions_menu: QMenu | None = None
+        self.can_close_client = False
         self.setAcceptDrops(True)
         self._launch_available = True
         self._launch_unavailable_reason = ""
@@ -661,6 +663,11 @@ class CharacterCard(CharacterCardMotion, QFrame):
             """
         )
         menu.addAction(translate_ui_phrase("View Details"), self._on_view_details)
+        if self.can_close_client:
+            menu.addAction(
+                translate_ui_phrase("Close Client…"),
+                lambda: self.close_client_requested.emit(*identity),
+            )
         menu.addAction(
             translate_ui_phrase("Manage Groups..."),
             lambda: self.manage_groups_requested.emit(

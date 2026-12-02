@@ -28,8 +28,11 @@ def test_page_and_review_translate_while_names_and_seed_files_stay_literal(qapp,
         set_language(language)
         page.retranslate_ui()
         assert page.copy.text() == translate_ui_phrase('Copy') != 'Copy'
-        assert page.page_header.title_label.text() == translate_ui_phrase('Save Migration')
-        assert page.page_header.eyebrow_label.text() == translate_ui_phrase('PLAYTHROUGH TRANSFER')
+        assert page.page_header.title_label.text() == translate_ui_phrase('Saves')
+        assert page.page_header.eyebrow_label.isHidden()
+        assert [page.sections.tabText(i) for i in range(3)] == [
+            translate_ui_phrase(label) for label in ('Back Up Save', 'Restore from File', 'Copy or Move')
+        ]
         assert page.seed_detail.text() == 'Move'
         assert page.source.currentText() == 'Copy'
         assert page.target.currentText() == 'Move'

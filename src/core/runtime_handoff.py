@@ -98,6 +98,7 @@ def prepare_runtime_handoff(owner: object, executable: str | Path) -> HandoffTic
     for client in (tracker.running if tracker is not None else ()):
         records.append({"kind": "client", "process": capture_process_identity(client.process).payload(),
                         "username": client.username, "character": client.character_name,
+                        "character_id": client.character_id,
                         "started": client.started_at.isoformat(), "seen_window": client.has_seen_window})
     if not records:
         return None
@@ -165,6 +166,9 @@ def _validate_records(records: object) -> list[dict]:
             datetime.fromisoformat(record["started"])
             if type(record["seen_window"]) is not bool:
                 raise ValueError("Invalid client window metadata")
+            character_id = record.get("character_id")
+            if character_id is not None and (type(character_id) is not int or character_id <= 0):
+                raise ValueError("Invalid character identity")
     return records
 
 
@@ -253,6 +257,7 @@ def resume_runtime_handoff(owner: object, executable: str | Path) -> ResumeResul
                 client = owner._tracker.add(record["username"], record["character"], process)
                 client.started_at = datetime.fromisoformat(record["started"])
                 client.has_seen_window = record["seen_window"]
+                client.character_id = record.get("character_id")
                 result["clients"] += 1
             else:
                 if vars(owner)["_cfg"].get("runtime_backend", "native") != "native":

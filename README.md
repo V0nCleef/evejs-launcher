@@ -147,6 +147,20 @@ The guide explains launcher support. Your mod still supplies its own gameplay or
 
 Tool Deck finds supported utilities in the selected EveJS `tools` folder. Search by name or filter by category. Each card shows its requirements, availability, and actions. Destructive or system-changing operations ask for confirmation.
 
+**Update EveJS from ZIP** opens the updater for the selected installation. Stop Game and Market and close EVE clients. In the update dialog, use **Create Save Backup…** or confirm that you already have a backup of this playthrough. Select the original wrapped ZIP from the EveJS Discord. On Windows, confirm the folder and backend in the official updater, then choose Preview or Update now. Managed Docker requires a local Docker Desktop project and a standard Compose layout that keeps the same project, volumes and network across the update. Connect-only Docker installations use the administrator’s update procedure.
+
+On Linux Native, the same button opens the verified Linux Setup wizard with the installation and ZIP selected. Choose **Update an existing installation** there. Linux Docker uses the deployment’s own update procedure. The reviewed launcher bundles are EveJS 261125.3, 261126.2 and 261130.2. If a newer bundle or a different Linux Setup version is required, use the matching tools from EveJS or [Linux Setup](https://github.com/Daghie/evejs-linux-setup/releases).
+
+For an update or Setup failure, save the updater log and use the support channel in the [EveJS Discord](https://discord.gg/HVTfKeqX3t). Report a failure to open the updater or an incorrect prefilled path to the launcher project.
+
+## Saves
+
+- **Back Up Save** exports Game and Market together in a verified `.evejs-save.zip`. It includes saved portraits and ship skin designs when present. Keep the matching EveJS release ZIP for reinstalling program files. Back up external mod settings and EVE client settings separately.
+- **Restore from File** opens a save archive and shows the EveJS version it needs. Prepare and register an installation on that version, stop Game and Market, and choose it as the destination. The launcher checks both databases and backs up the destination before replacing its save. A clean reinstall is a suitable destination.
+- **Copy or Move** transfers a save directly between registered installations. Its existing Market and client settings choices stay in that section.
+
+Character cards offer **Close Client…** for clients the launcher started. When the launcher reopens, it reattaches running clients whose process identity and installation still match. This uses records saved by the launcher at startup of each client.
+
 Available tools depend on your EveJS installation and runtime. They are not bundled into the launcher.
 
 <details>

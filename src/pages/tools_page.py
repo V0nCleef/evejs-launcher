@@ -371,6 +371,7 @@ class ToolsPage(QWidget):
 
     open_settings_requested = pyqtSignal()
     launch_requested = pyqtSignal(object, object)
+    evejs_update_requested = pyqtSignal()
 
     _TWO_COLUMN_MIN_WIDTH = 640
 
@@ -434,6 +435,12 @@ class ToolsPage(QWidget):
         )
         self.refresh_button.clicked.connect(lambda _checked=False: self.refresh_tools())
         self.page_header.add_action(self.refresh_button)
+        self.evejs_update_button = QPushButton("Update EveJS from ZIP")
+        self.evejs_update_button.setProperty("class", "signalSecondary")
+        self.evejs_update_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.evejs_update_button.setToolTip("Open the updater supplied by EveJS")
+        self.evejs_update_button.clicked.connect(self.evejs_update_requested)
+        self.page_header.add_action(self.evejs_update_button)
         root.addWidget(self.page_header)
 
         self.filter_rail = QFrame(self)

@@ -230,7 +230,9 @@ class SaveStorage:
             else:
                 args = (
                     "run", "--rm", "-i", "--pull", "never", "--network", "none", "--read-only",
-                    "--security-opt", "no-new-privileges", "--cap-drop", "ALL", "--entrypoint", "node",
+                    # The detached bundle is private to the host launcher user.
+                    "--security-opt", "no-new-privileges", "--user", "0:0", "--cap-drop", "ALL",
+                    "--cap-add", "DAC_OVERRIDE", "--entrypoint", "node",
                     "--env", "NODE_OPTIONS=", "--env", "NODE_PATH=",
                     "--mount", _mount_string("bind", str(bundle), "/bundle", read_only=True),
                     self.node, "-e", program,

@@ -1,5 +1,6 @@
 """Motion work must stop without altering the action or audio state."""
-from PyQt6.QtCore import QAbstractAnimation, QPropertyAnimation
+from PyQt6.QtCore import QAbstractAnimation, QPropertyAnimation, Qt
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QWidget, QVBoxLayout
 from src.widgets.skeleton_card import SkeletonCard
 from src.widgets.update_button import UpdateButton
@@ -93,6 +94,35 @@ def test_repeated_page_reveal_clears_prior_effect_and_reduced_motion(qapp):
         assert a.graphicsEffect() is None
     finally:
         host.close()
+
+
+def test_saves_tabs_reveal_the_selected_panel_and_respect_motion_settings(qapp):
+    from src.pages.save_migration_page import SaveMigrationPage
+
+    page = SaveMigrationPage(verifier=None, can_start=lambda: True,
+                             installation_label=lambda entry: entry["name"])
+    page.show()
+    qapp.processEvents()
+    reveal = page._section_reveal
+    tab_bar = page.sections.tabBar()
+    try:
+        assert reveal._layer is None
+        QTest.mouseClick(tab_bar, Qt.MouseButton.LeftButton, pos=tab_bar.tabRect(1).center())
+        assert reveal._layer.parentWidget() is page.sections.widget(1)
+        assert reveal._layer.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+        previous_layer = reveal._layer
+        page.sections.setCurrentIndex(2)
+        assert previous_layer.isHidden()
+        assert reveal._layer.parentWidget() is page.sections.widget(2)
+
+        page.setProperty("animationsEnabled", False)
+        assert reveal._layer is None
+        page.sections.setCurrentIndex(0)
+        assert page.sections.currentWidget().isVisible()
+        assert reveal._layer is None
+    finally:
+        page.close()
 
 
 def test_console_preserves_reading_position_and_can_return_to_live(qapp):

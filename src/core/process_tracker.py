@@ -25,6 +25,7 @@ class LaunchedClient:
     process: Optional[subprocess.Popen] = None
     has_seen_window: bool = False
     window_missing_since: datetime | None = None
+    character_id: int | None = None
 
     @property
     def uptime_seconds(self) -> float:
@@ -80,13 +81,19 @@ class ProcessTracker:
     def kill(self, pid: int) -> bool:
         """Kill a specific client by PID."""
         for client in self._clients:
-            if client.pid == pid:
+            if client.pid == pid and client.is_running:
                 try:
                     client.process.terminate()
                     return True
                 except Exception:
                     pass
         return False
+
+    def client_for_character(self, username: str, character_id: int, name: str) -> LaunchedClient | None:
+        return next((client for client in self._clients if client.username == username
+                     and (client.character_id == character_id if client.character_id is not None
+                          else client.character_name == name)
+                     and client.is_running), None)
 
     def kill_all(self) -> int:
         """Request termination and return the number of requests accepted.
@@ -158,8 +165,8 @@ class ProcessTracker:
 
     def is_account_running(self, username: str) -> bool:
         """Check if any client from this account is currently running."""
-        for c in self.running:
-            if c.username == username:
+        for c in self._clients:
+            if c.username == username and c.is_running:
                 return True
         return False
 
@@ -175,8 +182,8 @@ class ProcessTracker:
         per-process HWND mapping exists.
         """
         delay = max(0.0, float(window_delay_sec))
-        for c in self.running:
-            if c.username == username:
+        for c in self._clients:
+            if c.username == username and c.is_running:
                 elapsed = (datetime.now() - c.started_at).total_seconds()
                 return max(0.0, delay - elapsed)
         return None
@@ -195,7 +202,7 @@ class ProcessTracker:
 
     def get_running_character(self, username: str) -> str | None:
         """Get the character name running on this account, if any."""
-        for c in self.running:
-            if c.username == username:
+        for c in self._clients:
+            if c.username == username and c.is_running:
                 return c.character_name
         return None

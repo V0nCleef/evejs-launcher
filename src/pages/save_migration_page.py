@@ -7,11 +7,13 @@ from PyQt6.QtCore import QThread, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QTextOption
 from PyQt6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
-    QLabel, QPlainTextEdit, QPushButton, QRadioButton, QScrollArea, QVBoxLayout, QWidget,
+    QLabel, QPlainTextEdit, QPushButton, QRadioButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from src.core.save_backup import BACKUP_FILTER, BACKUP_SUFFIX, backup_save, inspect_backup, restore_save, suggested_backup_name
 from src.core.save_migration import SaveInstallation, SaveMigrationError, Transfer, migrate, review_transfer
-from src.widgets.localized_dialogs import LocalizedFileDialog
+from src.ui.page_reveal import PageReveal
+from src.widgets.localized_dialogs import LocalizedFileDialog, LocalizedMessageBox as QMessageBox
 from src.widgets.page_header import PageHeader
 from src.widgets.save_transfer_flight import SaveTransferFlight
 from src.i18n import current_language, translate_ui_phrase
@@ -22,7 +24,7 @@ from src.widgets.ui_translation import (
 
 
 class _MigrationDialog(QDialog):
-    def __init__(self, parent=None, *, title="Save Migration", accent="#63ddff", position=0.0):
+    def __init__(self, parent=None, *, title="Saves", accent="#63ddff", position=0.0):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.setMinimumWidth(548)
@@ -100,6 +102,25 @@ class _TransferThread(QThread):
             self.error = str(error) or type(error).__name__
 
 
+class _ArchiveThread(QThread):
+    progress = pyqtSignal(str)
+
+    def __init__(self, action, args, backup_path, title, parent):
+        super().__init__(parent)
+        self.action = action
+        self.args = args
+        self.backup_path = backup_path
+        self.title = title
+        self.result = None
+        self.error = ""
+
+    def run(self):
+        try:
+            self.result = self.action(*self.args, progress=self.progress.emit)
+        except Exception as error:
+            self.error = str(error) or type(error).__name__
+
+
 def _label(text="", *, subtle=False):
     label = QLabel(text)
     label.setTextFormat(Qt.TextFormat.PlainText)
@@ -172,11 +193,69 @@ class SaveMigrationPage(QWidget):
         layout.setContentsMargins(24, 14, 24, 14)
         layout.setSpacing(11)
         self.page_header = PageHeader(
-            "Save Migration", "Copy or move a playthrough between your installations.",
-            "Playthrough Transfer", self,
+            "Saves", "Back up, restore, or transfer an EveJS playthrough.",
+            "", self,
         )
         layout.addWidget(self.page_header)
 
+        self.sections = QTabWidget()
+        self.sections.setDocumentMode(True)
+        self.sections.setAccessibleName("Save actions")
+        layout.addWidget(self.sections)
+        self.backup_source, self.backup_action = self._archive_section(
+            "Back Up Save", "Save the playthrough and Market together in a portable file.",
+            "Back up from", "Create Save Backup…", self._back_up,
+        )
+        self.restore_target, self.restore_action = self._archive_section(
+            "Restore from File", "Restore Game and Market to an installation on the version named in the backup.",
+            "Restore to", "Choose Save Backup…", self._restore,
+        )
+        transfer_panel = QWidget()
+        transfer_layout = QVBoxLayout(transfer_panel)
+        transfer_layout.setContentsMargins(0, 14, 0, 0)
+        transfer_layout.setSpacing(11)
+        self.sections.addTab(transfer_panel, "Copy or Move")
+        self._build_transfer(transfer_layout)
+        transfer_layout.addStretch()
+        self.sections.setCurrentIndex(0)
+        self._section_reveal = PageReveal(self.sections)
+        self.sections.currentChanged.connect(
+            lambda index: self._section_reveal.start(self.sections.widget(index))
+        )
+        self.status = _label()
+        self.status.setProperty("i18nIgnore", True)
+        layout.addWidget(self.status)
+        self.backup_button = QPushButton("Open backup folder")
+        self.backup_button.hide()
+        self.backup_button.clicked.connect(self._open_backup)
+        layout.addWidget(self.backup_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addStretch()
+        self._render()
+        register_translatable_widget_tree(self)
+        self.retranslate_ui()
+
+    def _archive_section(self, title, summary, field, button_text, action):
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 14, 0, 0)
+        form = _panel(layout, title)
+        form.setContentsMargins(20, 17, 20, 18)
+        form.setSpacing(12)
+        form.addWidget(_label(summary, subtle=True))
+        picker = QComboBox()
+        picker.setAccessibleName(field)
+        form.addWidget(_label(field))
+        form.addWidget(picker)
+        form.addWidget(_label("Stop Game and Market for the selected installation first.", subtle=True))
+        button = QPushButton(button_text)
+        button.setProperty("class", "signalPrimary")
+        button.clicked.connect(action)
+        form.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addStretch()
+        self.sections.addTab(panel, title)
+        return picker, button
+
+    def _build_transfer(self, layout):
         route = _panel(layout, "INSTALLATIONS")
         columns = QGridLayout()
         route.addLayout(columns)
@@ -248,21 +327,12 @@ class SaveMigrationPage(QWidget):
         action.addWidget(self.mode_note)
         self.mode.buttonToggled.connect(self._render)
         action.addWidget(_label("The destination is backed up before its save or market is replaced.", subtle=True))
-        self.status = _label()
-        self.status.setProperty("i18nIgnore", True)
-        layout.addWidget(self.status)
-        self.backup_button = QPushButton("Open backup folder")
-        self.backup_button.hide()
-        self.backup_button.clicked.connect(self._open_backup)
-        layout.addWidget(self.backup_button, alignment=Qt.AlignmentFlag.AlignLeft)
-        layout.addStretch()
-        self._render()
-        register_translatable_widget_tree(self)
-
     def retranslate_ui(self):
         self._render()
         self._set_status(self._status_source)
         retranslate_widget_tree(self, current_language())
+        for index, phrase in enumerate(("Back Up Save", "Restore from File", "Copy or Move")):
+            self.sections.setTabText(index, translate_ui_phrase(phrase))
 
     def _set_status(self, source):
         self._status_source = source
@@ -284,13 +354,14 @@ class SaveMigrationPage(QWidget):
             first = next(iter(keys), None)
         if second not in keys:
             second = next((identity for identity in keys if identity != first), None)
-        for picker, desired in ((self.source, first), (self.target, second)):
+        for picker, desired in ((self.source, first), (self.target, second),
+                                (self.backup_source, active), (self.restore_target, active)):
             picker.blockSignals(True)
             picker.clear()
             for entry in entries:
                 picker.addItem(self._installation_label(entry), self._installation_from_profile(entry))
                 picker.setItemData(picker.count() - 1, entry["id"], Qt.ItemDataRole.UserRole + 1)
-            if desired is not None:
+            if desired in keys:
                 picker.setCurrentIndex(keys.index(desired))
             picker.blockSignals(False)
         if previous != (self.source.currentData(), self.target.currentData()):
@@ -329,6 +400,8 @@ class SaveMigrationPage(QWidget):
             if separate else "Use Separate client settings at the destination to copy per-character preferences.")
         self.swap.setEnabled(ready)
         self.review.setEnabled(ready and not self.busy)
+        self.backup_action.setEnabled(self.backup_source.count() > 0 and not self.busy)
+        self.restore_action.setEnabled(self.restore_target.count() > 0 and not self.busy)
         if self.source.count() < 2:
             note = "Register two installations before starting a transfer."
         elif not ready:
@@ -368,6 +441,49 @@ class SaveMigrationPage(QWidget):
         if path:
             self._seed = Path(path)
             self._render()
+
+    def _back_up(self):
+        installation = self.backup_source.currentData()
+        if self.busy or installation is None or not self._can_start():
+            return
+        selected, _ = LocalizedFileDialog.getSaveFileName(
+            self, "Create Save Backup", suggested_backup_name(installation), BACKUP_FILTER,
+        )
+        if selected and self._can_start():
+            path = Path(selected if selected.lower().endswith(BACKUP_SUFFIX) else selected + BACKUP_SUFFIX)
+            self._start_worker(
+                _ArchiveThread(backup_save, (installation, path), path, "Save backup verified.", self),
+                self._archive_finished,
+            )
+
+    def _restore(self):
+        installation = self.restore_target.currentData()
+        if self.busy or installation is None or not self._can_start():
+            return
+        selected, _ = LocalizedFileDialog.getOpenFileName(self, "Choose Save Backup", "", BACKUP_FILTER)
+        if not selected:
+            return
+        path = Path(selected)
+        try:
+            info = inspect_backup(path)
+            if info.version != installation.version:
+                raise SaveMigrationError(f"Prepare an installation on EveJS {info.version} to restore this backup.")
+        except (OSError, RuntimeError, ValueError) as error:
+            QMessageBox.warning(self, "Restore from File", str(error))
+            return
+        choice = QMessageBox.warning(
+            self, "Restore this playthrough?",
+            f"{path.name}\nEveJS {info.version} · {info.created}\n\n"
+            f"{installation.name}\n{installation.root}\n\n"
+            "Restore the Game and Market from this file? The current destination save is backed up first.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if choice == QMessageBox.StandardButton.Yes and self._can_start():
+            self._start_worker(
+                _ArchiveThread(restore_save, (installation, path, info), None, "Playthrough restored.", self),
+                self._archive_finished,
+            )
 
     def _review(self):
         if self.busy or not self._can_start():
@@ -449,13 +565,15 @@ class SaveMigrationPage(QWidget):
         dialog.deleteLater()
 
     def _start(self, request):
-        worker = _TransferThread(request, self._verifier, self)
+        self._start_worker(_TransferThread(request, self._verifier, self), self._finished)
+
+    def _start_worker(self, worker, finished):
         waiting = _TransferProgressDialog(self)
         waiting.setWindowModality(Qt.WindowModality.ApplicationModal)
         waiting.setWindowFlag(Qt.WindowType.CustomizeWindowHint, True)
         waiting.setWindowFlag(Qt.WindowType.WindowTitleHint, True)
         worker.progress.connect(waiting.update_progress)
-        worker.finished.connect(self._finished)
+        worker.finished.connect(finished)
         self._worker, self._dialog = worker, waiting
         self.busy_changed.emit(worker)
         register_translatable_widget_tree(waiting)
@@ -464,16 +582,32 @@ class SaveMigrationPage(QWidget):
             worker.start()
         except Exception as error:
             worker.error = str(error) or type(error).__name__
-            self._finished()
+            finished()
 
-    def _finished(self):
+    def _finish_worker(self):
         worker, self._worker = self._worker, None
         dialog, self._dialog = self._dialog, None
         dialog.done(QDialog.DialogCode.Accepted)
         dialog.deleteLater()
         self.busy_changed.emit(None)
-        request, result, error = worker.request, worker.result, worker.error
         worker.deleteLater()
+        return worker
+
+    def _archive_finished(self):
+        worker = self._finish_worker()
+        if worker.error:
+            self._set_status(worker.error)
+            QMessageBox.warning(self, "Saves", worker.error)
+        else:
+            path = worker.backup_path or worker.result
+            self._last_backup = path.parent if worker.backup_path else path
+            self.backup_button.show()
+            self._set_status(f"{worker.title}\n{path}")
+        self._render()
+
+    def _finished(self):
+        worker = self._finish_worker()
+        request, result, error = worker.request, worker.result, worker.error
         if error:
             outcome, detail = "Save Migration stopped", error
         else:

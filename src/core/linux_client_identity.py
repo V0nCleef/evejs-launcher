@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import select
 import signal
 import subprocess
@@ -52,6 +53,27 @@ def capture_client(process) -> dict:
     if not pins:
         raise ValueError('Wait for the EVE client to finish starting before updating the launcher.')
     return {'schema': 1, 'boot': _boot(), 'uid': os.getuid(), 'processes': pins}
+
+
+def restore_client_alias(process, alias, cfg):
+    """Reattach cleanup ownership only for this installation’s settings alias."""
+    if not isinstance(alias, list) or len(alias) != 2 or not all(isinstance(item, str) for item in alias):
+        return
+    from .linux_client import settings_base
+    from .linux_installation import LinuxInstallation
+
+    try:
+        path, target = map(Path, alias)
+        root = cfg['evejs_root']
+        if cfg.get('runtime_backend') == 'docker_compose':
+            root = cfg.get('linux_setup_root') or root
+        installation = LinuxInstallation.load(root)
+        if (path.parent == settings_base(installation)
+                and re.fullmatch(r'settings_EveJSLauncher_run_[a-f0-9]{32}', path.name)
+                and path.is_symlink() and path.resolve() == target):
+            process.settings_alias = (path, target)
+    except (OSError, ValueError):
+        pass
 
 
 class PinnedClientProcess:
