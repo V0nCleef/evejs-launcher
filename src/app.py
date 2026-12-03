@@ -3866,10 +3866,15 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, error_title, str(exc))
                 return False
 
+        # A process retained for the last failure is not part of this attempt.
         if start_market:
+            if self._market_proc is not None and self._market_proc.poll() is not None:
+                self._market_proc = None
             self._market_intent = ServiceState.STARTING
             self._market_error = None
         if start_game:
+            if self._server_proc is not None and self._server_proc.poll() is not None:
+                self._server_proc = None
             self._server_intent = ServiceState.STARTING
             self._server_error = None
         game_reachable, market_reachable = getattr(self, "_service_reachability", (False, False))

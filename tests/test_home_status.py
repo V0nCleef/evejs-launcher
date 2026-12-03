@@ -210,6 +210,76 @@ def test_native_start_immediately_reports_starting_before_worker_returns(
     assert window._home_page.btn_start_servers.isEnabled() is True
 
 
+@pytest.mark.parametrize("failed_role", ["game", "market"])
+def test_home_retry_replaces_only_the_exited_process(
+    status_window, monkeypatch, tmp_path, failed_role,
+) -> None:
+    window, _probes = status_window
+    window._cfg["evejs_root"] = str(tmp_path)
+    monkeypatch.setattr(window, "_resolve_server_start", lambda: ("vanilla", None))
+    monkeypatch.setattr(app_module.QMessageBox, "critical", lambda *_args: None)
+    captured = []
+    monkeypatch.setattr(
+        window, "_begin_lifecycle_worker", lambda worker, completed: captured.append((worker, completed)),
+    )
+
+    class Process:
+        def __init__(self, pid, code):
+            self.pid = pid
+            self.code = code
+
+        def poll(self):
+            return self.code
+
+    failed_game = failed_role == "game"
+    peer_role = "market" if failed_game else "game"
+    failed_handle = "_server_proc" if failed_game else "_market_proc"
+    peer_handle = "_market_proc" if failed_game else "_server_proc"
+    failed = Process(4321, 17)
+    peer = Process(6543, None)
+    setattr(window, peer_handle, peer)
+    window._service_reachability = (not failed_game, failed_game)
+    window._lifecycle_start_scope = (not failed_game, failed_game)
+    window._on_service_start_completed(ServiceStartResult(**{
+        f"{failed_role}_process": failed,
+        f"{failed_role}_error": "Service exited before readiness (code 17).",
+    }))
+    assert getattr(window._runtime_snapshot, failed_role) is ServiceState.FAILED
+    assert getattr(window, failed_handle) is failed
+
+    button = window._home_page.btn_start_servers
+    assert button.text() == "Retry Stack"
+    button.click()
+
+    [(worker, completed)] = captured
+    assert (worker._start_game, worker._start_market) == (failed_game, not failed_game)
+    assert getattr(window._runtime_snapshot, failed_role) is ServiceState.STARTING
+    assert getattr(window, failed_handle) is None
+    assert getattr(window, peer_handle) is peer
+    assert button.isEnabled() and button.text() == "Cancel Startup"
+
+    # A readiness observation from the preceding attempt cannot make Retry green.
+    probe = ServiceProbe(
+        game_reachable=True, market_reachable=True,
+        game_pid=failed.pid if failed_game else peer.pid,
+        market_pid=peer.pid if failed_game else failed.pid,
+        sample_started_ns=window._native_start_sample_floor_ns + 1,
+    )
+    window._on_service_probe(probe)
+    assert getattr(window._runtime_snapshot, failed_role) is ServiceState.STARTING
+    assert getattr(window._runtime_snapshot, peer_role) is ServiceState.ONLINE
+
+    replacement = Process(7890, None)
+    completed(ServiceStartResult(**{
+        f"{failed_role}_process": replacement,
+        f"{failed_role}_ready": True,
+    }))
+    assert getattr(window._runtime_snapshot, failed_role) is ServiceState.ONLINE
+    assert getattr(window._runtime_snapshot, f"{failed_role}_pid") == replacement.pid
+    assert getattr(window, peer_handle) is peer
+    assert button.text() == "Stop Stack"
+
+
 def test_service_probe_fans_out_game_and_market_without_another_socket_probe(
     status_window: tuple[MainWindow, dict[str, bool]],
     monkeypatch: pytest.MonkeyPatch,
