@@ -534,6 +534,7 @@ def test_stop_worker_force_kill_does_not_inherit_launcher_stdin(
 
     assert ServiceStopWorker._default_force_kill(FakeProcess(4242)) is True
     assert observed["stdin"] is subprocess.DEVNULL
+    assert observed["timeout"] == 5
 
 
 def test_stop_worker_reports_one_result_for_injected_force_kill_success() -> None:
@@ -558,7 +559,7 @@ def test_stop_worker_reports_one_result_for_injected_force_kill_success() -> Non
         poll_interval_sec=0,
         force_kill_fn=force_kill,
         graceful_game_stop_fn=request_terminate,
-        clock_fn=iter((0.0, 1.0)).__next__,
+        clock_fn=iter((0.0, 1.0, 1.0)).__next__,
     )
     worker.completed.connect(observed.append)
 
@@ -589,7 +590,7 @@ def test_stop_worker_reports_one_result_for_injected_force_kill_failure() -> Non
         poll_interval_sec=0,
         force_kill_fn=lambda _process: False,
         graceful_game_stop_fn=request_terminate,
-        clock_fn=iter((0.0, 1.0)).__next__,
+        clock_fn=iter((0.0, 1.0, 1.0)).__next__,
     )
     worker.completed.connect(observed.append)
 
@@ -598,6 +599,63 @@ def test_stop_worker_reports_one_result_for_injected_force_kill_failure() -> Non
     assert len(observed) == 1
     assert observed[0].game_stopped is False
     assert observed[0].game_error == "Forced service shutdown failed."
+
+
+@pytest.mark.parametrize(
+    ("command_seconds", "signal_after", "settled"),
+    [(0.2, 0.4, True), (4.8, 4.95, True), (4.8, 5.05, False), (4.8, None, False)],
+)
+def test_accepted_force_and_owned_exit_share_the_existing_shutdown_budget(
+    command_seconds: float, signal_after: float | None, settled: bool,
+) -> None:
+    now = [100.0]
+    force_starts: list[float] = []
+    results = []
+
+    class SettlingProcess(FakeProcess):
+        def poll(self) -> int | None:
+            if force_starts and signal_after is not None and now[0] >= force_starts[0] + signal_after:
+                return 1
+            return None
+
+    game = SettlingProcess(4242)
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    def force(owned: FakeProcess) -> bool:
+        assert owned is game
+        force_starts.append(now[0])
+        now[0] += command_seconds
+        return True
+
+    worker = ServiceStopWorker(
+        game,
+        None,
+        game_graceful_timeout_sec=2.0,
+        poll_interval_sec=0.25,
+        graceful_game_stop_fn=lambda _process: True,
+        force_kill_fn=force,
+        clock_fn=lambda: now[0],
+        sleep_fn=sleep,
+    )
+    worker.completed.connect(results.append)
+
+    worker.run()
+
+    assert force_starts == [102.0]
+    assert len(results) == 1
+    assert results[0].game_stopped is settled
+    assert results[0].succeeded is False
+    elapsed = now[0] - force_starts[0]
+    if settled:
+        assert signal_after is not None and signal_after <= elapsed <= 5.0
+        assert results[0].game_error == (
+            "Game service stopped without verified graceful cleanup; persisted state may be incomplete."
+        )
+    else:
+        assert elapsed == pytest.approx(5.0)
+        assert results[0].game_error == "Service did not exit after forced shutdown."
 
 
 def test_stop_worker_uses_graceful_request_only_for_game_process() -> None:

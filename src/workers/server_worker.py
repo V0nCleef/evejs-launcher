@@ -26,6 +26,7 @@ from ..core.platform import request_graceful_server_shutdown
 from ..core.runtime.endpoints import validate_port
 
 GAME_GRACEFUL_SHUTDOWN_TIMEOUT_SEC = 120.0
+FORCED_SHUTDOWN_TIMEOUT_SEC = 5.0
 SHARED_GAME_READINESS_TIMEOUT_SEC = 300.0
 MARKET_GRACEFUL_SHUTDOWN_TIMEOUT_SEC = 15.0
 MARKET_READINESS_TIMEOUT_SEC = 300.0
@@ -496,7 +497,7 @@ class ServiceStopWorker(QObject):
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,
-            timeout=5,
+            timeout=FORCED_SHUTDOWN_TIMEOUT_SEC,
             **get_hidden_process_flags(),
         )
         return result.returncode == 0
@@ -568,6 +569,8 @@ class ServiceStopWorker(QObject):
                 "forced shutdown is disabled for this operation.",
             )
 
+        # The force request and the owned handle settling share one budget.
+        force_deadline = self._clock() + FORCED_SHUTDOWN_TIMEOUT_SEC
         try:
             forced = self._force_kill(process)
         except Exception as exc:  # noqa: BLE001 - process adapters can vary
@@ -580,9 +583,12 @@ class ServiceStopWorker(QObject):
                 return True, forced_shutdown_error or request_error
             message = "Forced service shutdown failed."
             return False, f"{request_error} {message}" if request_error else message
-        if process.poll() is not None:
-            return True, forced_shutdown_error
-        return False, "Service did not exit after forced shutdown."
+        while process.poll() is None:
+            remaining = force_deadline - self._clock()
+            if remaining <= 0:
+                return False, "Service did not exit after forced shutdown."
+            self._sleep(min(max(0.01, self._poll_interval_sec), remaining))
+        return True, forced_shutdown_error
 
     @pyqtSlot()
     def run(self) -> None:
