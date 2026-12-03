@@ -3,13 +3,17 @@ from __future__ import annotations
 
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
+import socket
 import threading
 
 import pytest
 from PyQt6.QtCore import QEventLoop, QThread, QTimer
 
 from src.core.runtime.data import docker_project_identity, docker_settings_identity
-from src.core.runtime.docker_compose import ComposeTarget, ContainerRecord, PreflightReport
+from src.core.runtime.docker_compose import (
+    ComposeCapabilities, ComposeConfig, ComposeService, ComposeTarget, ContainerRecord, PreflightReport,
+)
+from src.core.runtime.docker_controller import probe_docker_market
 from src.core.runtime.endpoints import Endpoint, RuntimeEndpoints
 from src.core.service_status import ServiceState
 from src.workers.docker_monitor import DockerMonitor, DockerObservation
@@ -34,6 +38,16 @@ class FakeInspector:
     def container_runtime_identity(self, target, record):
         self.runtime_identity_calls += 1
         return self.runtime_identity
+
+    def container_runtime_id_and_identity(self, _target, record):
+        return (record.short_id, self.runtime_identity or f"{record.service}-epoch")
+
+    def local_publication_endpoint(self, _target):
+        return "unix:///fixture.sock"
+
+    def container_tcp_publications(self, _target, record, _container_id):
+        endpoints = self.report.config.endpoints
+        return (endpoints.game, endpoints.proxy) if record.service == "server" else (endpoints.market,)
 
 
 def _records(state: ServiceState = ServiceState.ONLINE) -> dict[str, ContainerRecord]:
@@ -190,7 +204,7 @@ def test_running_market_without_healthcheck_requires_market_health_response() ->
         lambda: object(),
         inspector_factory=lambda: inspector,
         endpoint_probe=lambda endpoint: probed.append(("tcp", endpoint)) or True,
-        http_probe=lambda endpoint: probed.append(("http", endpoint)) or True,
+        market_probe=lambda endpoint: probed.append(("http", endpoint)) or True,
     )
     emitted: list[DockerObservation] = []
     monitor.observation_changed.connect(emitted.append)
@@ -199,6 +213,69 @@ def test_running_market_without_healthcheck_requires_market_health_response() ->
 
     assert emitted[-1].market is ServiceState.ONLINE
     assert probed == [("http", endpoints.market)]
+
+
+@pytest.mark.parametrize("scenario", ["standalone_tcp", "wrong_publication", "changed_runtime", "remote_context", "verified"])
+def test_custom_healthy_check_cannot_bypass_bound_game_readiness(scenario, tmp_path):
+    endpoints = _endpoints()
+    config = ComposeConfig("fixture", {name: ComposeService(name, True, (), None, ())
+        for name in ("server", "market")}, endpoints, ComposeCapabilities(False, False))
+    records = {name: replace(item, raw_state="running") for name, item in _records().items()}
+    calls = []
+
+    class Inspector(FakeInspector):
+        def local_publication_endpoint(self, target):
+            return None if scenario == "remote_context" else super().local_publication_endpoint(target)
+
+        def container_runtime_id_and_identity(self, target, record):
+            runtime_id, epoch = super().container_runtime_id_and_identity(target, record)
+            if record.service == "server" and scenario == "changed_runtime" and calls:
+                return runtime_id, "new-epoch"
+            return runtime_id, epoch
+
+        def container_tcp_publications(self, target, record, container_id):
+            pubs = super().container_tcp_publications(target, record, container_id)
+            return (_endpoints(30).game, endpoints.proxy) if record.service == "server" and scenario == "wrong_publication" else pubs
+
+    inspector = Inspector(PreflightReport(True, (), config=config, records=records))
+    monitor = DockerMonitor(lambda: ComposeTarget(tmp_path / "compose.yaml", tmp_path), inspector_factory=lambda: inspector,
+        endpoint_probe=lambda endpoint: calls.append(endpoint) or scenario != "standalone_tcp",
+        http_probe=lambda _: True, market_probe=lambda _: True)
+    observations = []
+    monitor.observation_changed.connect(observations.append)
+
+    monitor.observe_now()
+
+    assert observations[0].game is (ServiceState.ONLINE if scenario == "verified" else ServiceState.STARTING)
+    assert calls == ([] if scenario in {"wrong_publication", "remote_context"} else [endpoints.game])
+
+
+@pytest.mark.parametrize(("body", "ready"), [
+    (b'{"ok":true,"data":{"status":"ok"}}', True),
+    (b'{"ok":true,"data":{"status":"starting"}}', False),
+    (b"unrelated web server", False),
+])
+def test_market_health_checks_the_service_envelope_over_a_socket(body, ready):
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.settimeout(2.0)
+        server.listen()
+
+        def serve():
+            with server.accept()[0] as connection:
+                connection.settimeout(2.0)
+                connection.recv(4096)
+                connection.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: "
+                                   + str(len(body)).encode("ascii") + b"\r\n\r\n" + body)
+
+        thread = threading.Thread(target=serve)
+        thread.start()
+        try:
+            endpoint = Endpoint("market", "127.0.0.1", server.getsockname()[1], 40110, "tcp")
+            assert probe_docker_market(endpoint) is ready
+        finally:
+            thread.join(timeout=3.0)
+        assert not thread.is_alive()
 
 
 def test_healthchecked_or_nonrunning_services_never_use_endpoint_fallback() -> None:

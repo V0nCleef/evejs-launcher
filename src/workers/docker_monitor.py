@@ -12,6 +12,7 @@ from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal, pyqtSlot
 from src.core.runtime.data import docker_project_identity, docker_settings_identity
 from src.core.runtime.data_diagnostics import DOCKER_MODS_UNAVAILABLE_MESSAGE
 from src.core.runtime.docker_compose import (
+    ComposeConfig,
     ComposeInspector,
     ComposeTarget,
     ContainerRecord,
@@ -21,11 +22,12 @@ from src.core.runtime.docker_compose import (
 from src.core.runtime.docker_cli import redact_docker_diagnostic
 from src.core.runtime.docker_mod_images import DockerModImageError
 from src.core.runtime.docker_mods import DockerModBridgeError
-from src.core.runtime.endpoints import (
-    Endpoint,
-    RuntimeEndpoints,
-    probe_endpoint,
-    probe_http_health,
+from src.core.runtime.endpoints import Endpoint, RuntimeEndpoints
+from src.core.runtime.docker_controller import (
+    probe_bound_service_endpoints,
+    probe_docker_game,
+    probe_docker_market,
+    probe_docker_proxy,
 )
 from src.core.service_status import ServiceState
 
@@ -71,8 +73,9 @@ class DockerMonitor(QObject):
     def __init__(self, target_factory: Callable[[], ComposeTarget], *,
                  inspector_factory: Callable[[], ComposeInspector],
                  fallback_target_factory: Callable[[], ComposeTarget] | None = None,
-                 endpoint_probe: Callable[[Endpoint], bool] = probe_endpoint,
-                 http_probe: Callable[[Endpoint], bool] = probe_http_health,
+                 endpoint_probe: Callable[[Endpoint], bool] = probe_docker_game,
+                 http_probe: Callable[[Endpoint], bool] = probe_docker_proxy,
+                 market_probe: Callable[[Endpoint], bool] = probe_docker_market,
                  interval_ms: int = 5_000,
                  monitor_generation: int | None = None,
                  settings_identity: str | None = None,
@@ -84,6 +87,7 @@ class DockerMonitor(QObject):
         self._inspector_factory = inspector_factory
         self._endpoint_probe = endpoint_probe
         self._http_probe = http_probe
+        self._market_probe = market_probe
         self._interval_ms = max(250, int(interval_ms))
         self._shutdown_requested = threading.Event()
         self._startup_timer: QTimer | None = None
@@ -91,12 +95,14 @@ class DockerMonitor(QObject):
         self._inspector: ComposeInspector | None = None
         self._target: ComposeTarget | None = None
         self._preflight_ok = False
+        self._config = None
         self._endpoints: RuntimeEndpoints | None = None
         self._service_healthchecks = {"server": True, "market": True}
         self._target_identity: str | None = None
         self._settings_identity = settings_identity
         self._monitor_generation = monitor_generation
         self._last_key: tuple[object, ...] | None = None
+        self._last_game_runtime: str | None = None
 
     def request_shutdown(self) -> None:
         self._shutdown_requested.set()
@@ -140,6 +146,7 @@ class DockerMonitor(QObject):
                     self._preflight_ok = False
                     self._target_identity = None
                     self._endpoints = None
+                    self._last_game_runtime = None
                 if isinstance(self._target, ComposeTarget):
                     if self._settings_identity is None:
                         self._settings_identity = docker_settings_identity(
@@ -158,6 +165,10 @@ class DockerMonitor(QObject):
                         sample_started_monotonic_ns=sample_started_monotonic_ns,
                     )
                     return
+            if self._preflight_ok and isinstance(self._target, ComposeTarget):
+                self._preflight_ok = self._target_identity == docker_project_identity(
+                    self._target, getattr(self._config, "project_name", None), config=self._config,
+                )
             if not self._preflight_ok:
                 report = self._inspector.preflight(self._target)
                 if self._shutdown_requested.is_set():
@@ -171,6 +182,7 @@ class DockerMonitor(QObject):
                     )
                     return
                 self._preflight_ok = True
+                self._config = report.config
                 self._endpoints = (
                     report.config.endpoints
                     if report.config is not None
@@ -228,16 +240,20 @@ class DockerMonitor(QObject):
             self._target,
             game,
         )
-        game_endpoint = self._endpoints.game if self._endpoints is not None else None
-        market_endpoint = (
-            self._endpoints.market if self._endpoints is not None else None
-        )
-        game_state, game_probe_error = self._effective_service_state(
-            "server", game, game_endpoint
-        )
-        market_state, market_probe_error = self._effective_service_state(
-            "market", market, market_endpoint
-        )
+        if (game_runtime_identity is not None and game_runtime_identity != self._last_game_runtime
+                and game.state is ServiceState.ONLINE and game.raw_state == "running"):
+            # A Compose health row may describe the epoch immediately before a
+            # restart. Re-read it between two inspections of a new epoch.
+            fresh = self._inspector.status(self._target)
+            new_game = fresh.get("server", ContainerRecord.absent("server"))
+            if (new_game.short_id != game.short_id or
+                    self._inspector.container_runtime_identity(self._target, new_game) != game_runtime_identity):
+                raise ValueError("The selected Docker Server changed during readiness observation.")
+            game = new_game
+            market = fresh.get("market", ContainerRecord.absent("market"))
+        self._last_game_runtime = game_runtime_identity
+        game_state, game_probe_error = self._effective_service_state(game)
+        market_state, market_probe_error = self._effective_service_state(market)
         self._emit(DockerObservation(game=game_state, market=market_state,
                    game_identity=game.short_id, market_identity=market.short_id,
                    game_runtime_identity=game_runtime_identity,
@@ -253,45 +269,18 @@ class DockerMonitor(QObject):
 
     def _effective_service_state(
         self,
-        service: str,
         record: ContainerRecord,
-        endpoint: Endpoint | None,
     ) -> tuple[ServiceState, str | None]:
-        """Verify every semantic endpoint for running services without healthchecks."""
-        if self._service_healthchecks.get(service, True):
+        """Use in-container health or prove a bound, semantic host response."""
+        has_healthcheck = self._service_healthchecks.get(record.service, True)
+        if has_healthcheck and (record.state is not ServiceState.ONLINE or not isinstance(self._config, ComposeConfig)):
             return record.state, None
         if record.raw_state != "running":
             return record.state, None
-        if endpoint is None:
-            return ServiceState.STARTING, "Required endpoint is unavailable."
-        try:
-            if service == "server":
-                if not self._endpoint_probe(endpoint):
-                    return (
-                        ServiceState.STARTING,
-                        "Game TCP endpoint verification failed.",
-                    )
-                proxy = (
-                    self._endpoints.proxy
-                    if self._endpoints is not None
-                    else None
-                )
-                if proxy is None or not self._http_probe(proxy):
-                    return (
-                        ServiceState.STARTING,
-                        "Proxy health endpoint verification failed.",
-                    )
-            elif service == "market":
-                if not self._http_probe(endpoint):
-                    return (
-                        ServiceState.STARTING,
-                        "Market health endpoint verification failed.",
-                    )
-            else:
-                return ServiceState.STARTING, "Required endpoint is unavailable."
-        except (OSError, ValueError):
-            return ServiceState.STARTING, "Endpoint verification failed."
-        return ServiceState.ONLINE, None
+        if probe_bound_service_endpoints(self._target, self._inspector, record, self._endpoints,
+                game_probe=self._endpoint_probe, http_probe=self._http_probe, market_probe=self._market_probe):
+            return ServiceState.ONLINE, None
+        return ServiceState.STARTING, "Waiting for a verified response from the selected Docker service."
 
     def _emit_unknown(
         self,
@@ -301,6 +290,7 @@ class DockerMonitor(QObject):
     ) -> None:
         self._preflight_ok = False
         self._endpoints = None
+        self._last_game_runtime = None
         self._emit(DockerObservation(ServiceState.UNKNOWN, ServiceState.UNKNOWN,
                    game_error=diagnostic, market_error=diagnostic, endpoints=None,
                    target_identity=self._target_identity,

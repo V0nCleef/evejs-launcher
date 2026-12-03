@@ -7,10 +7,11 @@ only renders that already-authoritative observation.
 from __future__ import annotations
 
 from datetime import datetime
+import time
 
 from pathlib import Path
 
-from PyQt6.QtCore import QEvent, Qt, pyqtSignal, QUrl, QObject, QVariantAnimation
+from PyQt6.QtCore import QEvent, Qt, pyqtSignal, QUrl, QObject, QTimer, QVariantAnimation
 from PyQt6.QtGui import QDesktopServices, QPainter, QColor
 from PyQt6.QtWidgets import (
     QComboBox,
@@ -172,6 +173,7 @@ class ServiceRow(SignalInstrument):
         container: str | None = None,
         health: str | None = None,
         error: str | None = None,
+        external: bool = False,
     ) -> None:
         """Render a service lifecycle state and optional owned-process detail."""
         labels = {
@@ -182,7 +184,11 @@ class ServiceRow(SignalInstrument):
             ServiceState.FAILED: ("Failed", COLORS["red"]),
             ServiceState.UNKNOWN: ("Unknown", COLORS["gold"]),
         }
+        if external:
+            state = ServiceState.UNKNOWN
         self._state_text, color = labels[state]
+        if external:
+            self._state_text = "Managed Externally"
         self._detail_text = error if state in {ServiceState.FAILED, ServiceState.UNKNOWN} and error else ""
         if not self._detail_text and pid is not None:
             self._detail_text = f"PID {pid}"
@@ -293,6 +299,7 @@ class ServicesCard(QObject):
             container=snapshot.game_container,
             health=snapshot.game_health,
             error=snapshot.game_error,
+            external=snapshot.is_native_external("game"),
         )
         self.market_row.set_state(
             snapshot.market,
@@ -300,6 +307,7 @@ class ServicesCard(QObject):
             container=snapshot.market_container,
             health=snapshot.market_health,
             error=snapshot.market_error,
+            external=snapshot.is_native_external("market"),
         )
 
 
@@ -572,6 +580,7 @@ class HomePage(QWidget):
     manage_groups_requested = pyqtSignal()
     start_servers_clicked = pyqtSignal()
     stop_servers_clicked = pyqtSignal()
+    cancel_startup_clicked = pyqtSignal()
     kill_all_clicked = pyqtSignal()
     console_requested = pyqtSignal(str)
 
@@ -587,6 +596,11 @@ class HomePage(QWidget):
         self._launch_available = True
         self._launch_unavailable_reason = ""
         self._launch_ready_count = 0
+        self._startup_started_ns: int | None = None
+        self._startup_delayed = False
+        self._startup_clock = QTimer(self)
+        self._startup_clock.setInterval(1000)
+        self._startup_clock.timeout.connect(self._refresh_startup_elapsed)
         self._build_ui()
         register_translatable_widget_tree(self)
         self.set_group_state(TargetGroupState())
@@ -671,6 +685,7 @@ class HomePage(QWidget):
             "Start the managed stack when you are ready."
         )
         self.overall_detail_label.setProperty("class", "pageSubtitle")
+        self.overall_detail_label.setWordWrap(True)
         overview_layout.addWidget(self.overall_detail_label)
         overview_layout.addWidget(self.services_card.mode_label)
         self.services_card.mode_label.show()
@@ -974,6 +989,12 @@ class HomePage(QWidget):
             label, detail, state = (
                 "MODS NEED ATTENTION", "Open Mods to review the Docker mod setup.", "degraded",
             )
+        elif ServiceState.STARTING in states and snapshot.startup_started_ns is not None:
+            label, detail, state = (
+                "STILL STARTING" if snapshot.startup_delayed else "STACK INITIALIZING",
+                "",
+                "starting",
+            )
         elif ServiceState.UNKNOWN in states:
             label, detail, state = (
                 "TELEMETRY DEGRADED",
@@ -991,6 +1012,12 @@ class HomePage(QWidget):
                 "STACK SHUTTING DOWN",
                 "Launcher-owned services are stopping safely.",
                 "starting",
+            )
+        elif snapshot.is_native_external("game") or snapshot.is_native_external("market"):
+            label, detail, state = (
+                "PARTIAL SIGNAL",
+                "An external service answered. Its installation could not be verified.",
+                "degraded",
             )
         elif states == {ServiceState.ONLINE}:
             label, detail, state = (
@@ -1017,10 +1044,39 @@ class HomePage(QWidget):
         style.unpolish(self.overall_status_label)
         style.polish(self.overall_status_label)
         set_translatable_text(self.overall_detail_label, detail)
+        self._startup_started_ns = snapshot.startup_started_ns if not detail else None
+        self._startup_delayed = snapshot.startup_delayed
+        if self._startup_started_ns is None:
+            self._startup_clock.stop()
+        else:
+            self._refresh_startup_elapsed()
+            if not self._startup_clock.isActive():
+                self._startup_clock.start()
+
+    def _refresh_startup_elapsed(self) -> None:
+        if self._startup_started_ns is None:
+            return
+        elapsed = max(0, (time.monotonic_ns() - self._startup_started_ns) // 1_000_000_000)
+        minutes, seconds = divmod(elapsed, 60)
+        text = (
+            "Waiting for a readiness response ({elapsed}). Open the service console for details."
+            if self._startup_delayed
+            else "Waiting for a readiness response ({elapsed})."
+        )
+        set_translatable_text_template(
+            self.overall_detail_label, text.format(elapsed=f"{minutes}:{seconds:02}"),
+        )
 
     def _update_stack_action(self, snapshot: RuntimeSnapshot) -> None:
         """Describe the next safe stack operation from the shared snapshot."""
         self._update_stack_colour(snapshot)
+        if snapshot.startup_can_cancel and ServiceState.STARTING in {snapshot.game, snapshot.market}:
+            self._stack_action = "cancel"
+            self.btn_start_servers.set_busy(False)
+            set_translatable_text(self.btn_start_servers, "Cancel Startup")
+            self.btn_start_servers.setEnabled(True)
+            set_translatable_tooltip(self.btn_start_servers, "Cancel the current service startup")
+            return
         self.btn_start_servers.set_busy(any(
             state in {ServiceState.STARTING, ServiceState.STOPPING}
             for state in (snapshot.game, snapshot.market)
@@ -1032,6 +1088,14 @@ class HomePage(QWidget):
                     "Docker Stack (observing)", False,
                     "Connect-only Docker mode cannot change containers.",
                 )
+            elif (
+                ServiceState.STARTING in states
+                and snapshot.startup_started_ns is None
+                and snapshot.target_identity
+                and (snapshot.game_container or snapshot.market_container)
+            ):
+                label, enabled, tooltip = "Stop Stack", True, "Stop all Docker Compose services"
+                self._stack_action = "stop"
             elif ServiceState.STARTING in states:
                 label, enabled, tooltip = "Starting…", False, "Services are starting"
             elif ServiceState.STOPPING in states:
@@ -1126,6 +1190,8 @@ class HomePage(QWidget):
             state = "stopping"
         elif ServiceState.UNKNOWN in states:
             state = "unknown"
+        elif snapshot.is_native_external("game") or snapshot.is_native_external("market"):
+            state = "degraded"
         elif states == {ServiceState.ONLINE}:
             state = "online"
         elif ServiceState.ONLINE in states:
@@ -1154,6 +1220,8 @@ class HomePage(QWidget):
             self.stop_servers_clicked.emit()
         elif self._stack_action == "start":
             self.start_servers_clicked.emit()
+        elif self._stack_action == "cancel":
+            self.cancel_startup_clicked.emit()
 
     def _emit_launch_action(self) -> None:
         if self._launch_in_progress:

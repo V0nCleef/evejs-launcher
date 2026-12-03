@@ -72,6 +72,18 @@ class RuntimeSnapshot:
     # Status may remain observable while the selected mod setup is unusable.
     # Such an observation is presentation, not mod/client/data authority.
     docker_mod_error: str | None = None
+    startup_started_ns: int | None = None
+    startup_delayed: bool = False
+    startup_can_cancel: bool = False
+
+    def is_native_external(self, role: str) -> bool:
+        """The endpoint answered, but no Launcher-owned process binds it to this installation."""
+        return (
+            self.backend is RuntimeBackend.NATIVE
+            and getattr(self, role) is ServiceState.ONLINE
+            and not getattr(self, f"{role}_owned")
+            and getattr(self, f"{role}_pid") is None
+        )
 
 
 def derive_service_state(

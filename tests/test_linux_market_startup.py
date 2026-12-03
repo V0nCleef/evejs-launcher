@@ -52,7 +52,7 @@ def test_provider_prepares_before_final_binary_verification(qapp, tmp_path, monk
                          else ['supported', 'prepare', 'verify'])
 
 
-@pytest.mark.parametrize('scenario', ['slow', 'exits', 'times-out', 'wrong-ca'])
+@pytest.mark.parametrize('scenario', ['slow', 'exits', 'delayed', 'wrong-ca'])
 def test_linux_start_waits_for_delayed_tls_without_accepting_failure(qapp, monkeypatch, scenario):
     monkeypatch.setattr('src.core.host.IS_LINUX', True)
     installation = SimpleNamespace(require_supported_mods=lambda: None,
@@ -67,9 +67,11 @@ def test_linux_start_waits_for_delayed_tls_without_accepting_failure(qapp, monke
 
     def tls(actual, port, *, deadline, clock):
         assert actual is installation and port == 26000
-        assert deadline == 45 and clock() == elapsed and elapsed < deadline
+        assert deadline == elapsed + 6 and clock() == elapsed
         probes.append(elapsed)
         if scenario == 'slow' and len(probes) == 3:
+            return
+        if scenario == 'delayed' and elapsed == 46:
             return
         if scenario == 'wrong-ca':
             raise LinuxSetupError('certificate does not match') from ssl.SSLCertVerificationError()
@@ -80,17 +82,20 @@ def test_linux_start_waits_for_delayed_tls_without_accepting_failure(qapp, monke
     worker = ServiceStartWorker(
         'fixture', mode='vanilla', start_market=False, start_game=True,
         start_game_fn=lambda *_, **__: process, probe=lambda _: True,
-        sleep_fn=sleep, clock_fn=lambda: elapsed,
+        sleep_fn=sleep, clock_fn=lambda: elapsed, poll_interval_sec=1,
     )
     results = []
     worker.completed.connect(results.append)
+    phases = []
+    worker.phase_changed.connect(lambda role, phase: phases.append((role, phase)))
     worker.run()
     [result] = results
     assert result.game_process is process
-    assert result.game_ready == (scenario == 'slow')
+    assert result.game_ready == (scenario in {'slow', 'delayed'})
+    assert (("game", "still_starting") in phases) == (scenario == 'delayed')
     assert (elapsed, result.game_error) == {
         'slow': (2, None),
         'exits': (1, 'Game service exited before readiness (code 17).'),
-        'times-out': (45, 'TLS listener is still starting'),
+        'delayed': (46, None),
         'wrong-ca': (0, 'certificate does not match'),
     }[scenario]

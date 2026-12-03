@@ -21,6 +21,7 @@ from ..constants import Ports
 from ..core import server_launcher
 from ..core.evejs_compatibility import SHARED_GAME_STORE_RELEASES
 from ..core.mod_evejs_compatibility import installed_evejs_version
+from ..core.native_readiness import game_ready as native_game_ready, market_ready as native_market_ready
 from ..core.platform import request_graceful_server_shutdown
 from ..core.runtime.endpoints import validate_port
 
@@ -37,6 +38,9 @@ class ServiceProbe:
     game_reachable: bool
     market_reachable: bool
     checked_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    game_pid: int | None = None
+    market_pid: int | None = None
+    sample_started_ns: int = field(default_factory=time.monotonic_ns)
 
 
 class ManagedProcess(Protocol):
@@ -62,11 +66,13 @@ class ServiceStartResult:
     mod_runtime_snapshot: object | None = None
     mod_runtime_error: str | None = None
     market_preflight: server_launcher.NativeMarketDatabaseResult | None = None
+    cancelled: bool = False
 
     @property
     def succeeded(self) -> bool:
         return (
-            self.market_error is None
+            not self.cancelled
+            and self.market_error is None
             and self.game_error is None
             and self.mod_runtime_error is None
         )
@@ -134,7 +140,7 @@ class ServiceStartWorker(QObject):
             continue_game_after_market_failure
         )
         self._poll_interval_sec = max(0.0, float(poll_interval_sec))
-        self._probe = probe or self._default_probe
+        self._probe = probe
         self._start_market_fn = start_market_fn or server_launcher.start_market_server
         self._market_preflight_fn = market_preflight_fn
         self._market_preflight_result: server_launcher.NativeMarketDatabaseResult | None = None
@@ -143,14 +149,17 @@ class ServiceStartWorker(QObject):
         self._prepare_server_fn = prepare_server_fn
         self._sleep = sleep_fn
         self._clock = clock_fn
+        self._cancel_requested = threading.Event()
 
-    @staticmethod
-    def _default_probe(port: int) -> bool:
-        from ..core.host import IS_LINUX
-        if IS_LINUX and port in (40110, 26002):
-            from ..core.linux_services import http_health
-            return http_health(port)
-        return server_launcher.is_server_running(port=port)
+    def request_start_cancellation(self) -> None:
+        """Ask the worker to hand its owned processes to normal shutdown."""
+        self._cancel_requested.set()
+
+    def _pause_before_retry(self, *, delayed: bool, minimum: float = 0.25) -> None:
+        if self._sleep is time.sleep:
+            self._cancel_requested.wait(max(2.0 if delayed else minimum, self._poll_interval_sec))
+        else:
+            self._sleep(self._poll_interval_sec)
 
     def _game_readiness_timeout(self) -> float:
         if self._default_game_timeout and self._readiness_timeout_sec < SHARED_GAME_READINESS_TIMEOUT_SEC:
@@ -168,30 +177,30 @@ class ServiceStartWorker(QObject):
         service_name: str,
         *,
         timeout_sec: float,
+        role: str,
     ) -> tuple[bool, str | None]:
-        deadline = self._clock() + timeout_sec
-        probe_error: str | None = None
-        while self._clock() < deadline:
+        still_starting_at = self._clock() + timeout_sec
+        delayed_reported = False
+        while not self._cancel_requested.is_set():
             return_code = process.poll()
             if return_code is not None:
                 return False, f"{service_name} exited before readiness (code {return_code})."
             try:
-                ready = all(self._probe(port) for port in ports)
-            except Exception as exc:  # noqa: BLE001 - socket adapters can vary
+                if self._probe is not None:
+                    ready = all(self._probe(port) for port in ports)
+                elif role == "game":
+                    ready = native_game_ready(self._game_port, pid=process.pid)
+                else:
+                    ready = native_market_ready(pid=process.pid)
+            except (OSError, ValueError):
                 ready = False
-                probe_error = str(exc)
-            else:
-                probe_error = None
-            if ready:
+            if ready and process.poll() is None and not self._cancel_requested.is_set():
                 return True, None
-            self._sleep(self._poll_interval_sec)
-        if process.poll() is not None:
-            return_code = process.poll()
-            return False, f"{service_name} exited before readiness (code {return_code})."
-        message = f"{service_name} did not become ready before the timeout."
-        if probe_error:
-            message = f"{message} Last probe error: {probe_error}"
-        return False, message
+            if not delayed_reported and self._clock() >= still_starting_at:
+                self.phase_changed.emit(role, "still_starting")
+                delayed_reported = True
+            self._pause_before_retry(delayed=delayed_reported)
+        return False, None
 
     def _wait_for_linux_tls(
         self, process: ManagedProcess, installation,
@@ -199,32 +208,34 @@ class ServiceStartWorker(QObject):
         from ..core.linux_client import require_backend_tls
         from ..core.linux_installation import LinuxSetupError
 
-        deadline = self._clock() + 45
-        last_error = "The prepared Linux backend readiness check timed out."
-        while True:
+        still_starting_at = self._clock() + 45
+        delayed_reported = False
+        while not self._cancel_requested.is_set():
             return_code = process.poll()
             if return_code is not None:
                 return False, f"Game service exited before readiness (code {return_code})."
-            remaining = deadline - self._clock()
-            if remaining <= 0:
-                return False, last_error
             try:
                 require_backend_tls(
-                    installation, self._game_port, deadline=deadline, clock=self._clock,
+                    installation, self._game_port, deadline=self._clock() + 6, clock=self._clock,
                 )
             except LinuxSetupError as exc:
                 if isinstance(exc.__cause__, ssl.SSLCertVerificationError):
                     return False, str(exc)
-                last_error = str(exc)
             except (OSError, ValueError) as exc:
                 return False, str(exc)
             else:
                 return_code = process.poll()
                 if return_code is not None:
                     return False, f"Game service exited before readiness (code {return_code})."
-                return True, None
-            if process.poll() is None:
-                self._sleep(max(0, min(1, deadline - self._clock())))
+                if not self._cancel_requested.is_set() and (
+                    self._probe is not None or native_game_ready(self._game_port, pid=process.pid)
+                ):
+                    return True, None
+            if not delayed_reported and self._clock() >= still_starting_at:
+                self.phase_changed.emit("game", "still_starting")
+                delayed_reported = True
+            self._pause_before_retry(delayed=delayed_reported, minimum=1.0)
+        return False, None
 
     @pyqtSlot()
     def run(self) -> None:
@@ -292,6 +303,9 @@ class ServiceStartWorker(QObject):
         if self._start_market and (
             self._market_preflight_result is None or self._market_preflight_result.available
         ):
+            if self._cancel_requested.is_set():
+                self.completed.emit(self._result())
+                return
             self.phase_changed.emit("market", "starting")
             try:
                 market_process = self._start_market_fn(self._evejs_root)
@@ -319,7 +333,11 @@ class ServiceStartWorker(QObject):
                     (int(Ports.MARKET_HTTP), int(Ports.MARKET_RPC)),
                     "Market service",
                     timeout_sec=self._market_readiness_timeout_sec,
+                    role="market",
                 )
+                if self._cancel_requested.is_set():
+                    self.completed.emit(self._result(market_process=market_process))
+                    return
                 if not market_ready and not (
                     self._start_game
                     and self._continue_game_after_market_failure
@@ -340,6 +358,9 @@ class ServiceStartWorker(QObject):
                     self.phase_changed.emit("market", "ready")
 
         if self._start_game:
+            if self._cancel_requested.is_set():
+                self.completed.emit(self._result(market_process=market_process))
+                return
             if self._mode is None:
                 self.completed.emit(
                     self._result(
@@ -370,6 +391,7 @@ class ServiceStartWorker(QObject):
                  if linux_installation is not None else (self._game_port,)),
                 "Game service",
                 timeout_sec=self._game_readiness_timeout(),
+                role="game",
             )
             if game_ready and linux_installation is not None:
                 game_ready, game_error = self._wait_for_linux_tls(game_process, linux_installation)
@@ -411,7 +433,11 @@ class ServiceStartWorker(QObject):
         )
 
     def _result(self, **values: object) -> ServiceStartResult:
-        return ServiceStartResult(market_preflight=self._market_preflight_result, **values)
+        return ServiceStartResult(
+            market_preflight=self._market_preflight_result,
+            cancelled=self._cancel_requested.is_set(),
+            **values,
+        )
 
 
 class ServiceStopWorker(QObject):
@@ -464,12 +490,14 @@ class ServiceStopWorker(QObject):
         if IS_LINUX:
             from ..core.platform import terminate_process_tree
             return terminate_process_tree(process.pid)
+        from ..core.platform import get_hidden_process_flags
         result = subprocess.run(
             ["taskkill", "/F", "/T", "/PID", str(process.pid)],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,
             timeout=5,
+            **get_hidden_process_flags(),
         )
         return result.returncode == 0
 
@@ -477,8 +505,10 @@ class ServiceStopWorker(QObject):
     def _default_graceful_game_stop(process: ManagedProcess) -> bool:
         return request_graceful_server_shutdown(process.pid)
 
-    @staticmethod
-    def _request_terminate(process: ManagedProcess) -> bool:
+    def _request_terminate(self, process: ManagedProcess) -> bool:
+        if getattr(process, "market_cargo_wrapper", False):
+            # Killing only Cargo can orphan a running Market or compiler child.
+            return self._force_kill(process)
         process.terminate()
         return True
 
@@ -604,11 +634,18 @@ class ServiceMonitor(QObject):
         self._shutdown_requested = threading.Event()
         self._startup_timer: QTimer | None = None
         self._timer: QTimer | None = None
-        self._last_reachability: tuple[bool, bool] | None = None
+        self._last_reachability: tuple[bool, bool, int | None, int | None] | None = None
+        self._ownership_lock = threading.Lock()
+        self._owned_pids: tuple[int | None, int | None] = (None, None)
 
     def request_shutdown(self) -> None:
         """Record a cross-thread shutdown intent without touching Qt objects."""
         self._shutdown_requested.set()
+
+    def set_owned_processes(self, game_pid: int | None, market_pid: int | None) -> None:
+        """Update process identity without queueing behind an in-flight probe."""
+        with self._ownership_lock:
+            self._owned_pids = (game_pid, market_pid)
 
     @pyqtSlot()
     def start(self) -> None:
@@ -641,19 +678,32 @@ class ServiceMonitor(QObject):
     @pyqtSlot()
     def probe_now(self) -> None:
         """Probe endpoints, publishing every observation and changed state."""
-        game_reachable = server_launcher.is_server_running(
-            port=self._game_port
-        )
-        market_reachable = server_launcher.is_server_running(
-            port=int(Ports.MARKET_RPC)
-        )
-        if self._linux_root:
-            from ..core.linux_services import observe_backend
-            game_reachable, market_reachable = observe_backend(self._linux_root, self._game_port)
-        reachability = (game_reachable, market_reachable)
+        if self._shutdown_requested.is_set():
+            return
+        sample_started_ns = time.monotonic_ns()
+        with self._ownership_lock:
+            game_pid, market_pid = self._owned_pids
+        game_reachable = native_game_ready(self._game_port, pid=game_pid)
+        if game_reachable and self._linux_root:
+            from ..core.linux_client import require_backend_tls
+            from ..core.linux_installation import LinuxInstallation
+            try:
+                installation = LinuxInstallation.load(self._linux_root)
+                require_backend_tls(
+                    installation, self._game_port, deadline=time.monotonic() + 6,
+                )
+            except (OSError, ValueError):
+                game_reachable = False
+        market_reachable = native_market_ready(pid=market_pid)
+        if self._shutdown_requested.is_set():
+            return
+        reachability = (game_reachable, market_reachable, game_pid, market_pid)
         probe = ServiceProbe(
             game_reachable=game_reachable,
             market_reachable=market_reachable,
+            game_pid=game_pid,
+            market_pid=market_pid,
+            sample_started_ns=sample_started_ns,
         )
         # Runtime identity can change while reachability remains stable (for
         # example, an externally replaced process binds the same port).  Keep

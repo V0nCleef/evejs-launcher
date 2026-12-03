@@ -57,6 +57,8 @@ def test_deep_signal_overall_status_uses_the_shared_snapshot(
             game=ServiceState.ONLINE,
             market=ServiceState.ONLINE,
             running_clients=2,
+            game_owned=True,
+            market_owned=True,
         )
     )
 
@@ -107,6 +109,8 @@ def test_game_market_and_zero_clients_are_red_then_return_green_online(
             game=ServiceState.ONLINE,
             market=ServiceState.ONLINE,
             running_clients=3,
+            game_owned=True,
+            market_owned=True,
         )
     )
 
@@ -343,8 +347,8 @@ def test_stack_button_colours_clear_after_lifecycle_and_restart(qapp, docker):
             ServiceState.ONLINE, ServiceState.ONLINE, 0, game_owned=False, market_owned=False,
             backend=backend, docker_control_policy=DockerControlPolicy.MANAGED,
         ))
-        assert reopened.btn_start_servers.property("statusState") == "online"
-        assert reopened.btn_start_servers.accent_color == COLORS["green"].lower()
+        assert reopened.btn_start_servers.property("statusState") == ("online" if docker else "degraded")
+        assert reopened.btn_start_servers.accent_color == COLORS["green" if docker else "gold"].lower()
     finally:
         qapp.setStyleSheet(original_style)
 
@@ -367,6 +371,9 @@ def test_stack_action_does_not_promise_shutdown_of_external_services(
     assert page.btn_start_servers.text() == "Managed Externally"
     assert page.btn_start_servers.isEnabled() is False
     assert "outside this launcher" in page.btn_start_servers.toolTip().casefold()
+    assert page.services_card.game_row.state_text == "Managed Externally"
+    assert page.services_card.game_row._ring.signal_color == COLORS["gold"]
+    assert page.overall_status_label.text() == "PARTIAL SIGNAL"
 
 
 def test_stack_action_only_offers_to_stop_launcher_owned_services(

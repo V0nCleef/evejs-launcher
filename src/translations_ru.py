@@ -1182,6 +1182,14 @@ _ADDITIONAL_RUSSIAN_UI_PHRASES: dict[str, str] = {
 
 _ADDITIONAL_RUSSIAN_UI_PHRASES.update(_MOD_SETTINGS_PHRASES["ru"])
 _ADDITIONAL_RUSSIAN_UI_PHRASES.update(_MOD_UPDATE_PHRASES["ru"])
+_ADDITIONAL_RUSSIAN_UI_PHRASES.update({
+    "STILL STARTING": "ЗАПУСК ПРОДОЛЖАЕТСЯ",
+    "Cancel Startup": "Отменить запуск",
+    "An external service answered. Its installation could not be verified.": "Ответ получен от внешней службы. Не удалось подтвердить её установку.",
+    "Cancel the current service startup": "Отменить текущий запуск служб",
+    "Waiting for a readiness response ({elapsed}).": "Ожидание ответа о готовности ({elapsed}).",
+    "Waiting for a readiness response ({elapsed}). Open the service console for details.": "Ожидание ответа о готовности ({elapsed}). Подробности в консоли службы.",
+})
 
 # The original catalog is deliberately stored in canonical source order to
 # keep the reviewed Russian values readable.  New reviewed phrases live in the

@@ -175,6 +175,7 @@ class StatusSection(QFrame):
         self._pid: int | None = None
         self._container: str | None = None
         self._error: str | None = None
+        self._external = False
         self._count: int | None = None
         self._full_text = ""
         self._pulse_requested = False
@@ -305,12 +306,16 @@ class StatusSection(QFrame):
         self.update()
 
     def set_state(self, state: ServiceState, pid: int | None = None, container: str | None = None,
-                  error: str | None = None) -> None:
+                  error: str | None = None, *, external: bool = False) -> None:
         self._state = state
         self._pid = pid
         self._container = container
         self._error = error
-        if state == ServiceState.ONLINE:
+        self._external = external
+        if external:
+            self._set_visual_state("warning", COLORS["gold"])
+            self._set_label_text(translate_service_action(f"{self.section_name}: External"))
+        elif state == ServiceState.ONLINE:
             self._set_visual_state("online", COLORS["green"])
             txt = translate_service_action(f"{self.section_name}: Online")
             if pid:
@@ -369,6 +374,7 @@ class StatusSection(QFrame):
             pid=self._pid,
             container=self._container,
             error=self._error,
+            external=self._external,
         )
 
     def resizeEvent(self, event) -> None:  # noqa: N802
@@ -690,13 +696,13 @@ class StatusBar(QFrame):
         self.market_section.set_console_open(service == "market")
 
     def set_server_state(self, state: ServiceState, pid: int | None = None, container: str | None = None,
-                         error: str | None = None) -> None:
-        self.server_section.set_state(state, pid=pid, container=container, error=error)
+                         error: str | None = None, *, external: bool = False) -> None:
+        self.server_section.set_state(state, pid=pid, container=container, error=error, external=external)
         self._queue_footer_fit()
 
     def set_market_state(self, state: ServiceState, pid: int | None = None, container: str | None = None,
-                         error: str | None = None) -> None:
-        self.market_section.set_state(state, pid=pid, container=container, error=error)
+                         error: str | None = None, *, external: bool = False) -> None:
+        self.market_section.set_state(state, pid=pid, container=container, error=error, external=external)
         self._queue_footer_fit()
 
     def set_client_count(self, count: int) -> None:

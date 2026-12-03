@@ -88,26 +88,24 @@ def status_window(
     close_main_window(window)
 
 
-def test_online_game_probe_updates_footer_and_home(
+def test_external_game_probe_updates_footer_and_home_without_green(
     status_window: tuple[MainWindow, dict[str, bool]],
 ) -> None:
-    window, probes = status_window
-    probes["game"] = True
+    window, _probes = status_window
 
-    window._update_status_bar()
+    window._on_service_probe(ServiceProbe(game_reachable=True, market_reachable=False))
 
-    assert window._status_bar.server_section.label.text() == "Server: Online"
-    assert window._home_page.server_card._state_label.text() == "Online"
-    assert COLORS["green"] in window._home_page.server_card._dot.styleSheet()
+    assert window._status_bar.server_section.label.text() == "Server: External"
+    assert window._status_bar.server_section.property("telemetryState") == "warning"
+    assert window._home_page.server_card._state_label.text() == "Managed Externally"
+    assert COLORS["gold"] in window._home_page.server_card._dot.styleSheet()
 
 
 def test_external_game_service_is_not_advertised_as_stoppable(
     status_window: tuple[MainWindow, dict[str, bool]],
 ) -> None:
-    window, probes = status_window
-    probes["game"] = True
-
-    window._update_status_bar()
+    window, _probes = status_window
+    window._on_service_probe(ServiceProbe(game_reachable=True, market_reachable=False))
 
     assert window._runtime_snapshot.game_owned is False
     assert window._nav.btn_server.text() == "Server: External"
@@ -118,9 +116,7 @@ def test_external_game_service_is_not_advertised_as_stoppable(
 def test_owned_game_and_external_market_remain_independently_represented(
     status_window: tuple[MainWindow, dict[str, bool]],
 ) -> None:
-    window, probes = status_window
-    probes["game"] = True
-    probes["market"] = True
+    window, _probes = status_window
 
     class AliveProcess:
         pid = 4321
@@ -130,7 +126,7 @@ def test_owned_game_and_external_market_remain_independently_represented(
             return None
 
     window._server_proc = AliveProcess()
-    window._update_status_bar()
+    window._on_service_probe(ServiceProbe(game_reachable=True, market_reachable=True, game_pid=4321))
 
     assert window._runtime_snapshot.game_owned is True
     assert window._runtime_snapshot.market_owned is False
@@ -210,8 +206,8 @@ def test_native_start_immediately_reports_starting_before_worker_returns(
     assert window._nav.btn_server.text() == "⏳ Starting Server…"
     assert window._nav.btn_server.isEnabled() is False
     assert window._home_page.server_card._state_label.text() == "Starting…"
-    assert window._home_page.btn_start_servers.text() == "Starting…"
-    assert window._home_page.btn_start_servers.isEnabled() is False
+    assert window._home_page.btn_start_servers.text() == "Cancel Startup"
+    assert window._home_page.btn_start_servers.isEnabled() is True
 
 
 def test_service_probe_fans_out_game_and_market_without_another_socket_probe(
@@ -229,9 +225,9 @@ def test_service_probe_fans_out_game_and_market_without_another_socket_probe(
         ServiceProbe(game_reachable=True, market_reachable=True)
     )
 
-    assert window._status_bar.server_section.label.text() == "Server: Online"
-    assert window._status_bar.market_section.label.text() == "Market: Online"
-    assert window._home_page.server_card._state_label.text() == "Online"
+    assert window._status_bar.server_section.label.text() == "Server: External"
+    assert window._status_bar.market_section.label.text() == "Market: External"
+    assert window._home_page.server_card._state_label.text() == "Managed Externally"
     assert window._nav.btn_server.text() == "Server: External"
     assert window._nav.btn_market.text() == "Market: External"
     assert window._nav.btn_server.isEnabled() is False
@@ -265,8 +261,8 @@ def test_stable_native_observation_clears_stale_process_bound_mod_evidence(
     window._service_reachability = (True, False)
     window._current_mod_runtime_snapshot = _native_runtime_snapshot(pid=4321)
 
-    window._on_native_service_observation(
-        ServiceProbe(game_reachable=True, market_reachable=False)
+    window._on_service_probe(
+        ServiceProbe(game_reachable=True, market_reachable=False, game_pid=owned_pid)
     )
 
     assert window._current_mod_runtime_snapshot is None

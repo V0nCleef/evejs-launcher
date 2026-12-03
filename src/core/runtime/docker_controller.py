@@ -7,6 +7,8 @@ import hashlib
 import json
 import logging
 import re
+import socket
+from threading import Event
 import time
 import uuid
 from typing import Any, Callable, Mapping
@@ -22,16 +24,85 @@ from src.core.runtime.docker_cli import (
     redact_docker_diagnostic,
 )
 from src.core.runtime.docker_compose import (
+    ComposeConfig,
     ComposeTarget,
     ContainerRecord,
     PERSISTENCE_OWNER_LEASE_ENV,
     docker_container_runtime_identity,
 )
 from src.core.runtime.data import docker_project_identity
-from src.core.runtime.endpoints import Endpoint, probe_endpoint, probe_http_health
+from src.core.runtime.endpoints import Endpoint, RuntimeEndpoints
+from src.core.runtime.game_readiness import probe_game_greeting
 from src.core.service_status import DockerControlPolicy, ServiceState
 
 log = logging.getLogger(__name__)
+
+
+def probe_docker_game(endpoint: Endpoint) -> bool:
+    return probe_game_greeting(endpoint.host, endpoint.port)
+
+
+def _probe_docker_health_http(endpoint: Endpoint, *, market: bool) -> bool:
+    """Read a bounded health response from an attested host publication."""
+    timeout = 1.0
+    deadline = time.monotonic() + timeout
+    try:
+        with socket.create_connection((endpoint.host, endpoint.port), timeout=timeout) as connection:
+            connection.sendall(b"GET /health HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            response = bytearray()
+            while len(response) < 8192:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                connection.settimeout(remaining)
+                chunk = connection.recv(8192 - len(response))
+                if not chunk:
+                    break
+                response.extend(chunk)
+            header, separator, body = response.partition(b"\r\n\r\n")
+            status = header.split(b"\r\n", 1)[0].split()
+            if not separator or len(status) < 2 or not status[0].startswith(b"HTTP/") or not 200 <= int(status[1]) < 300:
+                return False
+            if not market:
+                return True
+            result = json.loads(body)
+            data = result.get("data") if isinstance(result, dict) else None
+            return isinstance(data, dict) and result.get("ok") is True and data.get("status") == "ok"
+    except (OSError, ValueError):
+        return False
+
+
+def probe_docker_proxy(endpoint: Endpoint) -> bool:
+    return _probe_docker_health_http(endpoint, market=False)
+
+
+def probe_docker_market(endpoint: Endpoint) -> bool:
+    return _probe_docker_health_http(endpoint, market=True)
+
+
+def probe_bound_service_endpoints(target, inspector, record, endpoints, *, game_probe, http_probe, market_probe) -> bool:
+    """Verify both the semantic service and its association with this container."""
+    if not isinstance(endpoints, RuntimeEndpoints) or record.raw_state != "running":
+        return False
+    try:
+        engine_endpoint = inspector.local_publication_endpoint(target)
+        if engine_endpoint is None:
+            return False
+        runtime = inspector.container_runtime_id_and_identity(target, record)
+        if runtime is None:
+            return False
+        publications = inspector.container_tcp_publications(target, record, runtime[0])
+        if record.service == "server":
+            healthy = (endpoints.game in publications and endpoints.proxy in publications
+                       and game_probe(endpoints.game) and http_probe(endpoints.proxy))
+        elif record.service == "market":
+            healthy = endpoints.market in publications and market_probe(endpoints.market)
+        else:
+            return False
+        return (healthy and inspector.container_runtime_id_and_identity(target, record) == runtime
+                and inspector.local_publication_endpoint(target) == engine_endpoint)
+    except (DockerCommandError, OSError, ValueError):
+        return False
 
 
 class DockerLifecycleAction(Enum):
@@ -82,6 +153,18 @@ _GAME_START_ACTIONS = frozenset({
     DockerLifecycleAction.RESTART_GAME, DockerLifecycleAction.RECREATE_GAME,
     DockerLifecycleAction.RECREATE_STACK,
 })
+_STARTUP_SERVICES = {
+    DockerLifecycleAction.START_MARKET: ("market",),
+    DockerLifecycleAction.START_GAME: ("server", "market"),
+    DockerLifecycleAction.START_STACK: ("server", "market"),
+    DockerLifecycleAction.RESTART_GAME: ("server",),
+}
+_STOP_SERVICES = {
+    DockerLifecycleAction.STOP_GAME: ("server",),
+    DockerLifecycleAction.STOP_MARKET: ("market",),
+    DockerLifecycleAction.STOP_ALL: ("server", "market"),
+}
+_STARTUP_POLL_INTERVAL_SEC = 2.0
 # Docker may step its guest clock during startup. The shared GameStore's
 # supported lease setting keeps its ownership fence intact across those steps.
 _GAME_LEASE_OVERRIDE = json.dumps({"services": {"server": {"environment": {
@@ -106,6 +189,10 @@ class _GameAttempt:
     oom_killed: bool
 
 
+class _StartupRuntimeChanged(RuntimeError):
+    """The Docker runtime no longer matches this startup attempt."""
+
+
 @dataclass(frozen=True)
 class DockerLifecycleResult:
     """Bounded lifecycle outcome for the GUI worker boundary."""
@@ -119,6 +206,10 @@ class DockerLifecycleResult:
     game_runtime_identity: str | None = None
     diagnostic_code: str | None = None
     immutable_images: tuple[tuple[str, str], ...] = ()
+    pending: bool = False
+    cancelled: bool = False
+    sample_started_monotonic_ns: int | None = None
+    startup_runtimes: tuple[tuple[str, str], ...] = ()
 
 
 class ManagedComposeController:
@@ -130,9 +221,11 @@ class ManagedComposeController:
         command_timeouts: Mapping[DockerLifecycleAction, float] | None = None,
         poll_interval_sec: float = 0.25, clock_fn: Callable[[], float] = time.monotonic,
         sleep_fn: Callable[[float], None] = time.sleep,
-        endpoint_probe: Callable[[Endpoint], bool] = probe_endpoint,
-        http_probe: Callable[[Endpoint], bool] = probe_http_health,
+        endpoint_probe: Callable[[Endpoint], bool] = probe_docker_game,
+        http_probe: Callable[[Endpoint], bool] = probe_docker_proxy,
+        market_probe: Callable[[Endpoint], bool] = probe_docker_market,
         expected_target_identity: str | None = None,
+        expected_stop_runtimes: Mapping[str, str] | None = None,
         before_game_start=None,
         lifecycle_lease=None,
         verification_only: bool = False,
@@ -150,7 +243,9 @@ class ManagedComposeController:
         self._interval, self._clock, self._sleep = max(0.0, float(poll_interval_sec)), clock_fn, sleep_fn
         self._endpoint_probe = endpoint_probe
         self._http_probe = http_probe
+        self._market_probe = market_probe
         self._expected_target_identity = expected_target_identity
+        self._expected_stop_runtimes = dict(expected_stop_runtimes or {})
         self._config: Any | None = None
         self._before_game_start = before_game_start
         self._lifecycle_lease = lifecycle_lease
@@ -159,6 +254,26 @@ class ManagedComposeController:
             and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", installation_profile_id) else "unassigned")
         self._operation_id = ""
         self._started = time.monotonic()
+        self._startup_progress: Callable[[DockerLifecycleResult], None] | None = None
+        self._startup_cancellation: Event | None = None
+        self._startup_identities: dict[str, tuple[str, str]] = {}
+        self._startup_stop_roles: set[str] = set()
+
+    def watch_startup(self, progress: Callable[[DockerLifecycleResult], None], cancellation: Event) -> None:
+        """Let the lifecycle worker own an ordinary start until ready or cancelled."""
+        self._startup_progress, self._startup_cancellation = progress, cancellation
+
+    def _startup_cancelled(
+        self, action: DockerLifecycleAction, target_identity: str | None,
+        records: Mapping[str, ContainerRecord] | None = None,
+    ) -> DockerLifecycleResult | None:
+        cancellation = self._startup_cancellation
+        if not self._verification_only and action in _STARTUP_SERVICES and cancellation is not None and cancellation.is_set():
+            return DockerLifecycleResult(action, False, records=records, target_identity=target_identity,
+                                         diagnostic_code="startup_cancelled", cancelled=True,
+                                         startup_runtimes=tuple((role, identity) for role, (_, identity)
+                                             in self._startup_identities.items() if role in self._startup_stop_roles))
+        return None
 
     def _trace(self, action, stage, *, target=None, records=None, reason=""):
         states = ",".join(f"{name}:{record.state.value}:{record.short_id or 'absent'}"
@@ -174,6 +289,8 @@ class ManagedComposeController:
         if not isinstance(action, DockerLifecycleAction):
             raise ValueError("Docker lifecycle action is not allowed.")
         self._operation_id, self._started = uuid.uuid4().hex, time.monotonic()
+        self._startup_identities.clear()
+        self._startup_stop_roles.clear()
         self._trace(action, "preflight")
         result = None
         try:
@@ -199,6 +316,9 @@ class ManagedComposeController:
     def _execute(self, action: DockerLifecycleAction) -> DockerLifecycleResult:
         if not isinstance(action, DockerLifecycleAction):
             raise ValueError("Docker lifecycle action is not allowed.")
+        cancelled = self._startup_cancelled(action, None)
+        if cancelled is not None:
+            return cancelled
         if action not in (DockerLifecycleAction.STOP_GAME, DockerLifecycleAction.STOP_MARKET, DockerLifecycleAction.STOP_ALL):
             try:
                 require_completed_evejs_setup(self._target.project_directory)
@@ -262,8 +382,26 @@ class ManagedComposeController:
         if self._verification_only:
             self._trace(action, "read_only_verification", target=target_identity)
             return self._poll(action, target_identity)
+        cancelled = self._startup_cancelled(action, None, preflight.records)
+        if cancelled is not None:
+            return cancelled
+        previous_runtime = None
+        last_command_started = False
         try:
+            if (self._startup_progress is not None and action in _STARTUP_SERVICES
+                    and isinstance(self._config, ComposeConfig)
+                    and self._inspector.local_publication_endpoint(self._target) is None):
+                return DockerLifecycleResult(action, False, target_identity=target_identity,
+                    error="Select a local Docker engine before starting the managed project.",
+                    diagnostic_code="docker_engine_not_local")
             command = _COMMANDS[action]
+            if self._expected_stop_runtimes:
+                runtime_ids = self._validated_stop_runtimes(action, preflight.records)
+                if not self._target_matches(target_identity):
+                    raise ValueError("The Docker project changed before the selected runtime could be stopped.")
+                self._runner.run(("stop", *runtime_ids), cwd=self._target.project_directory,
+                                 timeout=self._command_timeouts[action])
+                return self._poll(action, target_identity)
             self._trace(action, "command", target=target_identity,
                 reason="explicit_stop" if action in {DockerLifecycleAction.STOP_GAME, DockerLifecycleAction.STOP_MARKET,
                     DockerLifecycleAction.STOP_ALL} else "authorized_start_or_restart")
@@ -279,15 +417,24 @@ class ManagedComposeController:
                 if not _safely_stopped(stopped.get("server")):
                     raise ValueError("Game did not stop; mod preparation was refused.")
             start_market = action is DockerLifecycleAction.RECREATE_STACK or (
-                (preparing or action is DockerLifecycleAction.RECREATE_GAME)
+                (preparing or action is DockerLifecycleAction.RECREATE_GAME
+                 or (self._startup_cancellation is not None and action in {
+                     DockerLifecycleAction.START_GAME, DockerLifecycleAction.START_STACK,
+                 }))
                 and not self._service_ready("market", preflight.records.get("market"))
             )
             if start_market:
                 market_command = (("up","-d","--force-recreate","market") if action is DockerLifecycleAction.RECREATE_STACK
                                   else ("up","-d","market"))
-                self._runner.run(self._target.compose_args(self._runner.executable,*market_command),
-                                 cwd=self._target.project_directory,timeout=180.0)
-                market_result = self._poll(DockerLifecycleAction.START_MARKET,target_identity)
+                if _safely_stopped(preflight.records.get("market")):
+                    self._startup_stop_roles.add("market")
+                try:
+                    self._runner.run(self._target.compose_args(self._runner.executable,*market_command),
+                                     cwd=self._target.project_directory,timeout=180.0)
+                except DockerCommandError as exc:
+                    if not self._startup_command_still_running(action, ("market",), exc):
+                        raise
+                market_result = self._poll(DockerLifecycleAction.START_MARKET, target_identity, startup_action=action)
                 if not market_result.succeeded:
                     return replace(market_result,action=action)
                 if action is DockerLifecycleAction.RECREATE_STACK:
@@ -314,6 +461,18 @@ class ManagedComposeController:
             if game is not None and game.exists and prior_attempt is None:
                 can_recover = False
             prior_markers = self._world_lease_markers(prior_attempt.container_id) if prior_attempt else None
+            if (action is DockerLifecycleAction.RESTART_GAME and self._startup_cancellation is not None
+                    and game is not None and game.raw_state == "running"):
+                previous_runtime = self._inspector.container_runtime_identity(self._target, game)
+                if previous_runtime is None:
+                    raise ValueError("The pre-restart server identity could not be verified.")
+            cancelled = self._startup_cancelled(action, target_identity if start_market else None)
+            if cancelled is not None:
+                return cancelled
+            if action in _STARTUP_SERVICES:
+                self._startup_stop_roles.update(role for role in _STARTUP_SERVICES[action]
+                    if _safely_stopped(preflight.records.get(role)) or role == "server" and replace_game)
+            last_command_started = True
             if apply_lease_default and starts_game:
                 if command[0] == "restart":
                     command = ("up", "-d", "--no-deps", "--force-recreate", "server")
@@ -334,16 +493,46 @@ class ManagedComposeController:
                     timeout=self._command_timeouts[action],
                 )
         except DockerCommandError as exc:
-            return DockerLifecycleResult(action, False, error=_diagnostic(exc),
-                                         target_identity=target_identity)
+            if not last_command_started or not self._startup_command_still_running(
+                action, _STARTUP_SERVICES.get(action, ()), exc, previous_runtime=previous_runtime,
+            ):
+                return DockerLifecycleResult(action, False, error=_diagnostic(exc),
+                                             target_identity=target_identity)
         except (OSError, ValueError) as exc:
             return DockerLifecycleResult(action, False,
                                          error=_diagnostic(f"Docker lifecycle command failed: {exc}"),
                                          target_identity=target_identity)
-        result = self._poll(action, target_identity)
+        result = self._poll(action, target_identity, previous_runtime=previous_runtime)
         if can_recover and result.diagnostic_code == "container_exited":
             return self._recover_game_start(result, prior_attempt, prior_markers)
         return result
+
+    def _validated_stop_runtimes(self, action, records) -> tuple[str, ...]:
+        roles = _STOP_SERVICES.get(action, ())
+        if set(roles) != self._expected_stop_runtimes.keys():
+            raise ValueError("The requested stop does not match the cancelled startup services.")
+        verified = []
+        for role in roles:
+            record = records.get(role)
+            if record is None or not record.exists or record.raw_state != "running":
+                raise ValueError(f"The selected Docker {role} is no longer the running startup target.")
+            candidate = self._inspector.container_runtime_id_and_identity(self._target, record)
+            if candidate is None or candidate[1] != self._expected_stop_runtimes[role]:
+                raise ValueError(f"The selected Docker {role} changed before it could be stopped.")
+            verified.append(candidate[0])
+        return tuple(verified)
+
+    def _startup_command_still_running(self, action, roles, error, *, previous_runtime=None) -> bool:
+        if (not error.result.timed_out or self._startup_progress is None or not roles
+                or action not in _STARTUP_SERVICES):
+            return False
+        # A bounded CLI call can expire after the engine already started its
+        # containers. Continue observation only for a running command target.
+        try:
+            records = self._inspector.status(self._target)
+            return self._capture_startup_runtimes(roles, records, previous_runtime)
+        except (DockerCommandError, OSError, ValueError, _StartupRuntimeChanged):
+            return False
 
     def _game_attempt(self, record: ContainerRecord | None) -> _GameAttempt | None:
         if record is None or not record.short_id:
@@ -406,11 +595,15 @@ class ManagedComposeController:
             ):
                 return result
             require_completed_evejs_setup(self._target.project_directory)
+            cancelled = self._startup_cancelled(result.action, result.target_identity, records)
+            if cancelled is not None:
+                return cancelled
             self._trace(result.action, "retry_game_start", target=result.target_identity, reason="world_lease_lost")
             self._runner.run(("start", attempt.container_id), cwd=self._target.project_directory, timeout=75.0)
         except (DockerCommandError, EveJSSetupRequired, OSError, ValueError):
             return result
 
+        self._startup_identities.pop("server", None)
         recovered = self._poll(result.action, result.target_identity)
         if not recovered.succeeded and recovered.diagnostic_code == "container_exited":
             return replace(recovered, error="Game lost its save lease during startup and could not restart. Open Game Console for details.")
@@ -420,12 +613,28 @@ class ManagedComposeController:
         self,
         action: DockerLifecycleAction,
         target_identity: str,
+        *,
+        startup_action: DockerLifecycleAction | None = None,
+        previous_runtime: str | None = None,
     ) -> DockerLifecycleResult:
         deadline, last_records = self._clock() + self._timeout, None
         self._trace(action, "observe", target=target_identity)
+        startup_action = startup_action or action
+        continuing = (self._startup_progress is not None and not self._verification_only
+                      and startup_action in _STARTUP_SERVICES)
+        required_roles = _STARTUP_SERVICES.get(action, ("server", "market"))
         inspection_error = None
         previous_states = None
+        previous_progress = None
         while True:
+            cancelled = self._startup_cancelled(startup_action, target_identity, last_records)
+            if cancelled is not None:
+                return cancelled
+            sample_started = time.monotonic_ns()
+            if continuing and not self._target_matches(target_identity):
+                return DockerLifecycleResult(action, False, records=last_records,
+                    error="Docker target changed while services were starting. Check the selected project before retrying.",
+                    target_identity=target_identity, diagnostic_code="runtime_changed")
             try:
                 last_records = self._inspector.status(self._target)
                 inspection_error = None
@@ -436,16 +645,27 @@ class ManagedComposeController:
                     previous_states = states
             except (DockerCommandError, OSError, ValueError) as exc:
                 inspection_error = _diagnostic(f"Docker state inspection is unavailable: {exc}")
+            current_runtime = False
             if inspection_error is None:
-                required_roles = ({"market"} if action is DockerLifecycleAction.START_MARKET else {"server", "market"})
                 if action not in {DockerLifecycleAction.STOP_GAME, DockerLifecycleAction.STOP_MARKET, DockerLifecycleAction.STOP_ALL}:
-                    for role in sorted(required_roles):
+                    for role in required_roles:
                         record = last_records.get(role)
-                        if record is not None and record.raw_state in {"exited", "dead"} and record.exit_code not in {None, 0, 143}:
+                        if record is not None and record.raw_state in {"exited", "dead"} and (
+                            continuing or record.exit_code not in {None, 0, 143}
+                        ):
+                            exit_reason = "exited" if record.exit_code is None else f"exited with code {record.exit_code}"
                             return DockerLifecycleResult(action,False,records=last_records,
-                                error=f"Docker {role} exited with code {record.exit_code}. Other services were left unchanged.",
+                                error=f"Docker {role} {exit_reason}. Open the service console for details.",
                                 target_identity=target_identity,diagnostic_code="container_exited")
-            if inspection_error is None and self._desired(action, last_records):
+                if continuing:
+                    try:
+                        current_runtime = self._capture_startup_runtimes(required_roles, last_records, previous_runtime)
+                    except (DockerCommandError, OSError, ValueError) as exc:
+                        inspection_error = _diagnostic(f"Docker runtime inspection is unavailable: {exc}")
+                    except _StartupRuntimeChanged as exc:
+                        return DockerLifecycleResult(action, False, records=last_records, error=str(exc),
+                            target_identity=target_identity, diagnostic_code="runtime_changed")
+            if inspection_error is None and (not continuing or current_runtime) and self._desired(action, last_records):
                 node_options_sha256 = getattr(
                     self._config,
                     "server_node_options_sha256",
@@ -480,42 +700,102 @@ class ManagedComposeController:
                     return DockerLifecycleResult(action, False, records=last_records,
                         error="Service health is ready, but its declared mod image could not be attested. Containers were left running.",
                         target_identity=target_identity, diagnostic_code="image_unverified")
-                if immutable_images or game_runtime_identity:
+                verified_ready = True
+                if continuing or immutable_images or game_runtime_identity:
                     try:
                         fresh = self._inspector.status(self._target)
                         roles = {name for name, _image in immutable_images}
                         if game_runtime_identity:
                             roles.add("server")
-                        if (not self._desired(action, fresh) or any(
+                        if continuing:
+                            roles.update(required_roles)
+                        if not self._target_matches(target_identity) or any(
                             name not in fresh or name not in last_records
-                            or fresh[name].short_id != last_records[name].short_id
-                            or not self._service_ready(name, fresh.get(name))
-                            for name in roles)):
-                            raise ValueError("Docker services changed during runtime attestation.")
-                        if docker_project_identity(self._target, getattr(self._config, "project_name", None),
-                                                   config=self._config) != target_identity:
-                            raise ValueError("Docker configuration changed during runtime attestation.")
-                    except (DockerCommandError, OSError, ValueError):
+                            or fresh[name].short_id != last_records[name].short_id for name in roles
+                        ):
+                            raise _StartupRuntimeChanged("Docker project or services changed during runtime attestation.")
+                        verified_ready = self._desired(action, fresh) and all(
+                            self._service_ready(name, fresh.get(name)) for name in roles if name not in required_roles
+                        )
+                        if not continuing and not verified_ready:
+                            raise _StartupRuntimeChanged("Docker services changed during runtime attestation.")
+                        if continuing and verified_ready:
+                            self._capture_startup_runtimes(required_roles, fresh, previous_runtime)
+                        last_records = fresh
+                    except _StartupRuntimeChanged:
                         return DockerLifecycleResult(action, False, records=last_records,
                             error="Docker services changed or could not be observed after attestation. Retry verification; containers were left running.",
                             target_identity=target_identity, diagnostic_code="runtime_changed")
-                    last_records = fresh
-                return DockerLifecycleResult(
-                    action,
-                    True,
-                    records=last_records,
-                    target_identity=target_identity,
-                    server_node_options_sha256=node_options_sha256,
-                    game_runtime_identity=game_runtime_identity,
-                    immutable_images=immutable_images,
-                )
-            if self._clock() >= deadline:
+                    except (DockerCommandError, OSError, ValueError) as exc:
+                        if not continuing:
+                            return DockerLifecycleResult(action, False, records=last_records,
+                                error="Docker services changed or could not be observed after attestation. Retry verification; containers were left running.",
+                                target_identity=target_identity, diagnostic_code="runtime_changed")
+                        verified_ready = False
+                        inspection_error = _diagnostic(f"Docker runtime inspection is unavailable: {exc}")
+                if verified_ready:
+                    cancelled = self._startup_cancelled(startup_action, target_identity, last_records)
+                    if cancelled is not None:
+                        return cancelled
+                    if continuing:
+                        last_records = {**last_records, **{name: replace(last_records[name], state=ServiceState.ONLINE)
+                                        for name in required_roles}}
+                        game_runtime_identity = self._startup_identities.get("server", (None, None))[1]
+                    return DockerLifecycleResult(
+                        action, True, records=last_records, target_identity=target_identity,
+                        server_node_options_sha256=node_options_sha256,
+                        game_runtime_identity=game_runtime_identity, immutable_images=immutable_images,
+                        sample_started_monotonic_ns=sample_started,
+                    )
+            deadline_reached = self._clock() >= deadline
+            if continuing:
+                code = "inspection_unavailable" if inspection_error else "still_starting" if deadline_reached else "starting"
+                progress = (code, states if inspection_error is None else None, inspection_error)
+                if progress != previous_progress:
+                    self._startup_progress(DockerLifecycleResult(
+                        startup_action, False, records=last_records if inspection_error is None else None,
+                        error=inspection_error, target_identity=target_identity, diagnostic_code=code,
+                        pending=True, sample_started_monotonic_ns=sample_started,
+                    ))
+                    previous_progress = progress
+                wait = max(self._interval, _STARTUP_POLL_INTERVAL_SEC)
+                if self._sleep is time.sleep:
+                    self._startup_cancellation.wait(wait)
+                else:
+                    self._sleep(wait)
+                continue
+            if deadline_reached:
                 log.warning("Docker lifecycle remains unverified action=%s target=%s; no stop requested", action.value, target_identity)
                 return DockerLifecycleResult(action, False, records=last_records,
                     error=inspection_error or "Docker lifecycle operation did not reach its desired state before the timeout. Containers were left unchanged.",
                     target_identity=target_identity,
                     diagnostic_code="inspection_unavailable" if inspection_error else "readiness_timeout")
             self._sleep(self._interval)
+
+    def _target_matches(self, identity: str) -> bool:
+        return docker_project_identity(self._target, getattr(self._config, "project_name", None),
+                                       config=self._config) == identity
+
+    def _capture_startup_runtimes(self, roles, records, previous_runtime) -> bool:
+        for name in roles:
+            record = records.get(name)
+            existing = self._startup_identities.get(name)
+            if record is None or not record.exists:
+                if existing is not None:
+                    raise _StartupRuntimeChanged(f"The selected Docker {name} was removed during startup.")
+                return False
+            if existing is not None and record.short_id != existing[0]:
+                raise _StartupRuntimeChanged(f"The selected Docker {name} was replaced during startup.")
+            if record.raw_state == "running":
+                identity = self._inspector.container_runtime_identity(self._target, record)
+                if identity is None:
+                    raise ValueError(f"The selected Docker {name} runtime is unavailable.")
+                if existing is not None and identity != existing[1]:
+                    raise _StartupRuntimeChanged(f"The selected Docker {name} restarted during startup.")
+                if name == "server" and identity == previous_runtime:
+                    continue
+                self._startup_identities[name] = (record.short_id, identity)
+        return all(name in self._startup_identities for name in roles)
 
     def _verify_immutable_images(self, records, *, roles):
         verified = []
@@ -599,29 +879,19 @@ class ManagedComposeController:
             if isinstance(services, Mapping)
             else None
         )
-        if bool(getattr(service_config, "has_healthcheck", True)):
+        has_healthcheck = bool(getattr(service_config, "has_healthcheck", True))
+        if has_healthcheck and record.state is not ServiceState.ONLINE:
+            return False
+        # Effective Compose config and publications are the production path.
+        # A custom reported health state is useful, but cannot by itself prove
+        # that an EveJS service answers the selected client endpoint.
+        if has_healthcheck and not isinstance(self._config, ComposeConfig):
             return record.state is ServiceState.ONLINE
 
-        endpoints = getattr(self._config, "endpoints", None)
-        try:
-            if service == "server":
-                game = getattr(endpoints, "game", None)
-                proxy = getattr(endpoints, "proxy", None)
-                return (
-                    isinstance(game, Endpoint)
-                    and isinstance(proxy, Endpoint)
-                    and self._endpoint_probe(game)
-                    and self._http_probe(proxy)
-                )
-            if service == "market":
-                market = getattr(endpoints, "market", None)
-                return (
-                    isinstance(market, Endpoint)
-                    and self._http_probe(market)
-                )
-        except (OSError, ValueError):
-            return False
-        return False
+        return probe_bound_service_endpoints(
+            self._target, self._inspector, record, getattr(self._config, "endpoints", None),
+            game_probe=self._endpoint_probe, http_probe=self._http_probe, market_probe=self._market_probe,
+        )
 
 
 def _safely_stopped(record: ContainerRecord | None) -> bool:

@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from threading import Event
 from typing import Any
 
 from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
 
-from src.core.runtime.docker_controller import DockerLifecycleAction, DockerLifecycleResult
+from src.core.runtime.docker_controller import DockerLifecycleAction, DockerLifecycleResult, ManagedComposeController
 from src.core.runtime.docker_cli import redact_docker_diagnostic
 from src.core.service_status import DockerControlPolicy
 
@@ -15,6 +16,7 @@ class DockerLifecycleWorker(QObject):
     """Create and execute a managed controller only from its worker thread."""
 
     completed = pyqtSignal(object)
+    starting = pyqtSignal(object)
     cleanup = pyqtSignal()
 
     def __init__(
@@ -32,10 +34,15 @@ class DockerLifecycleWorker(QObject):
         self._action = action
         self._policy = policy
         self._emitted = False
+        self._startup_cancellation = Event()
+
+    def request_start_cancellation(self) -> None:
+        """Wake the startup worker without waiting for its Qt event loop."""
+        self._startup_cancellation.set()
 
     @pyqtSlot()
     def run(self) -> None:
-        """Emit exactly one bounded result; Connect-only executes no factories."""
+        """Emit one terminal result; Connect-only executes no factories."""
         try:
             if self._policy is not DockerControlPolicy.MANAGED:
                 result = DockerLifecycleResult(
@@ -45,10 +52,13 @@ class DockerLifecycleWorker(QObject):
             else:
                 target = self._target_factory()
                 controller = self._controller_factory(target)
+                if isinstance(controller, ManagedComposeController):
+                    controller.watch_startup(self.starting.emit, self._startup_cancellation)
                 result = controller.execute(self._action)
                 if (
                     not isinstance(result, DockerLifecycleResult)
                     or result.action is not self._action
+                    or result.pending
                 ):
                     raise TypeError("Docker controller returned an invalid lifecycle result.")
         except Exception as exc:  # noqa: BLE001 - isolate factory/runtime boundaries

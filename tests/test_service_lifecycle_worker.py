@@ -137,8 +137,8 @@ def test_start_worker_verifies_mod_runtime_after_game_readiness() -> None:
     assert observed[0].succeeded is True
 
 
-@pytest.mark.parametrize(("version", "ready"), [("261115.2", False), ("261125.3", True)])
-def test_windows_shared_schema_cold_start_has_time_to_become_ready(tmp_path, monkeypatch, version, ready):
+@pytest.mark.parametrize(("version", "delayed"), [("261115.2", True), ("261125.3", False)])
+def test_windows_previous_cold_start_deadlines_only_affect_progress(tmp_path, monkeypatch, version, delayed):
     from src.core import host
 
     monkeypatch.setattr(host, "IS_LINUX", False)
@@ -157,9 +157,12 @@ def test_windows_shared_schema_cold_start_has_time_to_become_ready(tmp_path, mon
         clock_fn=lambda: elapsed, sleep_fn=sleep,
     )
     worker.completed.connect(results.append)
+    phases = []
+    worker.phase_changed.connect(lambda role, phase: phases.append((role, phase)))
     worker.run()
 
-    assert len(results) == 1 and results[0].game_ready is ready
+    assert len(results) == 1 and results[0].game_ready
+    assert (("game", "still_starting") in phases) is delayed
 
 
 def test_start_worker_reports_mod_runtime_verification_failure() -> None:
@@ -211,7 +214,7 @@ def test_start_worker_does_not_publish_ready_after_mod_verification_failure() ->
     assert observed[0].succeeded is False
 
 
-def test_start_worker_allows_slow_first_market_build_without_extending_game_timeout() -> None:
+def test_start_worker_reports_delay_and_keeps_waiting_for_game() -> None:
     now = [0.0]
     game_started_at: list[float] = []
     observed = []
@@ -219,7 +222,7 @@ def test_start_worker_allows_slow_first_market_build_without_extending_game_time
     def probe(port: int) -> bool:
         if port in (int(Ports.MARKET_HTTP), int(Ports.MARKET_RPC)):
             return now[0] >= 70.0
-        return False
+        return now[0] >= 150.0
 
     def sleep(seconds: float) -> None:
         now[0] += seconds
@@ -244,14 +247,18 @@ def test_start_worker_allows_slow_first_market_build_without_extending_game_time
         clock_fn=lambda: now[0],
     )
     worker.completed.connect(observed.append)
+    phases = []
+    worker.phase_changed.connect(lambda role, phase: phases.append((role, phase)))
 
     worker.run()
 
     assert game_started_at == [70.0]
-    assert now[0] == 130.0
+    assert now[0] == 150.0
     assert len(observed) == 1
     assert observed[0].market_ready is True
-    assert "Game service did not become ready" in str(observed[0].game_error)
+    assert phases.count(("game", "still_starting")) == 1
+    assert phases[-1] == ("game", "ready")
+    assert observed[0].game_ready and observed[0].succeeded
 
 
 def test_start_worker_does_not_start_game_after_market_exits_by_default() -> None:
@@ -376,26 +383,35 @@ def test_start_worker_can_continue_game_after_market_exits_before_readiness() ->
     assert observed[0].succeeded is False
 
 
-def test_start_worker_reports_timeout_even_if_no_probe_iteration_runs() -> None:
-    clock_values = iter((0.0, 1.0))
+def test_start_worker_cancels_alive_unready_market_without_spawning_game() -> None:
+    now = [0.0]
     observed = []
+    process = FakeProcess(1001)
     worker = ServiceStartWorker(
         "C:/Games/EveJS",
         mode=None,
         start_market=True,
-        start_game=False,
+        start_game=True,
         readiness_timeout_sec=0.01,
         probe=lambda _port: False,
-        start_market_fn=lambda _root: FakeProcess(1001),
-        clock_fn=lambda: next(clock_values),
+        start_market_fn=lambda _root: process,
+        start_game_fn=lambda *_args, **_kwargs: pytest.fail("Cancelled startup spawned Game."),
+        clock_fn=lambda: now[0],
+        sleep_fn=lambda _seconds: now.__setitem__(0, now[0] + 1),
     )
     worker.completed.connect(observed.append)
+    worker.phase_changed.connect(
+        lambda _, phase: worker.request_start_cancellation() if phase == "still_starting" else None
+    )
 
     worker.run()
 
     assert len(observed) == 1
     assert observed[0].succeeded is False
-    assert "timeout" in str(observed[0].market_error).lower()
+    assert observed[0].cancelled
+    assert observed[0].market_error is None
+    assert observed[0].market_process is process
+    assert process.poll() is None
 
 
 def test_start_worker_game_only_uses_configured_port_and_never_probes_market() -> None:

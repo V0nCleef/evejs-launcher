@@ -15,6 +15,7 @@ from src.core.runtime.docker_cli import (
     DockerCommandError,
     DockerCommandResult,
     DockerStructuredOutputError,
+    local_docker_endpoint,
 )
 from src.core.runtime.endpoints import Endpoint, RuntimeEndpoints
 from src.core.service_status import ServiceState
@@ -249,6 +250,10 @@ class ComposeInspector:
 
     def __init__(self, runner: Any) -> None:
         self._runner = runner
+
+    def local_publication_endpoint(self, target: ComposeTarget) -> str | None:
+        """Identify the local engine whose loopback publications can be probed."""
+        return local_docker_endpoint(self._runner, target.project_directory)
 
     def has_market_tools(self, target: ComposeTarget) -> bool:
         services = self._compose(target, *_TOOLS_PROFILE_SERVICES)

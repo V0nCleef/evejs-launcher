@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import time
 
 import pytest
 from PyQt6.QtWidgets import QMainWindow, QMessageBox
@@ -200,6 +201,96 @@ def test_home_connect_only_is_observational_and_native_is_reversible(qapp) -> No
     home.apply_runtime_snapshot(RuntimeSnapshot(ServiceState.OFFLINE, ServiceState.OFFLINE, 0))
     assert home.btn_start_servers.text() == "Start Stack"
     assert home.btn_start_servers.isEnabled()
+
+
+@pytest.mark.parametrize("finish", ("ready", "cancel", "newer-conflict"))
+def test_managed_start_keeps_neutral_ui_and_rejects_stale_container_sample(
+    qapp, tmp_path, monkeypatch, finish,
+) -> None:
+    window = _bare_docker_window(tmp_path)
+    observed_target = "fixture"
+    settings = window._docker_monitor_settings_identity()
+    window._runtime_snapshot = _docker_snapshot(
+        market=ServiceState.ONLINE, target_identity=observed_target,
+        settings_identity=settings, monitor_generation=7,
+    )
+    home = HomePage()
+    home.cancel_startup_clicked.connect(window._cancel_service_startup)
+    window._apply_runtime_snapshot = home.apply_runtime_snapshot
+    window._announce_shipboard = lambda *_args, **_kwargs: None
+    window._publish_mod_runtime_snapshot = lambda _: None
+    window._refresh_character_views = lambda: None
+    window._start_companion_scripts_for_game = lambda: None
+    errors = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: errors.append(args))
+
+    def retain(worker, handler):
+        window._captured_lifecycle = worker, handler
+        window._lifecycle_worker = worker
+        window._lifecycle_thread = _FinishedThread()
+
+    window._begin_lifecycle_worker = retain
+    window._start_server()
+    worker, complete = window._captured_lifecycle
+    assert home.btn_start_servers.text() == "Cancel Startup"
+    past = time.monotonic_ns()
+    stale = DockerObservation(
+        ServiceState.ONLINE, ServiceState.ONLINE,
+        game_identity="old", target_identity=observed_target, settings_identity=settings,
+        monitor_generation=7, sample_started_monotonic_ns=past,
+    )
+    window._on_docker_observation(stale, 7)
+    assert window._runtime_snapshot.game is ServiceState.STARTING
+    worker.starting.emit(DockerLifecycleResult(
+        DockerLifecycleAction.START_GAME, False, target_identity=observed_target,
+        diagnostic_code="still_starting", pending=True,
+    ))
+    assert home.overall_status_label.text() == "STILL STARTING"
+    records = {"server": _record(
+        "server", ServiceState.ONLINE, raw_state="running", identity="new",
+    )}
+
+    if finish != "cancel":
+        sampled = time.monotonic_ns()
+        if finish == "newer-conflict":
+            window._on_docker_observation(
+                replace(stale, sample_started_monotonic_ns=sampled + 1), 7,
+            )
+        complete(DockerLifecycleResult(
+            DockerLifecycleAction.START_GAME, True, records=records,
+            target_identity=observed_target, game_runtime_identity="new-runtime",
+            sample_started_monotonic_ns=sampled,
+        ))
+        window._on_lifecycle_thread_finished()
+        if finish == "ready":
+            assert window._runtime_snapshot.game is ServiceState.ONLINE
+            window._on_docker_observation(stale, 7)
+            assert window._runtime_snapshot.game_container == "new"
+        else:
+            assert window._runtime_snapshot.game is ServiceState.STARTING
+            assert window._docker_recheck_after_startup_conflict
+            window._on_docker_mod_runtime_observation_sample(replace(
+                stale, game_identity="new", game_runtime_identity="new-runtime",
+                sample_started_monotonic_ns=window._docker_start_sample_floor_ns + 1,
+            ), 7)
+            assert not window._docker_recheck_after_startup_conflict
+            assert window._runtime_snapshot.game is ServiceState.ONLINE
+    else:
+        home.btn_start_servers.click()
+        assert window._runtime_snapshot.game is ServiceState.STOPPING
+        stop_requests = []
+        window._begin_docker_lifecycle = lambda action, **kw: stop_requests.append((action, kw))
+        complete(DockerLifecycleResult(
+            DockerLifecycleAction.START_GAME, False, records=records,
+            target_identity=observed_target, cancelled=True,
+            startup_runtimes=(("server", "new-runtime"),),
+        ))
+        window._on_lifecycle_thread_finished()
+        assert stop_requests == [(DockerLifecycleAction.STOP_GAME, {
+            "expected_target_identity": observed_target,
+            "expected_stop_runtimes": (("server", "new-runtime"),),
+        })]
+    assert errors == []
 
 
 def test_managed_nav_uses_actions_and_connect_only_never_enables() -> None:

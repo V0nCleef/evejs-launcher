@@ -820,6 +820,7 @@ class MainWindow(QMainWindow):
         self._home_page.manage_groups_requested.connect(self._show_group_manager)
         self._home_page.start_servers_clicked.connect(self._start_all_servers)
         self._home_page.stop_servers_clicked.connect(self._stop_all_servers)
+        self._home_page.cancel_startup_clicked.connect(self._cancel_service_startup)
         self._home_page.kill_all_clicked.connect(self._kill_all_clients)
 
         self._characters_page.refresh_requested.connect(self._refresh_characters)
@@ -1807,6 +1808,7 @@ class MainWindow(QMainWindow):
         docker_mod_apply_result: DockerModApplyResult | None = None,
         mod_compatibility_consent: ModCompatibilityConsent | None = None,
         verification_only: bool = False,
+        expected_stop_runtimes: tuple[tuple[str, str], ...] = (),
     ) -> bool:
         if not self._docker_managed():
             self._docker_unavailable(self._docker_control_reason())
@@ -2020,6 +2022,8 @@ class MainWindow(QMainWindow):
                 readiness_timeout_sec=readiness_budget,
                 verification_only=verification_only,
                 installation_profile_id=captured_installations.get("active_installation_profile"),
+                **({"expected_stop_runtimes": dict(expected_stop_runtimes)}
+                   if expected_stop_runtimes else {}),
                 **({"before_game_start": preparation, "lifecycle_lease": captured_mod_lease}
                    if preparation is not None else {}),
             )
@@ -2085,6 +2089,20 @@ class MainWindow(QMainWindow):
         self._docker_lifecycle_suppress_failure_dialog = bool(
             suppress_failure_dialog
         )
+        startup_wait = not verification_only and action in {
+            DockerLifecycleAction.START_GAME, DockerLifecycleAction.START_STACK,
+            DockerLifecycleAction.START_MARKET, DockerLifecycleAction.RESTART_GAME,
+        }
+        if startup_wait:
+            self._startup_started_ns = time.monotonic_ns()
+            self._startup_delayed = False
+            self._startup_cancelling = False
+            self._docker_startup_observation = None
+            progress = getattr(worker, "starting", None)
+            if progress is not None:
+                progress.connect(
+                    lambda result, current_worker=worker: self._on_docker_startup_progress(current_worker, result)
+                )
         game = ServiceState.STARTING if action in {
             DockerLifecycleAction.START_GAME,
             DockerLifecycleAction.START_STACK,
@@ -2099,12 +2117,18 @@ class MainWindow(QMainWindow):
         market = ServiceState.STARTING if starts_market and snapshot.market is not ServiceState.ONLINE else snapshot.market
         game = ServiceState.STOPPING if action in {DockerLifecycleAction.STOP_GAME, DockerLifecycleAction.STOP_ALL} else game
         market = ServiceState.STOPPING if action in {DockerLifecycleAction.STOP_MARKET, DockerLifecycleAction.STOP_ALL} else market
-        self._runtime_snapshot = replace(snapshot, game=game, market=market)
+        self._runtime_snapshot = replace(
+            snapshot, game=game, market=market,
+            startup_started_ns=getattr(self, "_startup_started_ns", None) if startup_wait else None,
+            startup_delayed=False,
+            startup_can_cancel=startup_wait,
+        )
         self._apply_runtime_snapshot(self._runtime_snapshot)
         launching_event = self._docker_start_voice_event(action)
         try:
             self._begin_lifecycle_worker(worker, self._on_docker_lifecycle_completed)
         except Exception:
+            self._startup_started_ns = None
             self._docker_lifecycle_snapshot = None
             self._docker_lifecycle_generation = None
             self._docker_lifecycle_target = None
@@ -2125,10 +2149,40 @@ class MainWindow(QMainWindow):
             self._announce_shipboard(stopping_event)
         return True
 
+    def _on_docker_startup_progress(self, worker: object, result: object) -> None:
+        if (
+            worker is not getattr(self, "_lifecycle_worker", None)
+            or getattr(self, "_startup_started_ns", None) is None
+            or getattr(self, "_startup_cancelling", False)
+            or not getattr(result, "pending", False)
+            or getattr(result, "action", None) is not self._docker_lifecycle_action
+            or self._docker_lifecycle_generation != getattr(self, "_monitor_generation", 0)
+            or self._docker_lifecycle_target != self._docker_target_identity()
+        ):
+            return
+        self._startup_delayed |= getattr(result, "diagnostic_code", None) == "still_starting"
+        snapshot = self._docker_cached_snapshot()
+        game_diagnostic = result.error if snapshot.game is ServiceState.STARTING else snapshot.game_error
+        market_diagnostic = result.error if snapshot.market is ServiceState.STARTING else snapshot.market_error
+        self._runtime_snapshot = replace(
+            snapshot, startup_delayed=self._startup_delayed,
+            game_error=game_diagnostic, market_error=market_diagnostic,
+        )
+        self._apply_runtime_snapshot(self._runtime_snapshot)
+
     @pyqtSlot(object)
     def _on_docker_lifecycle_completed(self, result: object) -> None:
         from .core.runtime.docker_controller import DockerLifecycleResult
         expected_action = getattr(self, "_docker_lifecycle_action", None)
+        startup_tracked = getattr(self, "_startup_started_ns", None) is not None
+        startup_cancelled = bool(getattr(result, "cancelled", False))
+        startup_observation = getattr(self, "_docker_startup_observation", None)
+        self._docker_startup_observation = None
+        if startup_tracked:
+            self._startup_started_ns = None
+            self._startup_delayed = False
+            self._startup_cancelling = False
+            self._docker_start_sample_floor_ns = time.monotonic_ns()
         expected_observed_target = getattr(
             self,
             "_docker_lifecycle_observed_target",
@@ -2158,7 +2212,7 @@ class MainWindow(QMainWindow):
         game_runtime_observation_conflict = False
         if isinstance(result, DockerLifecycleResult) and self._docker_managed() and current:
             launching_event = self._docker_start_voice_event(expected_action)
-            if launching_event is not None:
+            if launching_event is not None and not startup_cancelled:
                 self._announce_shipboard(
                     service_start_result_event(
                         launching_event,
@@ -2173,7 +2227,10 @@ class MainWindow(QMainWindow):
                         succeeded=result.succeeded,
                     )
                 )
-            snapshot = self._docker_cached_snapshot()
+            snapshot = replace(
+                self._docker_cached_snapshot(),
+                startup_started_ns=None, startup_delayed=False, startup_can_cancel=False,
+            )
             records = result.records or {}
             game_record, market_record = records.get("server"), records.get("market")
             affected_game, affected_market = self._docker_lifecycle_scope(result.action)
@@ -2193,6 +2250,24 @@ class MainWindow(QMainWindow):
                 getattr(game_record, "short_id", None),
                 result.game_runtime_identity,
             )
+            newer_startup_conflict = bool(
+                startup_tracked and result.succeeded
+                and isinstance(startup_observation, DockerObservation)
+                and type(startup_observation.sample_started_monotonic_ns) is int
+                and type(result.sample_started_monotonic_ns) is int
+                and startup_observation.sample_started_monotonic_ns > result.sample_started_monotonic_ns
+                and (
+                    startup_observation.target_identity != result.target_identity
+                    or (affected_game and (
+                        startup_observation.game is not ServiceState.ONLINE
+                        or startup_observation.game_runtime_identity != result.game_runtime_identity
+                    ))
+                    or (affected_market and (
+                        startup_observation.market is not ServiceState.ONLINE
+                        or startup_observation.market_identity != getattr(market_record, "short_id", None)
+                    ))
+                )
+            )
             game_runtime_observation_conflict = bool(
                 result.succeeded
                 and result.action in {DockerLifecycleAction.RECREATE_GAME, DockerLifecycleAction.RECREATE_STACK}
@@ -2211,6 +2286,8 @@ class MainWindow(QMainWindow):
                 )
             if game_record is not None and not game_runtime_observation_conflict:
                 game_state = self._docker_lifecycle_record_state(game_record)
+                if startup_tracked and result.succeeded and result.sample_started_monotonic_ns is not None:
+                    game_state = game_record.state
                 if (
                     result.succeeded
                     and result.action in {DockerLifecycleAction.RECREATE_GAME, DockerLifecycleAction.RECREATE_STACK}
@@ -2244,18 +2321,45 @@ class MainWindow(QMainWindow):
                     ), game_pid=None, game_owned=False,
                 )
             if market_record is not None:
+                market_state = self._docker_lifecycle_record_state(market_record)
+                if startup_tracked and result.succeeded and result.sample_started_monotonic_ns is not None:
+                    market_state = market_record.state
                 snapshot = replace(
-                    snapshot, market=self._docker_lifecycle_record_state(market_record),
+                    snapshot, market=market_state,
                     market_container=market_record.short_id, market_health=market_record.health,
                     market_error=None if result.succeeded else (
                         result.error if affected_market else snapshot.market_error
                     ), market_pid=None, market_owned=False,
+                )
+            if newer_startup_conflict:
+                game_runtime_observation_conflict = True
+                self._docker_recheck_after_startup_conflict = True
+                snapshot = replace(
+                    snapshot,
+                    game=ServiceState.STARTING if affected_game else snapshot.game,
+                    market=ServiceState.STARTING if affected_market else snapshot.market,
+                    game_runtime_identity=None if affected_game else snapshot.game_runtime_identity,
                 )
             if not records and not result.succeeded and self._docker_lifecycle_snapshot is not None:
                 prior = self._docker_lifecycle_snapshot
                 game_error = result.error if affected_game else prior.game_error
                 market_error = result.error if affected_market else prior.market_error
                 snapshot = replace(prior, game_error=game_error, market_error=market_error)
+            if startup_cancelled and lifecycle_snapshot is not None:
+                pinned = dict(result.startup_runtimes)
+                snapshot = replace(
+                    snapshot,
+                    game=ServiceState.STOPPING if "server" in pinned else snapshot.game,
+                    market=ServiceState.STOPPING if "market" in pinned else snapshot.market,
+                    game_error=None, market_error=None,
+                )
+            elif startup_tracked and not result.succeeded:
+                snapshot = replace(
+                    snapshot,
+                    game=ServiceState.FAILED if affected_game else snapshot.game,
+                    market=ServiceState.FAILED
+                    if affected_market and snapshot.market is not ServiceState.ONLINE else snapshot.market,
+                )
             if (not result.succeeded and affected_game and not pending_mod_recreate
                     and result.diagnostic_code in {"readiness_timeout", "inspection_unavailable", "image_unverified", "runtime_changed"}
                     and result.target_identity):
@@ -2271,6 +2375,7 @@ class MainWindow(QMainWindow):
             self._apply_runtime_snapshot(snapshot)
             if (
                 not result.succeeded
+                and not startup_cancelled
                 and not close_stop_result
                 and not getattr(
                     self,
@@ -2298,6 +2403,7 @@ class MainWindow(QMainWindow):
             isinstance(result, DockerLifecycleResult)
             and current
             and result.succeeded
+            and not game_runtime_observation_conflict
             and not game_runtime_observation_conflict
         )
         if (
@@ -2343,6 +2449,29 @@ class MainWindow(QMainWindow):
                         succeeded
                     )
                 )
+        if startup_cancelled and current and result.target_identity and result.startup_runtimes:
+            if not getattr(self, "_close_in_progress", False):
+                stop_action = {
+                    frozenset({"server"}): DockerLifecycleAction.STOP_GAME,
+                    frozenset({"market"}): DockerLifecycleAction.STOP_MARKET,
+                    frozenset({"server", "market"}): DockerLifecycleAction.STOP_ALL,
+                }.get(frozenset(role for role, _ in result.startup_runtimes))
+                if stop_action is not None:
+                    prior_callback = getattr(self, "_lifecycle_after_thread_callback", None)
+
+                    def finish_cancelled_start() -> None:
+                        if prior_callback is not None:
+                            prior_callback()
+                        if (
+                            self._docker_managed()
+                            and self._current_observed_docker_target_identity() == result.target_identity
+                        ):
+                            self._begin_docker_lifecycle(
+                                stop_action, expected_target_identity=result.target_identity,
+                                expected_stop_runtimes=result.startup_runtimes,
+                            )
+
+                    self._lifecycle_after_thread_callback = finish_cancelled_start
         self._docker_lifecycle_snapshot = None
         self._docker_lifecycle_generation = None
         self._docker_lifecycle_target = None
@@ -2377,6 +2506,14 @@ class MainWindow(QMainWindow):
     ) -> None:
         """Consume only a monitor poll that began after the recreate result."""
 
+        if (
+            getattr(self, "_docker_recheck_after_startup_conflict", False)
+            and generation == getattr(self, "_monitor_generation", 0)
+            and type(observation.sample_started_monotonic_ns) is int
+            and observation.sample_started_monotonic_ns > getattr(self, "_docker_start_sample_floor_ns", -1)
+        ):
+            self._docker_recheck_after_startup_conflict = False
+            self._on_docker_observation(observation, generation)
         if getattr(observation, "mod_error", None):
             return
 
@@ -3337,7 +3474,13 @@ class MainWindow(QMainWindow):
         snapshot = self._build_runtime_snapshot()
         self._runtime_snapshot = snapshot
         self._apply_runtime_snapshot(snapshot)
-        if getattr(self, "_service_monitor", None) is not None:
+        monitor = getattr(self, "_service_monitor", None)
+        if isinstance(monitor, ServiceMonitor):
+            monitor.set_owned_processes(
+                getattr(self._server_proc, "pid", None),
+                getattr(self._market_proc, "pid", None),
+            )
+        if monitor is not None:
             self._service_probe_requested.emit()
 
     def _docker_unknown_snapshot(self) -> RuntimeSnapshot:
@@ -3729,9 +3872,17 @@ class MainWindow(QMainWindow):
         if start_game:
             self._server_intent = ServiceState.STARTING
             self._server_error = None
+        game_reachable, market_reachable = getattr(self, "_service_reachability", (False, False))
+        self._service_reachability = (
+            game_reachable and not start_game,
+            market_reachable and not start_market,
+        )
         self._lifecycle_start_scope = (start_market, start_game)
         start_token = object()
         self._lifecycle_start_token = start_token
+        self._startup_started_ns = time.monotonic_ns()
+        self._startup_delayed = False
+        self._startup_cancelling = False
         if start_game or preparation is not None:
             self._mod_lifecycle_lease_token = start_token
             self._mod_lifecycle_handoff = None
@@ -3806,6 +3957,9 @@ class MainWindow(QMainWindow):
                 prepare_server_fn=(lambda _root, prepared=preparation: prepared.run_locked()) if preparation is not None else None,
                 market_readiness_timeout_sec=MARKET_READINESS_TIMEOUT_SEC,
             )
+            worker.phase_changed.connect(
+                lambda _role, phase, token=start_token: self._on_native_startup_phase(token, phase)
+            )
             log.info(
                 "Starting Native services: market=%s game=%s mode=%s",
                 start_market,
@@ -3822,6 +3976,7 @@ class MainWindow(QMainWindow):
         except Exception:
             self._lifecycle_start_scope = (False, False)
             self._lifecycle_start_token = None
+            self._startup_started_ns = None
             self._lifecycle_ready_callback = None
             if start_game:
                 self._server_intent = None
@@ -3846,6 +4001,45 @@ class MainWindow(QMainWindow):
         self._publish_cached_runtime()
         if voice_event is not None:
             self._announce_shipboard(voice_event)
+        return True
+
+    def _on_native_startup_phase(self, token: object, phase: str) -> None:
+        if (
+            token is getattr(self, "_lifecycle_start_token", None)
+            and phase == "still_starting"
+            and not getattr(self, "_startup_cancelling", False)
+        ):
+            self._startup_delayed = True
+            self._publish_cached_runtime()
+
+    def _cancel_service_startup(self, role: str | None = None) -> bool:
+        """Interrupt waiting while the current worker retains process ownership."""
+        worker = self.__dict__.get("_lifecycle_worker")
+        if (
+            self.__dict__.get("_startup_started_ns") is None
+            or not callable(getattr(worker, "request_start_cancellation", None))
+        ):
+            return False
+        if role is not None and getattr(self._runtime_snapshot, role) is not ServiceState.STARTING:
+            return False
+        self._startup_cancelling = True
+        worker.request_start_cancellation()
+        if self._docker_mode():
+            snapshot = self._docker_cached_snapshot()
+            self._runtime_snapshot = replace(
+                snapshot,
+                game=ServiceState.STOPPING if snapshot.game is ServiceState.STARTING else snapshot.game,
+                market=ServiceState.STOPPING if snapshot.market is ServiceState.STARTING else snapshot.market,
+                startup_can_cancel=False,
+            )
+            self._apply_runtime_snapshot(self._runtime_snapshot)
+        else:
+            start_market, start_game = self._lifecycle_start_scope
+            if start_game:
+                self._server_intent = ServiceState.STOPPING
+            if start_market:
+                self._market_intent = ServiceState.STOPPING
+            self._publish_cached_runtime()
         return True
 
     def _start_companion_scripts_for_game(self) -> None:
@@ -3878,6 +4072,59 @@ class MainWindow(QMainWindow):
             "_service_reachability",
             (False, False),
         )
+        cancelled = result.cancelled or getattr(self, "_startup_cancelling", False)
+        self._startup_started_ns = None
+        self._startup_delayed = False
+        self._startup_cancelling = False
+        self._native_start_sample_floor_ns = time.monotonic_ns()
+        if cancelled:
+            stop_game = start_game and result.game_process is not None
+            stop_market = start_market and result.market_process is not None
+            if start_game:
+                self._server_proc = result.game_process
+                self._server_error = None
+                self._server_intent = ServiceState.STOPPING if stop_game else None
+            if start_market:
+                self._market_proc = result.market_process
+                self._market_error = None
+                self._market_intent = ServiceState.STOPPING if stop_market else None
+            self._service_reachability = (
+                game_reachable and not start_game,
+                market_reachable and not start_market,
+            )
+            self._lifecycle_start_scope = (False, False)
+            self._lifecycle_start_token = None
+            self._lifecycle_start_voice_event = None
+            self._lifecycle_ready_callback = None
+            self._native_mod_runtime_plan = None
+            self._lifecycle_after_thread_callback = None
+            if stop_game or stop_market:
+                if stop_game or getattr(self, "_mod_lifecycle_lease", None) is not None:
+                    self._retain_mod_lifecycle_lease_for_continuation()
+                self._lifecycle_after_thread_callback = lambda: self._run_stop_sequence(
+                    stop_game=stop_game, stop_market=stop_market,
+                    on_complete=self._complete_deferred_close
+                    if getattr(self, "_close_after_lifecycle", False) else None,
+                )
+            elif getattr(self, "_close_after_lifecycle", False):
+                self._lifecycle_after_thread_callback = self._complete_deferred_close
+            self._publish_cached_runtime()
+            self._lifecycle_result_received = True
+            self._finish_lifecycle_if_complete()
+            return
+        if result.game_ready and result.game_process is not None:
+            code = result.game_process.poll()
+            if code is not None:
+                result = replace(
+                    result, game_ready=False, mod_runtime_snapshot=None, mod_runtime_error=None,
+                    game_error=f"Game service exited during startup (code {code}).",
+                )
+        if result.market_ready and result.market_process is not None:
+            code = result.market_process.poll()
+            if code is not None:
+                result = replace(
+                    result, market_ready=False, market_error=f"Market service exited during startup (code {code}).",
+                )
         mod_plan = getattr(self, "_native_mod_runtime_plan", None)
         if (
             start_game
@@ -4250,6 +4497,8 @@ class MainWindow(QMainWindow):
         )
 
     def _stop_server(self) -> None:
+        if self._cancel_service_startup("game"):
+            return
         if self._docker_mode():
             if self._docker_managed():
                 self._begin_docker_lifecycle(DockerLifecycleAction.STOP_GAME)
@@ -5286,6 +5535,8 @@ class MainWindow(QMainWindow):
         )
 
     def _stop_market(self) -> None:
+        if self._cancel_service_startup("market"):
+            return
         if self._docker_mode():
             if self._docker_managed():
                 self._begin_docker_lifecycle(DockerLifecycleAction.STOP_MARKET)
@@ -5361,6 +5612,8 @@ class MainWindow(QMainWindow):
 
     def _stop_all_servers(self) -> None:
         """Stop launcher-owned Game then Market in one ordered worker sequence."""
+        if self._cancel_service_startup():
+            return
         if self._docker_mode():
             if self._docker_managed():
                 self._begin_docker_lifecycle(DockerLifecycleAction.STOP_ALL)
@@ -9084,6 +9337,12 @@ class MainWindow(QMainWindow):
             market_owned=market_pid is not None,
             game_error=game_error,
             market_error=market_error,
+            startup_started_ns=getattr(self, "_startup_started_ns", None),
+            startup_delayed=getattr(self, "_startup_delayed", False),
+            startup_can_cancel=(
+                getattr(self, "_startup_started_ns", None) is not None
+                and not getattr(self, "_startup_cancelling", False)
+            ),
         )
 
     @pyqtSlot(object)
@@ -9110,6 +9369,11 @@ class MainWindow(QMainWindow):
             "sample_started_monotonic_ns",
             None,
         )
+        if (
+            type(observation_sample_started_ns) is int
+            and observation_sample_started_ns <= getattr(self, "_docker_start_sample_floor_ns", -1)
+        ):
+            return
         if pending_observation_token is not None and (
             type(pending_observation_floor_ns) is not int
             or type(observation_sample_started_ns) is not int
@@ -9260,6 +9524,26 @@ class MainWindow(QMainWindow):
             game_runtime_identity=observation.game_runtime_identity,
             docker_mod_error=mod_error,
         )
+        startup_started = getattr(self, "_startup_started_ns", None)
+        startup_action = getattr(self, "_docker_lifecycle_action", None)
+        if startup_started is not None and startup_action is not None:
+            self._docker_startup_observation = observation
+            game_affected, market_affected = self._docker_lifecycle_scope(startup_action)
+            starting_snapshot = self._docker_cached_snapshot()
+            cancelling = getattr(self, "_startup_cancelling", False)
+            waiting = ServiceState.STOPPING if cancelling else ServiceState.STARTING
+            prior = getattr(self, "_docker_lifecycle_snapshot", None)
+            track_market = market_affected and getattr(prior, "market", None) is not ServiceState.ONLINE
+            snapshot = replace(
+                snapshot,
+                game=waiting if game_affected else snapshot.game,
+                market=waiting if track_market else snapshot.market,
+                game_error=starting_snapshot.game_error if game_affected else snapshot.game_error,
+                market_error=starting_snapshot.market_error if track_market else snapshot.market_error,
+                startup_started_ns=startup_started,
+                startup_delayed=getattr(self, "_startup_delayed", False),
+                startup_can_cancel=not cancelling,
+            )
         self._runtime_snapshot = snapshot
         if portrait_context_changed:
             self._refresh_character_views()
@@ -9433,11 +9717,11 @@ class MainWindow(QMainWindow):
         self._sync_runtime_pages(snapshot)
         self._status_bar.set_server_state(
             snapshot.game, pid=snapshot.game_pid, container=snapshot.game_container,
-            error=snapshot.game_error
+            error=snapshot.game_error, external=snapshot.is_native_external("game"),
         )
         self._status_bar.set_market_state(
             snapshot.market, pid=snapshot.market_pid, container=snapshot.market_container,
-            error=snapshot.market_error
+            error=snapshot.market_error, external=snapshot.is_native_external("market"),
         )
         self._status_bar.set_client_count(snapshot.running_clients)
 
@@ -9582,27 +9866,38 @@ class MainWindow(QMainWindow):
             self._close_in_progress
             or self._docker_mode()
             or (generation is not None and generation != getattr(self, "_monitor_generation", 0))
+            or probe.sample_started_ns <= getattr(self, "_native_start_sample_floor_ns", -1)
         ):
             return
         prior_game_reachable = self._service_reachability[0]
+        game_reachable, market_reachable = self._service_reachability
+        start_market, start_game = getattr(self, "_lifecycle_start_scope", (False, False))
+        if not start_game and getattr(self._server_proc, "pid", None) == probe.game_pid:
+            game_reachable = probe.game_reachable
+            if self._server_proc is not None and self._server_proc.poll() is not None:
+                game_reachable = False
+        if not start_market and getattr(self._market_proc, "pid", None) == probe.market_pid:
+            market_reachable = probe.market_reachable
+            if self._market_proc is not None and self._market_proc.poll() is not None:
+                market_reachable = False
         self._service_reachability = (
-            probe.game_reachable,
-            probe.market_reachable,
+            game_reachable,
+            market_reachable,
         )
-        if probe.game_reachable:
+        if game_reachable and getattr(self, "_server_intent", None) is not ServiceState.STOPPING:
             self._server_intent = None
             self._server_error = None
-        if probe.market_reachable:
+        if market_reachable and getattr(self, "_market_intent", None) is not ServiceState.STOPPING:
             self._market_intent = None
             self._market_error = None
         if (
             prior_game_reachable
-            and not probe.game_reachable
+            and not game_reachable
         ) or self._native_mod_runtime_identity_lost():
             self._publish_mod_runtime_snapshot(None)
         snapshot = self._build_runtime_snapshot(
-            game_reachable=probe.game_reachable,
-            market_reachable=probe.market_reachable,
+            game_reachable=game_reachable,
+            market_reachable=market_reachable,
         )
         self._runtime_snapshot = snapshot
         self._apply_runtime_snapshot(snapshot)
@@ -9624,25 +9919,6 @@ class MainWindow(QMainWindow):
                 != getattr(getattr(self, "_server_proc", None), "pid", None)
             )
         )
-
-    def _on_native_service_observation(
-        self,
-        _probe: ServiceProbe,
-        generation: int | None = None,
-    ) -> None:
-        """Invalidate stale process-bound evidence on every Native probe."""
-
-        if (
-            self._close_in_progress
-            or self._docker_mode()
-            or (
-                generation is not None
-                and generation != getattr(self, "_monitor_generation", 0)
-            )
-        ):
-            return
-        if self._native_mod_runtime_identity_lost():
-            self._publish_mod_runtime_snapshot(None)
 
     def _schedule_service_monitor_start(self) -> None:
         """Yield one GUI event turn before creating the monitor worker."""
@@ -9715,13 +9991,11 @@ class MainWindow(QMainWindow):
             self._docker_observe_requested.connect(monitor.observe_now)
         else:
             monitor.probe_observed.connect(
-                lambda probe, generation=generation: self._on_native_service_observation(
-                    probe,
-                    generation,
-                )
-            )
-            monitor.probe_changed.connect(
                 lambda probe, generation=generation: self._on_service_probe(probe, generation)
+            )
+            monitor.set_owned_processes(
+                getattr(self._server_proc, "pid", None),
+                getattr(self._market_proc, "pid", None),
             )
             self._service_probe_requested.connect(monitor.probe_now)
         self._service_monitor_stop_requested.connect(monitor.stop)
@@ -9793,18 +10067,12 @@ class MainWindow(QMainWindow):
         return True
 
     def _update_status_bar(self) -> None:
-        # Before show() there is no worker yet; perform one deterministic
-        # bootstrap/test probe.  Once shown, all socket I/O stays in the worker.
+        # Keep request-level readiness I/O off the GUI thread, including before show().
         if self._docker_mode():
             snapshot = self._docker_cached_snapshot()
             self._runtime_snapshot = snapshot
             self._apply_runtime_snapshot(snapshot)
             return
-        if self._service_monitor is None:
-            self._service_reachability = (
-                is_server_running(port=self._native_game_port()),
-                is_server_running(port=int(Ports.MARKET_RPC)),
-            )
         snapshot = self._build_runtime_snapshot()
         self._runtime_snapshot = snapshot
         self._apply_runtime_snapshot(snapshot)
@@ -10708,6 +10976,8 @@ class MainWindow(QMainWindow):
             )
             if self._lifecycle_active():
                 self._docker_close_pending = managed_stop
+                if getattr(self, "_startup_started_ns", None) is not None:
+                    self._cancel_service_startup()
                 event.ignore()
                 return
             if managed_stop and not self._docker_close_stop_started:
@@ -10752,6 +11022,10 @@ class MainWindow(QMainWindow):
             return
 
         if self._lifecycle_active():
+            if isinstance(getattr(self, "_lifecycle_worker", None), ServiceStartWorker):
+                self._close_in_progress = True
+                self._close_after_lifecycle = True
+                self._cancel_service_startup()
             log.info("Ignored close while a lifecycle operation is still active")
             event.ignore()
             return

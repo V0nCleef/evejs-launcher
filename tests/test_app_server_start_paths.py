@@ -7,6 +7,7 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
+import threading
 import time
 from PyQt6.QtCore import QEvent
 from PyQt6.QtWidgets import QApplication, QMainWindow
@@ -16,7 +17,10 @@ from src import config
 from src.app import MainWindow
 from src.audio.events import VoiceEvent
 from src.core.db import Account, Character
-from src.workers.server_worker import ServiceStartResult, ServiceStopResult
+from src.core.service_status import ServiceState
+from src.pages.home_page import HomePage
+from src.workers import server_worker
+from src.workers.server_worker import ServiceProbe, ServiceStartResult, ServiceStopResult
 
 
 @pytest.mark.parametrize("scope,result,closing,expected", [
@@ -344,6 +348,92 @@ def test_lifecycle_remains_active_until_gui_thread_teardown(
     bare_window._lifecycle_thread = FinishedThread()
 
     assert bare_window._lifecycle_active() is True
+
+
+def test_home_cancels_pending_owned_start_and_accepts_only_fresh_retry(
+    bare_window, qapp, tmp_path, monkeypatch,
+):
+    """Use the real Qt lifecycles, Home action and Native ready/stop handoff."""
+    home = HomePage(bare_window)
+    home.cancel_startup_clicked.connect(bare_window._cancel_service_startup)
+    bare_window._home_page = home
+    bare_window._cfg["evejs_root"] = str(tmp_path)
+    bare_window._tracker = SimpleNamespace(running_count=0)
+    bare_window._lifecycle_thread = None
+    bare_window._resolve_server_start = lambda: ("vanilla", None)
+    bare_window._apply_runtime_snapshot = home.apply_runtime_snapshot
+    bare_window._announce_shipboard = lambda *_args, **_kwargs: None
+    bare_window._publish_mod_runtime_snapshot = lambda _result: None
+    bare_window._verify_native_mod_runtime = lambda *_args: object()
+    bare_window._snapshot_matches_native_plan = lambda *_args: True
+    errors = []
+    started = []
+    ready = threading.Event()
+
+    class Process:
+        def __init__(self, pid):
+            self.pid = pid
+            self.code = None
+
+        def poll(self):
+            return self.code
+
+    def spawn(*_args, **_kwargs):
+        process = Process(7810 + len(started))
+        started.append(process)
+        return process
+
+    def stop(pid):
+        process = next(proc for proc in started if proc.pid == pid)
+        process.code = 0
+        return True
+
+    def wait_for(condition):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            qapp.processEvents()
+            if condition():
+                return
+            time.sleep(0.01)
+        pytest.fail("Launcher did not reach the expected lifecycle state.")
+
+    monkeypatch.setattr(app_module, "start_game_server", spawn)
+    monkeypatch.setattr(app_module, "is_server_running", lambda **_kwargs: False)
+    monkeypatch.setattr(app_module.QMessageBox, "critical", lambda *args: errors.append(args))
+    monkeypatch.setattr(server_worker.ServiceStartWorker, "_game_readiness_timeout", lambda _self: 0.01)
+    monkeypatch.setattr(server_worker, "native_game_ready", lambda _port, *, pid: ready.is_set() and pid == 7811)
+    monkeypatch.setattr(server_worker, "request_graceful_server_shutdown", stop)
+    bare_window._start_server()
+    try:
+        wait_for(lambda: home.overall_status_label.text() == "STILL STARTING")
+        old_token = bare_window._lifecycle_start_token
+        assert home.btn_start_servers.text() == "Cancel Startup"
+        assert "0:" in home.overall_detail_label.text()
+        bare_window._on_service_probe(ServiceProbe(True, False))
+        assert bare_window._runtime_snapshot.game is ServiceState.STARTING
+
+        home.btn_start_servers.click()
+        assert bare_window._runtime_snapshot.game is ServiceState.STOPPING
+        wait_for(lambda: not bare_window._lifecycle_active())
+        assert started[0].code == 0
+        assert bare_window._runtime_snapshot.game is ServiceState.OFFLINE
+
+        bare_window._start_server()
+        wait_for(lambda: len(started) == 2)
+        bare_window._on_service_start_completed_for_token(
+            ServiceStartResult(game_ready=True, game_process=started[0]), old_token,
+        )
+        assert bare_window._runtime_snapshot.game is ServiceState.STARTING
+
+        ready.set()
+        wait_for(lambda: not bare_window._lifecycle_active())
+        assert bare_window._runtime_snapshot.game is ServiceState.ONLINE
+        assert bare_window._runtime_snapshot.game_pid == started[1].pid
+        assert errors == []
+    finally:
+        if bare_window._lifecycle_active():
+            bare_window._cancel_service_startup()
+            wait_for(lambda: not bare_window._lifecycle_active())
 
 
 def test_native_game_start_holds_mod_lease_through_result_handling(

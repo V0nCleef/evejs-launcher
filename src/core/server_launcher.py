@@ -1039,6 +1039,8 @@ def start_market_server(evejs_root: str) -> subprocess.Popen:
         )
         raise
     _append_market_console_marker(console, f"Market process started with PID {proc.pid}.")
+    if cmd[0] == "cargo":
+        proc.market_cargo_wrapper = True
 
     return proc
 

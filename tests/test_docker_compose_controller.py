@@ -6,6 +6,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 import subprocess
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +14,8 @@ import pytest
 from src.core.runtime.docker_cli import DockerCommandResult, DockerCommandRunner
 from src.core.runtime.data import docker_project_identity
 from src.core.runtime.docker_compose import (
+    ComposeCapabilities,
+    ComposeConfig,
     ComposeTarget,
     ContainerRecord,
     docker_container_runtime_identity,
@@ -35,6 +38,15 @@ class FakeInspector:
     def status(self, _target: ComposeTarget):
         self.statuses += 1
         return self.records
+
+    def container_runtime_identity(self, _target, item):
+        return f"{item.service}-epoch" if item.raw_state == "running" else None
+
+    def local_publication_endpoint(self, _target):
+        return "unix:///fixture.sock"
+
+    def container_runtime_id_and_identity(self, target, item):
+        return (item.short_id[0] * 64, self.container_runtime_identity(target, item))
 
 
 class FakeRunner:
@@ -664,6 +676,9 @@ def test_no_healthcheck_start_requires_semantic_endpoint_readiness(
     }
 
     class NoHealthInspector(FakeInspector):
+        def container_tcp_publications(self, _target, item, _container_id):
+            return (endpoints.game, endpoints.proxy) if item.service == "server" else (endpoints.market,)
+
         def preflight(self, _target: ComposeTarget):
             self.preflights += 1
             return type(
@@ -686,6 +701,7 @@ def test_no_healthcheck_start_requires_semantic_endpoint_readiness(
         policy=DockerControlPolicy.MANAGED,
         endpoint_probe=lambda endpoint: tcp_probes.append(endpoint) or True,
         http_probe=lambda endpoint: http_probes.append(endpoint) or True,
+        market_probe=lambda endpoint: http_probes.append(endpoint) or True,
     )
 
     result = controller.execute(DockerLifecycleAction.START_STACK)
@@ -983,3 +999,209 @@ def test_command_failure_retains_useful_bounded_redacted_stderr(tmp_path):
         policy=DockerControlPolicy.MANAGED).execute(DockerLifecycleAction.START_STACK)
     assert not result.succeeded and "port is already allocated" in result.error
     assert "sentinel" not in result.error and len(result.error) <= 512
+
+
+def _running_stack(game_state=ServiceState.ONLINE, health="healthy"):
+    return {"server": record("server", game_state, raw="running", health=health),
+            "market": record("market", ServiceState.ONLINE, raw="running", health="healthy")}
+
+
+@pytest.mark.parametrize("health", ["starting", "unhealthy"])
+def test_watched_start_stays_pending_past_old_deadline_then_ready(tmp_path, health):
+    warming = _running_stack(ServiceState.STARTING if health == "starting" else ServiceState.FAILED, health)
+    ready = _running_stack()
+    initial = {**warming, "server": ContainerRecord.absent("server")}
+    inspector = SequenceInspector(initial, [warming, warming, ready, ready])
+    runner = FakeRunner()
+    waited = []
+    controller = ManagedComposeController(ComposeTarget(tmp_path / "compose.yaml", tmp_path), inspector, runner,
+        policy=DockerControlPolicy.MANAGED, readiness_timeout_sec=1.0,
+        clock_fn=lambda: sum(waited), sleep_fn=waited.append)
+    progress = []
+    controller.watch_startup(progress.append, Event())
+
+    result = controller.execute(DockerLifecycleAction.START_STACK)
+
+    assert result.succeeded and result.game_runtime_identity == "server-epoch"
+    assert [item.diagnostic_code for item in progress] == ["starting", "still_starting"]
+    assert all(item.pending and item.error is None for item in progress)
+    assert waited == [2.0, 2.0]
+    assert [args[-3:] for args, _, _ in runner.calls] == [("up", "-d", "server")]
+
+
+def test_watched_market_dependency_cancels_without_starting_game(tmp_path):
+    initial = {"server": ContainerRecord.absent("server"), "market": ContainerRecord.absent("market")}
+    warming = {**initial, "market": record("market", ServiceState.STARTING, raw="running", health="starting")}
+    runner = FakeRunner()
+    controller = ManagedComposeController(ComposeTarget(tmp_path / "compose.yaml", tmp_path),
+        SequenceInspector(initial, [warming]), runner, policy=DockerControlPolicy.MANAGED)
+    cancel = Event()
+    progress = []
+
+    def pending(result):
+        progress.append(result)
+        cancel.set()
+
+    controller.watch_startup(pending, cancel)
+    result = controller.execute(DockerLifecycleAction.START_STACK)
+
+    assert result.action is DockerLifecycleAction.START_STACK
+    assert result.cancelled and result.error is None and result.target_identity is not None
+    assert result.startup_runtimes == (("market", "market-epoch"),)
+    assert progress[0].action is result.action
+    assert [args[-3:] for args, _, _ in runner.calls] == [("up", "-d", "market")]
+
+
+def test_watched_restart_ignores_health_for_previous_epoch(tmp_path):
+    ready = _running_stack()
+    warming = _running_stack(ServiceState.STARTING, "starting")
+
+    class RestartInspector(SequenceInspector):
+        def container_runtime_identity(self, _target, item):
+            assert item.service == "server"
+            return "old-epoch" if self.statuses <= 1 else "new-epoch"
+
+    inspector = RestartInspector(ready, [ready, warming, ready, ready])
+    runner = FakeRunner()
+    controller = ManagedComposeController(ComposeTarget(tmp_path / "compose.yaml", tmp_path), inspector, runner,
+        policy=DockerControlPolicy.MANAGED, sleep_fn=lambda _: None)
+    progress = []
+    controller.watch_startup(progress.append, Event())
+
+    result = controller.execute(DockerLifecycleAction.RESTART_GAME)
+
+    assert result.succeeded and result.game_runtime_identity == "new-epoch"
+    assert len(progress) == 2
+    assert progress[0].records["server"].state is ServiceState.ONLINE
+    assert [args[-2:] for args, _, _ in runner.calls] == [("restart", "server")]
+
+
+def test_watched_restart_preserves_unchanged_market_image_attestation(tmp_path):
+    ready = _running_stack()
+    image = "sha256:" + "b" * 64
+
+    class Inspector(SequenceInspector):
+        def preflight(self, _target):
+            return SimpleNamespace(ok=True, records=ready, config=SimpleNamespace(project_name="fixture", services={
+                "market": SimpleNamespace(image=image, has_healthcheck=True)}))
+
+        def container_runtime_identity(self, _target, item):
+            assert item.service == "server"
+            return "new-epoch" if self.statuses else "old-epoch"
+
+    class Runner(FakeRunner):
+        def run_parsed(self, args, **_kwargs):
+            assert "{{.Image}}" in args
+            return image
+
+    controller = ManagedComposeController(ComposeTarget(tmp_path / "compose.yaml", tmp_path),
+        Inspector(ready, [ready, ready]), Runner(), policy=DockerControlPolicy.MANAGED,
+        sleep_fn=lambda _: pytest.fail("The selected Game runtime is ready."))
+    controller.watch_startup(lambda _: pytest.fail("The selected Game runtime is ready."), Event())
+
+    result = controller.execute(DockerLifecycleAction.RESTART_GAME)
+    assert result.succeeded and result.immutable_images == (("market", image),)
+    assert result.game_runtime_identity == "new-epoch"
+
+
+def test_watched_start_keeps_waiting_if_health_flaps_during_attestation(tmp_path):
+    ready = _running_stack()
+    warming = _running_stack(ServiceState.STARTING, "starting")
+    runner = FakeRunner()
+    controller = ManagedComposeController(ComposeTarget(tmp_path / "compose.yaml", tmp_path),
+        SequenceInspector(warming, [ready, warming, ready, ready]), runner, policy=DockerControlPolicy.MANAGED,
+        sleep_fn=lambda _: None)
+    progress = []
+    controller.watch_startup(progress.append, Event())
+
+    result = controller.execute(DockerLifecycleAction.START_GAME)
+    assert result.succeeded and len(progress) == 1
+    assert progress[0].records["server"].state is ServiceState.STARTING
+
+
+def test_watched_managed_start_refuses_remote_context_before_mutation(tmp_path):
+    initial = _running_stack()
+    endpoints = RuntimeEndpoints(*(Endpoint(role, "127.0.0.1", port, port, "tcp") for role, port in (
+        ("server", 26000), ("server", 26001), ("server", 26002), ("server", 26003),
+        ("server", 5222), ("market", 40110),
+    )))
+
+    class RemoteInspector(FakeInspector):
+        def preflight(self, _target):
+            return SimpleNamespace(ok=True, records=initial, config=ComposeConfig(
+                "fixture", {}, endpoints, ComposeCapabilities(False, False)))
+
+        def local_publication_endpoint(self, _target):
+            return None
+
+    runner = FakeRunner()
+    controller = ManagedComposeController(ComposeTarget(tmp_path / "compose.yaml", tmp_path),
+        RemoteInspector(initial), runner, policy=DockerControlPolicy.MANAGED)
+    controller.watch_startup(lambda _: pytest.fail("The project is outside local control."), Event())
+
+    result = controller.execute(DockerLifecycleAction.START_GAME)
+    assert not result.succeeded and result.diagnostic_code == "docker_engine_not_local"
+    assert not runner.calls
+
+
+def test_watched_start_refuses_project_drift_without_stopping_containers(tmp_path):
+    compose = tmp_path / "compose.yaml"
+    compose.write_text("name: original-project\n", encoding="utf-8")
+    warming = _running_stack(ServiceState.STARTING, "starting")
+    runner = FakeRunner()
+    controller = ManagedComposeController(ComposeTarget(compose, tmp_path), FakeInspector(warming), runner,
+        policy=DockerControlPolicy.MANAGED, sleep_fn=lambda _: None)
+    controller.watch_startup(lambda _: compose.write_text("name: changed-project\n", encoding="utf-8"), Event())
+
+    result = controller.execute(DockerLifecycleAction.START_GAME)
+    assert not result.succeeded and result.diagnostic_code == "runtime_changed"
+    assert [args[-3:] for args, _, _ in runner.calls] == [("up", "-d", "server")]
+
+
+def test_watched_start_reports_confirmed_exit_including_code_zero(tmp_path):
+    records = _running_stack()
+    exited = {**records, "server": replace(records["server"], raw_state="exited", exit_code=0)}
+    controller = ManagedComposeController(ComposeTarget(tmp_path / "compose.yaml", tmp_path),
+        SequenceInspector(records, [exited]), FakeRunner(), policy=DockerControlPolicy.MANAGED,
+        sleep_fn=lambda _: pytest.fail("A verified exit is terminal."))
+    controller.watch_startup(lambda _: pytest.fail("A verified exit is terminal."), Event())
+
+    result = controller.execute(DockerLifecycleAction.START_GAME)
+    assert not result.succeeded and not result.cancelled and result.diagnostic_code == "container_exited"
+    assert "exited with code 0" in result.error
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+def test_guarded_cancellation_stops_only_the_exact_container(tmp_path, replacement):
+    initial = _running_stack()
+    stopped = {**initial, "server": replace(initial["server"], raw_state="exited")}
+    runner = FakeRunner()
+    controller = ManagedComposeController(ComposeTarget(tmp_path / "compose.yaml", tmp_path),
+        SequenceInspector(initial, [stopped]), runner, policy=DockerControlPolicy.MANAGED,
+        expected_stop_runtimes={"server": "old-server" if replacement else "server-epoch"})
+
+    result = controller.execute(DockerLifecycleAction.STOP_GAME)
+
+    assert result.succeeded is not replacement
+    assert [args for args, _, _ in runner.calls] == ([] if replacement else [("stop", "a" * 64)])
+
+
+def test_command_deadline_preserves_a_confirmed_running_start(tmp_path):
+    from src.core.runtime.docker_cli import DockerCommandError
+
+    class TimeoutRunner(FakeRunner):
+        def run(self, args, *, cwd, timeout=10.0):
+            self.calls.append((args, cwd, timeout))
+            raise DockerCommandError("compose", DockerCommandResult(args, None, "", "", False, True))
+
+    warming = _running_stack(ServiceState.STARTING, "starting")
+    ready = _running_stack()
+    inspector = SequenceInspector(warming, [warming, warming, ready, ready])
+    runner = TimeoutRunner()
+    controller = ManagedComposeController(ComposeTarget(tmp_path / "compose.yaml", tmp_path), inspector, runner,
+        policy=DockerControlPolicy.MANAGED, sleep_fn=lambda _: None)
+    progress = []
+    controller.watch_startup(progress.append, Event())
+
+    result = controller.execute(DockerLifecycleAction.START_GAME)
+    assert result.succeeded and len(runner.calls) == 1 and len(progress) == 1

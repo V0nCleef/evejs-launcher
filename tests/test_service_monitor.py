@@ -15,11 +15,8 @@ def test_monitor_emits_an_initial_offline_probe(
     qapp: QApplication,
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(
-        server_worker.server_launcher,
-        "is_server_running",
-        lambda **_kwargs: False,
-    )
+    monkeypatch.setattr(server_worker, "native_game_ready", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(server_worker, "native_market_ready", lambda **_kwargs: False)
     observed = []
     monitor = ServiceMonitor(interval_ms=10_000)
     monitor.probe_changed.connect(observed.append)
@@ -44,11 +41,8 @@ def test_monitor_change_detects_later_endpoint_observations(
         int(Ports.GAME_TCP): False,
         int(Ports.MARKET_RPC): False,
     }
-    monkeypatch.setattr(
-        server_worker.server_launcher,
-        "is_server_running",
-        lambda *, port, **_kwargs: endpoints[port],
-    )
+    monkeypatch.setattr(server_worker, "native_game_ready", lambda port, **_kwargs: endpoints[port])
+    monkeypatch.setattr(server_worker, "native_market_ready", lambda **_kwargs: endpoints[int(Ports.MARKET_RPC)])
     observed = []
     monitor = ServiceMonitor(interval_ms=10_000)
     monitor.probe_changed.connect(observed.append)
@@ -72,11 +66,8 @@ def test_monitor_observes_stable_reachability_without_reemitting_change(
     qapp: QApplication,
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(
-        server_worker.server_launcher,
-        "is_server_running",
-        lambda **_kwargs: True,
-    )
+    monkeypatch.setattr(server_worker, "native_game_ready", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(server_worker, "native_market_ready", lambda **_kwargs: True)
     observations = []
     changes = []
     monitor = ServiceMonitor(interval_ms=10_000)
@@ -95,28 +86,23 @@ def test_monitor_observes_stable_reachability_without_reemitting_change(
         monitor.stop()
 
 
-def test_monitor_probes_market_rpc_not_game_market_proxy(
+def test_monitor_binds_configured_endpoints_to_owned_processes(
     qapp: QApplication,
     monkeypatch,
 ) -> None:
-    probed_ports: list[int] = []
+    calls = []
 
-    def record_probe(*, port: int, **_kwargs) -> bool:
-        probed_ports.append(port)
-        return False
-
-    monkeypatch.setattr(
-        server_worker.server_launcher,
-        "is_server_running",
-        record_probe,
-    )
+    monkeypatch.setattr(server_worker, "native_game_ready",
+        lambda port, *, pid: calls.append(("game", port, pid)))
+    monkeypatch.setattr(server_worker, "native_market_ready",
+        lambda *, pid: calls.append(("market", pid)))
     monitor = ServiceMonitor(interval_ms=10_000, game_port=27555)
+    monitor.set_owned_processes(795, 796)
 
     monitor.start()
     try:
         qapp.processEvents()
-        assert probed_ports == [27555, int(Ports.MARKET_RPC)]
-        assert int(Ports.GAME_MARKET_PROXY) not in probed_ports
+        assert calls == [("game", 27555, 795), ("market", 796)]
     finally:
         monitor.stop()
 
@@ -128,15 +114,12 @@ def test_monitor_shutdown_requested_before_start_exits_without_probing(
     """A pending shutdown must win over monitor startup in a real QThread."""
     probe_called = threading.Event()
 
-    def record_probe(**_kwargs) -> bool:
+    def record_probe(*_args, **_kwargs) -> bool:
         probe_called.set()
         return False
 
-    monkeypatch.setattr(
-        server_worker.server_launcher,
-        "is_server_running",
-        record_probe,
-    )
+    monkeypatch.setattr(server_worker, "native_game_ready", record_probe)
+    monkeypatch.setattr(server_worker, "native_market_ready", record_probe)
     thread = QThread()
     monitor = ServiceMonitor(interval_ms=10_000)
     monitor.moveToThread(thread)
