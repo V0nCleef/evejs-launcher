@@ -211,6 +211,77 @@ def test_native_account_refresh_uses_existing_loader_seam_off_gui_thread(
         _close_window(qapp, window)
 
 
+@pytest.mark.parametrize("backend", [RuntimeBackend.NATIVE, RuntimeBackend.DOCKER_COMPOSE])
+def test_refresh_button_rereads_roster_for_selected_backend(qapp, monkeypatch, tmp_path, backend):
+    cfg = _config()
+    cfg.update(evejs_root=str(tmp_path), runtime_backend=backend.value)
+    account = _account("Pilot")
+    character = account.characters[0]
+    character.isk = 1_000_000
+    reads = []
+    gui_thread = QThread.currentThread()
+    target_identity = "docker:fixture-target"
+    docker_target = object()
+
+    def load_accounts():
+        reads.append(QThread.currentThread())
+        return [deepcopy(account)]
+
+    def load_native(root):
+        assert backend is RuntimeBackend.NATIVE
+        assert root == str(tmp_path)
+        return load_accounts()
+
+    def inspect_docker(target, *, settings_identity, monitor_generation, **_kwargs):
+        assert backend is RuntimeBackend.DOCKER_COMPOSE
+        assert target is docker_target
+        return RuntimeDataSelection(
+            data_source=SimpleNamespace(load_accounts=load_accounts),
+            endpoints=None,
+            target_identity=target_identity,
+            settings_identity=settings_identity,
+            monitor_generation=monitor_generation,
+        )
+
+    monkeypatch.setattr(config, "load", lambda: deepcopy(cfg))
+    monkeypatch.setattr(config, "save", lambda _cfg: None)
+    monkeypatch.setattr(app_module, "load_accounts", load_native)
+    monkeypatch.setattr(app_module, "inspect_docker_data_source", inspect_docker)
+    monkeypatch.setattr(MainWindow, "_docker_log_target_factory", lambda self: lambda: docker_target)
+    monkeypatch.setattr(app_module.CharactersPage, "_load_portrait_for_card", lambda *_args: None)
+
+    window = MainWindow(defer_runtime_startup=True)
+    try:
+        window._runtime_startup_deferred = False
+        if backend is RuntimeBackend.DOCKER_COMPOSE:
+            window._runtime_snapshot = RuntimeSnapshot(
+                ServiceState.OFFLINE, ServiceState.OFFLINE, 0,
+                backend=backend,
+                target_identity=target_identity,
+                settings_identity=window._docker_monitor_settings_identity(),
+                monitor_generation=window._monitor_generation,
+            )
+        window._refresh_characters()
+        page = window._characters_page
+        key = (account.username, character.char_id)
+        _wait_until(qapp, lambda: key in page._cards and not window._data_load_active())
+        card = page._cards[key]
+        assert card.isk == "1.0M"
+        assert len(reads) == 1
+
+        page.search_edit.setText("Fixture Pilot")
+        character.isk = 2_500_000
+        page.refresh_button.click()
+        _wait_until(qapp, lambda: card.isk == "2.5M" and not window._data_load_active())
+
+        assert len(reads) == 2
+        assert all(thread is not gui_thread for thread in reads)
+        assert page._cards[key] is card
+        assert page.search_edit.text() == "Fixture Pilot"
+    finally:
+        _close_window(qapp, window)
+
+
 def test_overlapping_account_refresh_is_cancelled_then_serially_replaced(
     qapp: QApplication,
     monkeypatch: pytest.MonkeyPatch,
@@ -239,7 +310,7 @@ def test_overlapping_account_refresh_is_cancelled_then_serially_replaced(
     try:
         _wait_until(qapp, first_started.is_set)
 
-        window._refresh_characters()
+        window._characters_page.refresh_button.click()
         release_first.set()
         _wait_until(
             qapp,

@@ -161,6 +161,7 @@ class _StaticCharacterScene(QWidget):
 class CharactersPage(QWidget):
     """Character grid with search and detail panel."""
 
+    refresh_requested = pyqtSignal()
     launch_character = pyqtSignal(str, str, int)  # username, char_name, char_id
     close_client_requested = pyqtSignal(str, str, int)
     character_selected = pyqtSignal(str, str, int)  # username, char_name, char_id
@@ -272,6 +273,11 @@ class CharactersPage(QWidget):
         self.count_label.setProperty("class", "signalPill")
         self.count_label.setAccessibleName("Visible character count")
         self.page_header.add_action(self.count_label)
+        self.refresh_button = QPushButton("REFRESH")
+        self.refresh_button.setProperty("class", "signalSecondary")
+        self.refresh_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.refresh_button.clicked.connect(self.refresh_requested)
+        self.page_header.add_action(self.refresh_button)
         root.addWidget(self.page_header)
 
         self.controls_panel = QFrame(self._foreground)

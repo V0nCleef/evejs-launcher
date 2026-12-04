@@ -174,6 +174,10 @@ def test_minimum_window_reflows_controls_and_cards_without_losing_actions(
 ) -> None:
     page = _show_page(qapp, QSize(780, 548))
     try:
+        refresh = page.refresh_button
+        assert refresh.isVisible() and refresh.isEnabled()
+        assert refresh.geometry().right() <= page.page_header.rect().right()
+        assert page.count_label.geometry().right() < refresh.geometry().left()
         assert page._compact_controls is True
         assert page._grid_columns == 4
         assert page.group_combo.geometry().top() > page.search_edit.geometry().top()

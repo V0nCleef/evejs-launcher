@@ -822,6 +822,7 @@ class MainWindow(QMainWindow):
         self._home_page.stop_servers_clicked.connect(self._stop_all_servers)
         self._home_page.kill_all_clicked.connect(self._kill_all_clients)
 
+        self._characters_page.refresh_requested.connect(self._refresh_characters)
         self._characters_page.launch_character.connect(self._on_character_launch)
         self._characters_page.close_client_requested.connect(self._close_character_client)
         self._characters_page.character_order_changed.connect(self._on_character_order_changed)

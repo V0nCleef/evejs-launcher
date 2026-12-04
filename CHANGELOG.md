@@ -2,6 +2,9 @@
 
 ## Changelog
 
+## v1.0.108 - 2026-12-04
+- Use **Refresh** on the Characters tab to reload the roster and character stats for the selected installation. Thanks to JcKalck for the suggestion.
+
 ## v1.0.107 - 2026-12-02
 - Mods can now update a host-helper loader in a stopped, locally managed Docker project when the author provides a verified transition and the player approves it. The Make a Mod guide includes the release format and a portable example.
 
