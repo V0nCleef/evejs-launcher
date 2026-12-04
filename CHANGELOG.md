@@ -2,6 +2,9 @@
 
 ## Changelog
 
+## v1.0.109 - 2026-12-04
+- Slow Game and Market startup stays in **Starting** while the Launcher waits for the selected installation to respond. **Still starting** shows elapsed time and keeps **Cancel Startup** available. Confirmed startup failures still show a reason and a retry action.
+
 ## v1.0.108 - 2026-12-04
 - Use **Refresh** on the Characters tab to reload the roster and character stats for the selected installation. Thanks to JcKalck for the suggestion.
 
