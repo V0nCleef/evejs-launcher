@@ -14,6 +14,8 @@ The Launcher supplies one generic **Mods** icon in the native Neocom and a separ
 
 Use manifest schema 3, a loader with `loader_rename`, `game_server` restart, and `clientMenu` below. Its entrypoint is a relative UTF-8 Python 2.7 file, at most 128 KiB. Metadata never evaluates an opener expression. The Launcher delivers this trusted mod script from the selected profile's frozen enabled selection through the server login payload, in Native and Managed Docker. It does not modify `code.ccp` or search for more mods later.
 
+When a menu would exceed the 256 KiB login initializer limit, the Launcher compresses the framework and selected entrypoints together. The bundle can use up to 1 MiB unpacked and must still fit the initializer after compression and encoding. The number of entries that fit depends on their size and content. Keep menu scripts focused on the window and its callbacks. Large embedded datasets and assets use up the shared budget.
+
 The API exists before entrypoints run. The framework waits for a character, then executes each entrypoint in its own namespace. Your script registers its manifest ID, localized labels and a real opener callback. IDs normalize to lowercase. Supply `en` as fallback; the client language chooses the label. Registration does not open the window. The complete example below creates a native mod window; its opener calls `ModWindow.Open()`.
 
 ## Update and cleanup

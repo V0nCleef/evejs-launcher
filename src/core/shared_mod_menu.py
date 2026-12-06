@@ -14,13 +14,52 @@ import os
 from pathlib import Path
 import re
 import stat
+import zlib
 
 from .mod_api_manifest import API_MANIFEST_FILENAME, ModApiManifestError, read_api_manifest, _object
 
 MAX_ENTRY_BYTES = 128 * 1024
+MAX_BUNDLE_BYTES = 1024 * 1024
 MAX_DELIVERY_BYTES = 1024 * 1024
 MAX_INITIALIZER_BYTES = 256 * 1024
-_BOOTSTRAP_TEMPLATE = "try:\n import sys, types, base64, json\n _delivery = json.loads(base64.b64decode('__PAYLOAD__'))\n _module = sys.modules.get('evejs_mod_menu')\n if _module is not None and getattr(_module, '_build_digest', None) != _delivery['frameworkDigest']:\n  _module.shutdown()\n  _module = None\n if _module is None:\n  _module = types.ModuleType('evejs_mod_menu')\n  _module.__dict__.update(sm=sm, session=session)\n  sys.modules['evejs_mod_menu'] = _module\n  eval(compile(base64.b64decode(_delivery['framework']), '<evejs-mod-menu-v1>', 'exec'), _module.__dict__)\n  _module._build_digest = _delivery['frameworkDigest']\n _module.bootstrap(_delivery['entries'])\nexcept:\n import traceback\n traceback.print_exc()\n print 'EVEJS_MOD_MENU:BOOTSTRAP_FAILED'\n raise\n"
+_BOOTSTRAP_TEMPLATE = """\
+try:
+ import sys, types, base64, json__ZLIB_IMPORT__
+__UNPACK_BUNDLE__
+ _module = sys.modules.get('evejs_mod_menu')
+ if _module is not None and getattr(_module, '_build_digest', None) != _delivery['frameworkDigest']:
+  _module.shutdown()
+  _module = None
+ if _module is None:
+  _module = types.ModuleType('evejs_mod_menu')
+  _module.__dict__.update(sm=sm, session=session)
+  sys.modules['evejs_mod_menu'] = _module
+  eval(compile(base64.b64decode(_delivery['framework']), '<evejs-mod-menu-v1>', 'exec'), _module.__dict__)
+  _module._build_digest = _delivery['frameworkDigest']
+ _module.bootstrap(_delivery['entries'])
+except:
+ import traceback
+ traceback.print_exc()
+ __REPORT_FAILURE__
+ raise
+"""
+_PLAIN_BOOTSTRAP = (
+    _BOOTSTRAP_TEMPLATE.replace("__ZLIB_IMPORT__", "")
+    .replace("__UNPACK_BUNDLE__", " _delivery = json.loads(base64.b64decode('__PAYLOAD__'))")
+    .replace("__REPORT_FAILURE__", "print 'EVEJS_MOD_MENU:BOOTSTRAP_FAILED'")
+)
+_COMPRESSED_BOOTSTRAP = (
+    _BOOTSTRAP_TEMPLATE.replace("__ZLIB_IMPORT__", ", zlib")
+    .replace("__UNPACK_BUNDLE__", """\
+ _decoder = zlib.decompressobj()
+ # The trailing byte must remain unused after the complete zlib stream (Python 2.7 has no eof flag).
+ _bundle = _decoder.decompress(base64.b64decode('__PAYLOAD__') + b'!', __LIMIT__ + 1)
+ if len(_bundle) > __LIMIT__ or _decoder.unused_data != b'!':
+  raise ValueError('Invalid or oversized shared Mods menu bundle')
+ _delivery = json.loads(_bundle)""")
+    .replace("__REPORT_FAILURE__", "print('EVEJS_MOD_MENU:BOOTSTRAP_FAILED')")
+    .replace("__LIMIT__", str(MAX_BUNDLE_BYTES))
+)
 HANDSHAKE_RELATIVE = "server/src/network/tcp/handshake.js"
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 CONTAINER_PREFIX = "/app/.evejs-launcher/shared-menu/"
@@ -70,6 +109,8 @@ def capture_shared_menu(root: str | Path, selected: tuple[str, ...]) -> SharedMe
     """Preflight only the frozen selection, never scan the mods directory."""
     root = Path(root).resolve(strict=True)
     participants = []
+    entries = []
+    entry_bytes = 0
     for name in selected:
         if not name or name in {".", ".."} or any(c in name for c in '/\\:\0'):
             raise ValueError("Unsafe selected menu loader folder.")
@@ -91,7 +132,13 @@ def capture_shared_menu(root: str | Path, selected: tuple[str, ...]) -> SharedMe
             continue
         source = _read_safe(root, descriptor.client_menu.entrypoint, MAX_ENTRY_BYTES)
         source.decode("utf-8")
-        participants.append(MenuParticipant(name, descriptor.id.lower(),
+        mod_id = descriptor.id.lower()
+        entry = {"id": mod_id, "source": base64.b64encode(source).decode("ascii")}
+        entry_bytes += len(json.dumps(entry, separators=(",", ":"), ensure_ascii=True)) + 1
+        if entry_bytes > MAX_BUNDLE_BYTES:
+            raise ValueError("Shared Mods menu exceeds the 1 MiB unpacked bundle limit. Shorten the client menu entrypoints.")
+        entries.append(entry)
+        participants.append(MenuParticipant(name, mod_id,
             descriptor.client_menu.entrypoint.relative_to(folder).as_posix(), source,
             hashlib.sha256(raw).hexdigest()))
     if not participants:
@@ -105,17 +152,26 @@ def capture_shared_menu(root: str | Path, selected: tuple[str, ...]) -> SharedMe
     handshake.decode("utf-8")
     framework = (Path(__file__).parent / "client" / "shared_menu.py").read_bytes()
     template = (Path(__file__).parent / "client" / "shared_menu_loader.cjs").read_text(encoding="utf-8")
-    payload = {
+    menu = {
         "framework": base64.b64encode(framework).decode("ascii"),
         "frameworkDigest": hashlib.sha256(framework).hexdigest(),
-        "entries": [{"id": item.mod_id, "source": base64.b64encode(item.source).decode("ascii")}
-                    for item in participants],
-        "handshakeSha256": hashlib.sha256(handshake).hexdigest(),
+        "entries": entries,
     }
-    encoded = base64.b64encode(json.dumps(payload,separators=(",", ":"),ensure_ascii=True).encode("utf-8")).decode("ascii")
-    payload["bootstrap"] = _BOOTSTRAP_TEMPLATE.replace("__PAYLOAD__",encoded)
-    if len(payload["bootstrap"].encode("utf-8")) > MAX_INITIALIZER_BYTES:
-        raise ValueError("Shared Mods menu initializer exceeds the login delivery limit of 256 KiB. Reduce the selected client menu entrypoints.")
+    handshake_digest = hashlib.sha256(handshake).hexdigest()
+    payload = {**menu, "handshakeSha256": handshake_digest}
+    # Keep the existing hash used by installed Docker overrides whenever their menu fits.
+    plain = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    bootstrap = _PLAIN_BOOTSTRAP.replace("__PAYLOAD__", base64.b64encode(plain).decode("ascii"))
+    if len(bootstrap.encode("utf-8")) > MAX_INITIALIZER_BYTES:
+        bundle = json.dumps(menu, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+        if len(bundle) > MAX_BUNDLE_BYTES:
+            raise ValueError("Shared Mods menu exceeds the 1 MiB unpacked bundle limit. Shorten the client menu entrypoints.")
+        encoded = base64.b64encode(zlib.compress(bundle, level=9)).decode("ascii")
+        bootstrap = _COMPRESSED_BOOTSTRAP.replace("__PAYLOAD__", encoded)
+        if len(bootstrap.encode("utf-8")) > MAX_INITIALIZER_BYTES:
+            raise ValueError("Shared Mods menu exceeds the 256 KiB login limit after compression. Shorten the client menu entrypoints.")
+        payload = {"handshakeSha256": handshake_digest}
+    payload["bootstrap"] = bootstrap
     runtime = (Path(__file__).parent / "client" / "login_delivery.cjs").read_text(encoding="utf-8")
     loader = template.replace("/*__LOGIN_DELIVERY_RUNTIME__*/", runtime).replace(
         "/*__FROZEN_PAYLOAD__*/", json.dumps(payload, sort_keys=True, ensure_ascii=True)).encode("utf-8")

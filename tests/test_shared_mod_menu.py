@@ -6,19 +6,22 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import random
+import re
 import shutil
 import subprocess
 import sys
 from types import ModuleType, SimpleNamespace
+import zlib
 
 import pytest
 
-from src.core.mod_api_manifest import ModApiManifestError, read_api_manifest
+from src.core.mod_api_manifest import API_MANIFEST_FILENAME, ModApiManifestError, read_api_manifest
 from src.core.mod_manifest import scan_mods
 from src.core.mod_runtime_state import (build_mod_runtime_plan, build_docker_mod_runtime_snapshot,
     ModRuntimeStateError, native_mod_preload_paths, validate_mod_runtime_plan, mod_contract_sha256,
     write_mod_runtime_snapshot, read_mod_runtime_snapshot)
-from src.core.shared_mod_menu import capture_shared_menu, shared_menu_path, stage_shared_menu
+from src.core.shared_mod_menu import MAX_BUNDLE_BYTES, capture_shared_menu, shared_menu_path, stage_shared_menu
 from src.core.runtime.docker_mods import (apply_docker_mod_override, build_docker_mod_override,
     finalize_docker_mod_override, rollback_docker_mod_override, _parse_owned_override,
     _read_owned_override, DockerModBridgeError)
@@ -166,7 +169,7 @@ def test_two_mod_docker_plan_snapshot_disable_and_rollback(root):
             override.node_options.encode()).hexdigest())
     write_mod_runtime_snapshot(snapshot)
     assert read_mod_runtime_snapshot(root, backend='docker_compose') == snapshot
-    assert _parse_owned_override(root, override.content.encode()).selected_mods == selected
+    assert _parse_owned_override(root, override.content.encode(), require_current_manifests=True).selected_mods == selected
     assert _read_owned_override(root, result.override_path, require_active_loaders=True)
     (b / 'loader.js').rename(b / 'loader.js.disabled')
     one = apply_docker_mod_override(root, (a.name,), policy=DockerControlPolicy.MANAGED)
@@ -427,19 +430,26 @@ def test_native_one_icon_ordinary_account_and_insider_top_level(api, monkeypatch
 
 
 @pytest.mark.parametrize("gridcheck", [False, True])
-def test_python27_parse_and_node_delivery_composes_prior_wrapper(root, tmp_path, gridcheck):
-    from lib2to3.pgen2 import driver
-    from lib2to3 import pygram, pytree
-    parser = driver.Driver(pygram.python_grammar, convert=pytree.convert)
-    parser.parse_string(CLIENT.read_text(encoding='utf-8'))
-    folder = install(root)
+def test_node_delivery_composes_prior_wrapper(root, tmp_path, gridcheck):
+    def parse(source):
+        compile(source, '<shared-menu-login>', 'exec')
+        if importlib.util.find_spec('lib2to3') is not None:
+            from lib2to3.pgen2 import driver
+            from lib2to3 import pygram, pytree
+            driver.Driver(pygram.python_grammar, convert=pytree.convert).parse_string(source)
+
+    parse(CLIENT.read_text(encoding='utf-8'))
+    folders = [install(root), install(root, 'menu-test-notepad')]
+    for folder in folders:
+        entry = read_api_manifest(root, folder).client_menu.entrypoint
+        entry.write_bytes(entry.read_bytes() + b'\n#' + b'x' * (64 * 1024))
     if gridcheck:
         handshake = root / 'server/src/network/tcp/handshake.js'
         handshake.write_text(HANDSHAKE.replace('  return buildMarshaledString(expr);', '''  // gridcheck:patch client-agent v1
   const gridcheckClientFunc = globalThis[Symbol.for("gridcheck.clientAgent.v1")];
   if (gridcheckClientFunc) return buildMarshaledString(gridcheckClientFunc.wrapLoginExpression(expr, clientId));
   return buildMarshaledString(expr);'''))
-    material = capture_shared_menu(root, (folder.name,))
+    material = capture_shared_menu(root, tuple(folder.name for folder in folders))
     stage_shared_menu(root, material)
     node = os.environ.get('EVEJS_TEST_NODE') or shutil.which('node')
     if not node:
@@ -470,18 +480,102 @@ console.log(JSON.stringify({head:packet[0], length:packet.readUInt32LE(1), expre
         assert '(lambda gridcheck_client: gridcheck_client)(' in packet['expression']
     assert '<evejs-login-delivery-v1>' in packet['expression']
     assert 'REGISTERED:v1' in result.stdout
-    parser.parse_string(packet['expression'] + '\n')
-    import re
+    parse(packet['expression'] + '\n')
     encoded = re.search(r'b64decode\("([A-Za-z0-9+/=]+)"\)', packet['expression']).group(1)
-    parser.parse_string(base64.b64decode(encoded).decode('utf-8'))
+    delivered = base64.b64decode(encoded).decode('utf-8')
+    parse(delivered)
+    providers = re.search(r"b64decode\('([A-Za-z0-9+/=]+)'\)", delivered).group(1)
+    initializer = zlib.decompress(base64.b64decode(json.loads(base64.b64decode(providers))[0]['source']))
+    parse(initializer.decode('utf-8'))
 
 
-def test_oversized_combined_initializer_is_rejected_before_staging(root):
-    first=install(root)
-    second=install(root,"menu-test-notepad")
-    for folder in (first,second):
-        descriptor=read_api_manifest(root,folder)
-        descriptor.client_menu.entrypoint.write_bytes(b"#" + b"x"*109999)
-    with pytest.raises(ValueError,match="initializer.*256 KiB"):
-        capture_shared_menu(root,(first.name,second.name))
-    assert not (root/".evejs-launcher/shared-menu").exists()
+def install_padded_entries(root, count, padding):
+    selected = []
+    for index in range(count):
+        name = f'menu-sized-{index}'
+        folder = root / 'mods' / name
+        shutil.copytree(ROOT / 'examples/mods/menu-test-calculator', folder)
+        manifest_path = folder / API_MANIFEST_FILENAME
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest['id'] = name
+        manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+        source = (f"# coding: utf-8\nimport evejs_mod_menu as mods\n"
+                  f"mods.register('{name}', {{'en': u'Entrée {index}'}}, lambda: sm.opened.append('{name}'))\n"
+                  f"def cleanup(): sm.cleaned.append('{name}')\n").encode('utf-8')
+        entrypoint = read_api_manifest(root, folder).client_menu.entrypoint
+        entrypoint.write_bytes(source + b'#' + padding(index) + b'\n')
+        selected.append(name)
+    return tuple(selected)
+
+
+def menu_payload(material):
+    loader = material.loader_content.decode('utf-8')
+    return json.loads(loader.split('const frozen = ', 1)[1].split(';\n', 1)[0])
+
+
+def test_small_menu_retains_the_existing_docker_initializer_format(root):
+    folder = install(root)
+    frozen = menu_payload(capture_shared_menu(root, (folder.name,)))
+    initializer = frozen.pop('bootstrap')
+    encoded = re.search(r"json.loads\(base64.b64decode\('([A-Za-z0-9+/=]+)'\)\)", initializer).group(1)
+    assert json.loads(base64.b64decode(encoded)) == frozen
+    assert "print 'EVEJS_MOD_MENU:BOOTSTRAP_FAILED'" in initializer
+
+
+def test_large_menu_registers_all_entries_and_reconnects(root, monkeypatch):
+    selected = install_padded_entries(root, 5, lambda _: b'x' * (75 * 1024))
+    material = capture_shared_menu(root, selected)
+    assert tuple(entry.mod_id for entry in material.participants) == selected
+    assert sum(len(entry.source) for entry in material.participants) > 256 * 1024
+    program = menu_payload(material)['bootstrap']
+    opened, cleaned, notifications = [], [], []
+    runtime = SimpleNamespace(opened=opened, cleaned=cleaned,
+                              RegisterNotify=notifications.append, UnregisterNotify=notifications.remove)
+    environment = {'sm': runtime, 'session': SimpleNamespace(charid=11, userid=7, role=0, languageID='EN')}
+    monkeypatch.delitem(sys.modules, 'evejs_mod_menu', raising=False)
+    monkeypatch.setitem(sys.modules, 'uthread', SimpleNamespace(new=lambda _watch: None))
+    try:
+        for expected_cleanup in ([], list(selected)):
+            exec(program, environment)
+            assert cleaned == expected_cleanup
+            module = sys.modules['evejs_mod_menu']
+            registry = module._registry
+            registry.menus = FakeMenus(registry)
+            registry.tick()
+            assert notifications == [registry] and registry.menus.visible
+            assert list(registry.entries) == list(selected)
+            for label, opener, args in registry.menu_entries():
+                assert label.startswith('Entrée ')
+                opener(*args)
+        assert opened == list(selected) * 2
+    finally:
+        sys.modules.pop('evejs_mod_menu', None)
+
+
+def test_over_budget_menu_is_rejected_before_staging(root):
+    rng = random.Random(261130)
+    selection = install_padded_entries(root, 8, lambda _: b'x' * (112 * 1024))
+    with pytest.raises(ValueError, match='1 MiB unpacked bundle limit'):
+        capture_shared_menu(root, selection)
+    for name in selection[:3]:
+        entrypoint = read_api_manifest(root, root / 'mods' / name).client_menu.entrypoint
+        entrypoint.write_bytes(b'#' + base64.b64encode(rng.randbytes(84 * 1024)) + b'\n')
+    with pytest.raises(ValueError, match='256 KiB login limit after compression'):
+        capture_shared_menu(root, selection[:3])
+    assert not (root / '.evejs-launcher/shared-menu').exists()
+
+
+@pytest.mark.parametrize('bad_stream', ['truncated', 'trailing', 'oversized'])
+def test_client_unpacks_only_complete_bounded_bundle(root, bad_stream):
+    selected = install_padded_entries(root, 2, lambda _: b'x' * (64 * 1024))
+    program = menu_payload(capture_shared_menu(root, selected))['bootstrap']
+    original = re.search(r"decompress\(base64.b64decode\('([A-Za-z0-9+/=]+)'\)", program).group(1)
+    blob = base64.b64decode(original)
+    if bad_stream == 'truncated':
+        blob = blob[:-2]
+    elif bad_stream == 'trailing':
+        blob += b'junk'
+    else:
+        blob = zlib.compress(b'x' * (MAX_BUNDLE_BYTES + 1))
+    with pytest.raises((ValueError, zlib.error)):
+        exec(program.replace(original, base64.b64encode(blob).decode('ascii')), {})

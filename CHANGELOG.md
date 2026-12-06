@@ -2,6 +2,9 @@
 
 ## Changelog
 
+## v1.0.110 - 2026-12-06
+- Larger shared in-game Mods menus now fit by compressing their login bundle. Keep more mod entrypoints enabled and use **Apply & Recreate Server** if Docker previously refused the menu because of its size. Existing menus that already fit keep their generated files. Thanks to JcKalck for reporting it. 🫡
+
 ## v1.0.109 - 2026-12-04
 - Slow Game and Market startup stays in **Starting** while the Launcher waits for the selected installation to respond. **Still starting** shows elapsed time and keeps **Cancel Startup** available. Confirmed startup failures still show a reason and a retry action.
 
