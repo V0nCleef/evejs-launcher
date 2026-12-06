@@ -3,7 +3,7 @@ import json
 import math
 import sqlite3
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
@@ -135,6 +135,7 @@ class Character:
     ship_type_id: int = 0
     location: str = "—"       # resolved solar system name (or ID as fallback)
     security_status: float = 0.0
+    statistics_available: bool = True
 
 
 @dataclass
@@ -148,7 +149,19 @@ class Account:
     hidden: bool = False  # user has hidden this account in the launcher UI
 
 
-def load_accounts(evejs_root: str) -> list[Account]:
+RosterPublisher = Callable[[list[Account]], bool]
+
+
+def is_roster_timeout(error: BaseException) -> bool:
+    code = getattr(error, "sqlite_errorcode", None)
+    return isinstance(error, TimeoutError) or (
+        isinstance(error, sqlite3.OperationalError)
+        and isinstance(code, int)
+        and (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    )
+
+
+def load_accounts(evejs_root: str, *, publish_roster: RosterPublisher | None = None) -> list[Account]:
     """Load all accounts and characters from EveJS gamestore.sqlite.
 
     Args:
@@ -161,19 +174,27 @@ def load_accounts(evejs_root: str) -> list[Account]:
     return _load_accounts_from_database(
         game_store_path / "gamestore.sqlite",
         lambda solar_system_id: _resolve_location(solar_system_id, evejs_root),
+        publish_roster=publish_roster,
     )
 
 
-def load_accounts_from_game_store(game_store_path: Path) -> list[Account]:
+def load_accounts_from_game_store(
+    game_store_path: Path, *, publish_roster: RosterPublisher | None = None,
+) -> list[Account]:
     """Load accounts from an exact, already-verified gameStore directory."""
     game_store_path = Path(game_store_path)
-    names = _load_game_store_solar_system_names(game_store_path)
+    names = None
+
+    def resolve_location(solar_system_id: int) -> str:
+        nonlocal names
+        if names is None:
+            names = _load_game_store_solar_system_names(game_store_path)
+        return names.get(solar_system_id, "—" if not solar_system_id else f"System {solar_system_id}")
+
     return _load_accounts_from_database(
         game_store_path / "gamestore.sqlite",
-        lambda solar_system_id: names.get(
-            solar_system_id,
-            "—" if not solar_system_id else f"System {solar_system_id}",
-        ),
+        resolve_location,
+        publish_roster=publish_roster,
     )
 
 
@@ -193,6 +214,7 @@ def _load_game_store_solar_system_names(game_store_path: Path) -> dict[int, str]
 def _load_accounts_from_database(
     db_path: Path,
     resolve_location: Callable[[int], str],
+    *, publish_roster: RosterPublisher | None = None,
 ) -> list[Account]:
     """Map one exact read-only SQLite database into launcher domain models."""
     if not db_path.exists():
@@ -200,12 +222,15 @@ def _load_accounts_from_database(
 
     con = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
     try:
-        return _read_accounts(con, resolve_location)
+        return _read_accounts(con, resolve_location, publish_roster=publish_roster)
     finally:
         con.close()
 
 
-def _read_accounts(con: sqlite3.Connection, resolve_location: Callable[[int], str]) -> list[Account]:
+def _read_accounts(
+    con: sqlite3.Connection, resolve_location: Callable[[int], str],
+    *, publish_roster: RosterPublisher | None = None,
+) -> list[Account]:
     cur = con.cursor()
     con.execute("BEGIN")
 
@@ -220,38 +245,48 @@ def _read_accounts(con: sqlite3.Connection, resolve_location: Callable[[int], st
                 role=str(data.get("role", "0")),
                 banned=data.get("banned", False),
             )
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as error:
+        if is_roster_timeout(error):
+            raise
         return []
 
-    balances = _wallet_balances(con)
-    # Load characters and attach to accounts
+    details: dict[int, tuple[str, dict]] = {}
     for char_id, json_blob in cur.execute("SELECT key, json FROM characters"):
         data = json.loads(json_blob)
         account_id = data.get("accountId")
-        if account_id is not None:
-            for acc in accounts.values():
-                if acc.account_id == account_id:
-                    acc.characters.append(Character(
-                        char_id=int(char_id),
-                        name=data.get("characterName", "Unknown"),
-                        isk=balances.get(str(char_id), data.get("balance", 0)),
-                        skill_points=data.get("skillPoints", 0),
-                        ship_name=data.get("shipName", "—"),
-                        ship_type_id=data.get("shipTypeID", 0),
-                        security_status=_security_status(data),
-                        location=resolve_location(data.get("solarSystemID", 0)),
-                    ))
-                    break
-
-
-    # Sort by username
+        if account_id is None:
+            continue
+        account = next((item for item in accounts.values() if item.account_id == account_id), None)
+        if account is not None:
+            character = Character(
+                char_id=int(char_id), name=data.get("characterName", "Unknown"),
+                statistics_available=False,
+            )
+            details[id(character)] = (str(char_id), data)
+            account.characters.append(character)
     result = sorted(accounts.values(), key=lambda a: a.username.lower())
-
-    # Sort characters within each account by name
     for acc in result:
         acc.characters.sort(key=lambda c: c.name.lower())
 
-    return result
+    if publish_roster is not None and not publish_roster(result):
+        return result
+
+    balances = _wallet_balances(con)
+
+    def enrich(character):
+        key, data = details[id(character)]
+        return replace(
+            character,
+            isk=balances.get(key, data.get("balance", 0)),
+            skill_points=data.get("skillPoints", 0),
+            ship_name=data.get("shipName", "—"),
+            ship_type_id=data.get("shipTypeID", 0),
+            security_status=_security_status(data),
+            location=resolve_location(data.get("solarSystemID", 0)),
+            statistics_available=True,
+        )
+
+    return [replace(account, characters=[enrich(character) for character in account.characters]) for account in result]
 
 
 def get_character_detail(evejs_root: str, char_id: int) -> dict | None:

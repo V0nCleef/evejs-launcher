@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from src.core.runtime.data import DataSourceError, _map_roster_accounts
-from src.core.runtime.character_roster import ROSTER_SCRIPT
+from src.core.runtime.character_roster import ROSTER_IDENTITIES_SCRIPT, ROSTER_SCRIPT
 
 
 def test_roster_requires_real_accounts_and_ignores_order_of_unmatched_rows():
@@ -62,4 +62,14 @@ vm.runInNewContext(source,{require:id=>id.endsWith('better-sqlite3')?Database:re
     assert payload["skippedRecords"] == 2
     assert payload["players"][0]["balance"] == 123456 and payload["players"][0]["solarSystemName"] == "Jita"
     assert _map_roster_accounts(payload)[0].username == "real"
+    result = subprocess.run(
+        ["node", "-e", harness, str(database)], input=json.dumps(ROSTER_IDENTITIES_SCRIPT),
+        text=True, capture_output=True, check=True, timeout=10,
+    )
+    early = json.loads(result.stdout)
+    assert early["accounts"] == payload["accounts"]
+    assert early["players"] == [{
+        "characterId": "10", "characterName": "Zulu Pilot", **early["accounts"][0],
+    }]
+    assert _map_roster_accounts(early)[0].characters[0].name == "Zulu Pilot"
     assert database.read_bytes() == before

@@ -27,10 +27,11 @@ try {
   db.pragma('query_only = ON');
   db.exec('BEGIN');
   const wallet = walletBalanceQuery(db);
-  let sql = "SELECT c.key AS id, json_extract(c.json,'$.balance') AS balance, json_extract(c.json,'$.securityStatus') AS securityStatus, json_extract(c.json,'$.securityRating') AS securityRating, json_extract(c.json,'$.solarSystemID') AS systemID";
-  if (id !== undefined) {
-    sql += ", json_extract(c.json,'$.shipName') AS shipName, json_extract(c.json,'$.shipTypeID') AS shipTypeID, json_extract(c.json,'$.skillPoints') AS skillPoints";
-  }
+  let sql = `SELECT c.key AS id, json_extract(c.json,'$.balance') AS balance,
+    json_extract(c.json,'$.securityStatus') AS securityStatus, json_extract(c.json,'$.securityRating') AS securityRating,
+    json_extract(c.json,'$.solarSystemID') AS systemID, json_extract(c.json,'$.solarSystemName') AS systemName,
+    json_extract(c.json,'$.shipName') AS shipName, json_extract(c.json,'$.shipTypeID') AS shipTypeID,
+    json_extract(c.json,'$.skillPoints') AS skillPoints`;
   sql += ' FROM characters c';
   if (id !== undefined) sql += ' WHERE c.key = ?';
   sql += ' LIMIT 10001';
@@ -40,6 +41,8 @@ try {
   try { systems = JSON.parse(fs.readFileSync(root + '/data/solarSystems/data.json','utf8')).solarSystems || []; }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   const names = new Map(systems.map(s => [Number(s.solarSystemID),s]));
+  const systemRows = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='solarSystems'").get()
+    ? db.prepare('SELECT json FROM solarSystems WHERE key=?') : null;
   const players = rows.map(row => {
     const system = names.get(Number(row.systemID));
     const result = {characterId:row.id};
@@ -55,6 +58,9 @@ try {
       result.solarSystemName = system.solarSystemName;
       const sec = system.securityStatus ?? system.security;
       if (finite(sec)) result.solarSystemSecurity = sec;
+    } else if (row.systemID || row.systemName) {
+      const saved = systemRows?.get(String(row.systemID));
+      result.solarSystemName = row.systemName || (saved && JSON.parse(saved.json).solarSystemName) || String(row.systemID);
     }
     return result;
   });

@@ -19,7 +19,7 @@ from src.core.db import Account, Character
 from src.core.evejs_compatibility import SHARED_GAME_STORE_RELEASES
 from src.core.mod_evejs_compatibility import installed_evejs_version
 from src.core.runtime.character_display import DISPLAY_SCRIPT
-from src.core.runtime.character_roster import ROSTER_SCRIPT
+from src.core.runtime.character_roster import ROSTER_IDENTITIES_SCRIPT, ROSTER_SCRIPT
 from src.core.runtime.data_diagnostics import DataDiagnostic, value_kind
 from src.core.runtime.docker_cli import (
     DockerCommandError,
@@ -111,6 +111,11 @@ class NativeDataSource:
     def load_accounts(self) -> list[Account]:
         return self._accounts_loader(self.evejs_root)
 
+    def load_accounts_progressively(self, publish_roster: db.RosterPublisher) -> list[Account]:
+        if self._accounts_loader is db.load_accounts:
+            return db.load_accounts(self.evejs_root, publish_roster=publish_roster)
+        return self.load_accounts()
+
     def get_character_detail(self, char_id: int) -> dict | None:
         return self._detail_loader(self.evejs_root, char_id)
 
@@ -123,6 +128,9 @@ class SqliteGameStoreDataSource:
 
     def load_accounts(self) -> list[Account]:
         return db.load_accounts_from_game_store(self.game_store_path)
+
+    def load_accounts_progressively(self, publish_roster: db.RosterPublisher) -> list[Account]:
+        return db.load_accounts_from_game_store(self.game_store_path, publish_roster=publish_roster)
 
     def get_character_detail(self, char_id: int) -> dict | None:
         return db.get_character_detail_from_game_store(self.game_store_path, char_id)
@@ -161,25 +169,45 @@ class DockerExportDataSource:
             log.warning("Docker character data degraded %s", diagnostic.summary())
 
     def load_accounts(self) -> list[Account]:
+        return self.load_accounts_progressively()
+
+    def load_accounts_progressively(self, publish_roster: db.RosterPublisher | None = None) -> list[Account]:
         self.warnings = ()
-        value = self._load_export(None, _map_roster_accounts, roster=True)
+        roster_script = ROSTER_SCRIPT if publish_roster is None else ROSTER_IDENTITIES_SCRIPT
+        value = self._load_export(None, _map_roster_accounts, roster_script=roster_script)
         if not isinstance(value, list):
             raise DataSourceError(
                 "malformed_export",
                 "Docker character export returned an invalid account projection.",
             )
+        if publish_roster is not None:
+            for account in value:
+                for character in account.characters:
+                    character.statistics_available = False
+            if not publish_roster(value):
+                return value
         try:
             display = self._load_export(None, _map_display_values, display=True)
         except DataSourceError as error:
             self._warn(error.diagnostic or DataDiagnostic("display", "parser_rejected"))
-            display = {}
-        for account in value:
-            for character in account.characters:
-                current = display.get(character.char_id, {})
-                character.isk = current.get("balance", character.isk)
-                character.security_status = current.get("securityStatus", character.security_status)
-                character.location = current.get("solarSystemName", character.location)
-        return value
+            return value
+
+        def enrich(character):
+            current = display.get(character.char_id)
+            if current is None:
+                return character
+            return replace(
+                character,
+                isk=int(current.get("balance", character.isk)),
+                skill_points=int(current.get("skillPoints", character.skill_points)),
+                ship_name=current.get("shipName") or character.ship_name,
+                ship_type_id=current.get("shipTypeID", character.ship_type_id),
+                security_status=current.get("securityStatus", character.security_status),
+                location=current.get("solarSystemName", character.location),
+                statistics_available=True,
+            )
+
+        return [replace(account, characters=[enrich(character) for character in account.characters]) for account in value]
 
     def get_character_detail(self, char_id: int) -> dict | None:
         self.warnings = ()
@@ -213,12 +241,12 @@ class DockerExportDataSource:
         self,
         char_id: int | None,
         projector: Callable[[Mapping[str, object]], object],
-        *, display: bool = False, roster: bool = False,
+        *, display: bool = False, roster_script: str | None = None,
     ) -> object | None:
-        stage = "display" if display else "roster" if roster else "detail"
-        command = self._command(char_id, display=display, roster=roster)
+        stage = "display" if display else "roster" if roster_script else "detail"
+        command = self._command(char_id, display=display, roster_script=roster_script)
         args = self.target.compose_args(self.runner.executable, *command)
-        self._assert_allowlisted(args, char_id, display=display, roster=roster)
+        self._assert_allowlisted(args, char_id, display=display, roster_script=roster_script)
         try:
             projection = self.runner.run_parsed(
                 args,
@@ -282,7 +310,9 @@ class DockerExportDataSource:
             self._warn(warning.at(stage))
         return projection.value
 
-    def _command(self, char_id: int | None, *, display: bool = False, roster: bool = False) -> tuple[str, ...]:
+    def _command(
+        self, char_id: int | None, *, display: bool = False, roster_script: str | None = None,
+    ) -> tuple[str, ...]:
         raw_state = (self.server_record.raw_state or "").casefold()
         if not self.server_record.exists:
             raise DataSourceError(
@@ -303,10 +333,12 @@ class DockerExportDataSource:
                 "container_busy",
                 "Docker character data is unavailable while the Server container changes state.",
             )
-        if display or roster:
-            if display and roster or roster and char_id is not None:
-                raise ValueError("A roster query cannot request character details.")
-            command = (*prefix, "-e", "NODE_OPTIONS=", "server", "node", "-e", ROSTER_SCRIPT if roster else DISPLAY_SCRIPT)
+        if display or roster_script is not None:
+            if roster_script is not None and (
+                display or char_id is not None or roster_script not in (ROSTER_SCRIPT, ROSTER_IDENTITIES_SCRIPT)
+            ):
+                raise ValueError("Invalid Docker roster query.")
+            command = (*prefix, "-e", "NODE_OPTIONS=", "server", "node", "-e", roster_script or DISPLAY_SCRIPT)
             return command if char_id is None else (*command, str(char_id))
         command = (
             *prefix,
@@ -323,11 +355,11 @@ class DockerExportDataSource:
         self,
         args: tuple[str, ...],
         char_id: int | None,
-        *, display: bool = False, roster: bool = False,
+        *, display: bool = False, roster_script: str | None = None,
     ) -> None:
         expected = self.target.compose_args(
             self.runner.executable,
-            *self._command(char_id, display=display, roster=roster),
+            *self._command(char_id, display=display, roster_script=roster_script),
         )
         if args != expected:
             raise RuntimeError("Docker data command is outside the exact export allowlist.")

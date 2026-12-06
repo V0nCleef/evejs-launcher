@@ -2,6 +2,9 @@
 
 ## Changelog
 
+## v1.0.111 - 2026-12-06
+- The Characters tab shows the roster first and fills in stats as they load. If a refresh times out, the last loaded roster for that installation stays visible with a stale-data notice. Thanks to JcKalck for reporting it. 🫡
+
 ## v1.0.110 - 2026-12-06
 - Larger shared in-game Mods menus now fit by compressing their login bundle. Keep more mod entrypoints enabled and use **Apply & Recreate Server** if Docker previously refused the menu because of its size. Existing menus that already fit keep their generated files. Thanks to JcKalck for reporting it. 🫡
 

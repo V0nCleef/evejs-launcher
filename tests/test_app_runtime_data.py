@@ -15,8 +15,10 @@ from PyQt6.QtWidgets import QApplication
 from src import app as app_module
 from src import config
 from src.app import MainWindow
+from src.core import character_order, groups
 from src.core.db import Account, Character
 from src.core.runtime.data import (
+    DataSourceError,
     RuntimeDataSelection,
     docker_settings_identity,
     native_data_selection,
@@ -24,6 +26,12 @@ from src.core.runtime.data import (
 from src.core.runtime.endpoints import Endpoint, RuntimeEndpoints
 from src.core.service_status import RuntimeBackend, RuntimeSnapshot, ServiceState
 from src.workers.db_worker import AccountLoadResult
+
+
+@pytest.fixture(autouse=True)
+def isolate_character_preferences(monkeypatch, tmp_path):
+    monkeypatch.setattr(groups, "GROUPS_FILE", tmp_path / "groups.json")
+    monkeypatch.setattr(character_order, "ORDER_FILE", tmp_path / "character-order.json")
 
 
 def _account(label: str, char_id: int = 101) -> Account:
@@ -279,6 +287,92 @@ def test_refresh_button_rereads_roster_for_selected_backend(qapp, monkeypatch, t
         assert page._cards[key] is card
         assert page.search_edit.text() == "Fixture Pilot"
     finally:
+        _close_window(qapp, window)
+
+
+@pytest.mark.parametrize("backend", [RuntimeBackend.NATIVE, RuntimeBackend.DOCKER_COMPOSE])
+def test_roster_precedes_statistics_and_survives_same_target_timeout(qapp, monkeypatch, tmp_path, backend):
+    cfg = _config()
+    cfg.update(evejs_root=str(tmp_path), runtime_backend=backend.value)
+    pause_statistics = threading.Event()
+    statistics_started = threading.Event()
+    account = _account("Pilot")
+    key = account.username, account.characters[0].char_id
+
+    class Source:
+        timeout = False
+        statistics_timeout = False
+
+        def load_accounts_progressively(self, publish_roster):
+            if self.timeout:
+                if backend is RuntimeBackend.NATIVE:
+                    raise TimeoutError
+                raise DataSourceError("export_timeout", "Docker roster query timed out")
+            roster = deepcopy(account)
+            roster.characters[0].statistics_available = False
+            if not publish_roster([roster]):
+                return []
+            statistics_started.set()
+            assert pause_statistics.wait(5)
+            if self.statistics_timeout:
+                raise TimeoutError
+            updated = deepcopy(account)
+            updated.characters[0].isk = 2_500_000
+            return [updated]
+
+    provider = Source()
+    identity = "fixture-roster"
+    monkeypatch.setattr(config, "load", lambda: deepcopy(cfg))
+    monkeypatch.setattr(config, "save", lambda _cfg: None)
+    monkeypatch.setattr(app_module.CharactersPage, "_load_portrait_for_card", lambda *_args: None)
+    window = MainWindow(defer_runtime_startup=True)
+    try:
+        window._runtime_startup_deferred = False
+        if backend is RuntimeBackend.DOCKER_COMPOSE:
+            window._runtime_snapshot = RuntimeSnapshot(
+                ServiceState.OFFLINE, ServiceState.OFFLINE, 0, backend=backend,
+                target_identity=identity, settings_identity=window._docker_monitor_settings_identity(),
+                monitor_generation=window._monitor_generation,
+            )
+        window._make_data_selection_factory = lambda: lambda: RuntimeDataSelection(
+            provider, None, identity, settings_identity=window._docker_monitor_settings_identity(),
+            monitor_generation=window._monitor_generation,
+        )
+        page = window._characters_page
+        page.refresh_button.click()
+        _wait_until(qapp, lambda: statistics_started.is_set() and key in page._cards)
+        card = page._cards[key]
+        assert window._data_load_active() and "Loading" in page._data_warning
+        assert card.isk == "—"
+        pause_statistics.set()
+        _wait_until(qapp, lambda: card.isk == "2.5M" and not window._data_load_active())
+        assert page._cards[key] is card and not page._data_warning
+
+        provider.timeout = True
+        for _ in range(2):
+            page.refresh_button.click()
+            _wait_until(qapp, lambda: not window._data_load_active())
+            assert page._cards[key] is card and card.isk == "2.5M"
+            assert "last loaded roster" in page._data_error and not page._launch_available
+
+        provider.timeout = False
+        page.refresh_button.click()
+        _wait_until(qapp, lambda: not window._data_load_active())
+        assert page._cards[key] is card and not page._data_error
+
+        provider.statistics_timeout = True
+        page.refresh_button.click()
+        _wait_until(qapp, lambda: not window._data_load_active())
+        assert page._cards[key] is card and card.isk == "—" and not page._data_error
+        assert "statistics are unavailable" in page._data_warning
+
+        provider.timeout = True
+        window._cfg["active_installation_profile"] = "different-profile"
+        page.refresh_button.click()
+        _wait_until(qapp, lambda: not window._data_load_active())
+        assert key not in page._cards and "last loaded roster" not in page._data_error
+    finally:
+        pause_statistics.set()
         _close_window(qapp, window)
 
 

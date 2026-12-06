@@ -577,16 +577,19 @@ class CharactersPage(QWidget):
         for username, char in desired:
             key = (username, char.char_id)
             card = self._cards.get(key)
+            isk = _fmt_isk(char.isk) if char.statistics_available else "—"
+            sp = _fmt_sp(char.skill_points) if char.statistics_available else "—"
+            security = f"{char.security_status:.2f}" if char.statistics_available else "—"
             if card is None:
                 card = CharacterCard(
                     username=username,
                     char_name=char.name,
                     char_id=char.char_id,
-                    isk=_fmt_isk(char.isk),
+                    isk=isk,
                     ship=char.ship_name or "—",
-                    sp=_fmt_sp(char.skill_points),
+                    sp=sp,
                     location=char.location or "—",
-                    sec_status=f"{char.security_status:.2f}",
+                    sec_status=security,
                     parent=self._grid_container,
                 )
                 card.launched.connect(self.launch_character.emit)
@@ -616,11 +619,11 @@ class CharactersPage(QWidget):
             set_translatable_tooltip(card, 'Drag to reorder characters' if self._order_context else '')
             card.set_stats(
                 ship_type_id=char.ship_type_id,
-                isk=_fmt_isk(char.isk),
+                isk=isk,
                 ship=char.ship_name or "—",
-                sp=_fmt_sp(char.skill_points),
+                sp=sp,
                 location=char.location or "—",
-                sec_status=f"{char.security_status:.2f}",
+                sec_status=security,
             )
             card.set_status(self._status_for(username, char))
             card.can_close_client = self._owns_character_client(username, char)
@@ -1082,7 +1085,7 @@ class CharactersPage(QWidget):
     def retranslate_ui(self) -> None:
         """Rebuild retained group framing while preserving names and IDs."""
         self.set_group_state(self._group_state)
-        self.page_header.set_subtitle(self._data_error or _ROSTER_SUBTITLE)
+        self.page_header.set_subtitle(self._data_error or self._data_warning or _ROSTER_SUBTITLE)
         for card in self._cards.values():
             card.retranslate_ui()
         self.detail_panel.retranslate_ui()

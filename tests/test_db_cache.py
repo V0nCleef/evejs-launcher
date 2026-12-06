@@ -29,8 +29,29 @@ def test_shared_save_reads_authoritative_balance_without_wallet_view(tmp_path, s
             INSERT INTO character_wallets VALUES (2, 54321);
         """)
 
-    assert db.load_accounts_from_game_store(tmp_path)[0].characters[0].isk == 543.21
+    roster = []
+
+    def publish(accounts):
+        roster.extend(accounts)
+        assert accounts[0].characters[0].isk == 0
+        return True
+
+    full = db.load_accounts_from_game_store(tmp_path, publish_roster=publish)
+    assert full[0].characters[0].isk == 543.21
+    assert roster[0].characters[0].name == "Pilot" and roster[0].characters[0].isk == 0
     assert db.get_character_detail_from_game_store(tmp_path, 2)["balance"] == 543.21
+
+
+def test_locked_roster_read_is_not_reported_as_empty(tmp_path, monkeypatch):
+    connect = sqlite3.connect
+    path = tmp_path / "gamestore.sqlite"
+    with closing(connect(path)) as writer:
+        writer.execute("CREATE TABLE accounts (key TEXT, json TEXT)")
+        writer.execute("BEGIN EXCLUSIVE")
+        monkeypatch.setattr(sqlite3, "connect", lambda *args, **kwargs: connect(*args, timeout=0, **kwargs))
+        with pytest.raises(sqlite3.OperationalError) as error:
+            db.load_accounts_from_game_store(tmp_path)
+        assert db.is_roster_timeout(error.value)
 
 
 def _write_solar_system_data(root: Path, name: str) -> None:

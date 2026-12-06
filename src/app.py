@@ -775,6 +775,7 @@ class MainWindow(QMainWindow):
         self._account_thread: QThread | None = None
         self._account_worker: AccountLoader | None = None
         self._account_request_token: _DataRequestToken | None = None
+        self._last_roster_token: _DataRequestToken | None = None
         self._pending_account_request: tuple[
             _DataRequestToken,
             Callable[[], RuntimeDataSelection],
@@ -7596,6 +7597,8 @@ class MainWindow(QMainWindow):
         from_queue: bool = False,
     ) -> bool:
         """Start one non-blocking profile preparation and client spawn."""
+        if self.__dict__.get("_data_load_error") and self.__dict__.get("_accounts"):
+            return False
         if self._lifecycle_active():
             log.info(
                 "Ignored client launch while a server/mod lifecycle is active (%s)",
@@ -7957,6 +7960,8 @@ class MainWindow(QMainWindow):
         character_name: str,
         character_id: int | None = None,
     ) -> None:
+        if self.__dict__.get("_data_load_error") and self.__dict__.get("_accounts"):
+            return
         if self._lifecycle_active():
             QMessageBox.information(
                 self,
@@ -8213,6 +8218,8 @@ class MainWindow(QMainWindow):
 
     def _launch_all(self) -> None:
         """Queue the selected group (or All Visible) serially."""
+        if self.__dict__.get("_data_load_error") and self.__dict__.get("_accounts"):
+            return
         if self._lifecycle_active():
             QMessageBox.information(
                 self,
@@ -8614,8 +8621,8 @@ class MainWindow(QMainWindow):
 
     def _refresh_characters(self) -> None:
         """Schedule one serialized account refresh outside the GUI thread."""
-        if (getattr(self, "_save_migration_thread", None) is not None
-                or getattr(self, "_evejs_update_dialog", None) is not None):
+        if (self.__dict__.get("_save_migration_thread") is not None
+                or self.__dict__.get("_evejs_update_dialog") is not None):
             return
         if self._close_in_progress or vars(self).get("_runtime_startup_deferred", False):
             return
@@ -8626,6 +8633,7 @@ class MainWindow(QMainWindow):
         evejs_root = str(self._cfg.get("evejs_root", ""))
         if not evejs_root:
             self._account_request_token = None
+            self._last_roster_token = None
             self._pending_account_request = None
             self._account_start_scheduled = False
             if self._account_worker is not None:
@@ -8772,6 +8780,7 @@ class MainWindow(QMainWindow):
         worker = AccountLoader(selection_factory, token=token)
         move_worker_to_thread(worker, thread)
         thread.started.connect(worker.run)
+        worker.roster_ready.connect(self._on_account_load_completed)
         worker.completed.connect(self._on_account_load_completed)
         worker.failed.connect(self._on_account_load_failed)
         thread.finished.connect(
@@ -8805,13 +8814,14 @@ class MainWindow(QMainWindow):
         ):
             return
         self._data_selection = result.selection
+        self._last_roster_token = token
         self._clear_data_load_error()
-        self._data_load_warning = (
-            "Characters loaded; some display statistics are unavailable. See launcher logs."
-            if result.warnings else ""
-        )
+        if result.statistics_pending:
+            self._data_load_warning = "Loading character statistics…"
+        elif result.warnings:
+            self._data_load_warning = "Characters loaded; some display statistics are unavailable. See launcher logs."
         self._accounts = list(result.accounts)
-        if not result.warnings and self._accounts:
+        if not result.statistics_pending and not result.warnings and self._accounts:
             updated = dict(self._cfg)
             if migrate_legacy_visibility(updated, self._accounts):
                 self._persist_character_visibility(updated)
@@ -8838,9 +8848,19 @@ class MainWindow(QMainWindow):
         self._data_selection = None
         # An empty roster caused by a read failure must not look like an empty
         # game store; keep the already-redacted reason for the Characters page.
-        self._data_load_error = failure.message or "Character data could not be loaded."
         self._data_load_warning = ""
-        self._accounts = []
+        cached = self.__dict__.get("_last_roster_token")
+        token = failure.token
+        if (failure.code in {"export_timeout", "roster_timeout"}
+                and cached is not None and cached.settings_identity == token.settings_identity
+                and self._accounts and cached.target_identity == token.target_identity
+                and (not self._docker_mode() or (cached.target_identity is not None
+                     and cached.target_identity == self._current_observed_docker_target_identity()))):
+            self._data_load_error = "Character refresh timed out. Showing the last loaded roster."
+        else:
+            self._last_roster_token = None
+            self._data_load_error = failure.message or "Character data could not be loaded."
+            self._accounts = []
         self._refresh_character_views()
 
     @pyqtSlot()
@@ -8988,6 +9008,7 @@ class MainWindow(QMainWindow):
     def _cancel_data_loads(self) -> None:
         """Invalidate queued delivery and request non-blocking worker cancellation."""
         self._account_request_token = None
+        self._last_roster_token = None
         self._pending_account_request = None
         self._account_start_scheduled = False
         if self._account_worker is not None:
@@ -9065,7 +9086,7 @@ class MainWindow(QMainWindow):
         """Refresh cards and dashboard metrics without another database read."""
         evejs_root = self._cfg.get("evejs_root", "")
 
-        hidden = self._effective_hidden_characters(persist=True)
+        hidden = self._effective_hidden_characters(persist=not self._data_load_error)
         rows = visible_character_rows(self._accounts, hidden)
         group_state = getattr(self, "_group_state", TargetGroupState())
         order_setter = getattr(self._characters_page, 'set_character_order', None)
@@ -9091,6 +9112,14 @@ class MainWindow(QMainWindow):
         warning_setter = getattr(self._characters_page, "set_data_warning", None)
         if callable(warning_setter):
             warning_setter(getattr(self, "_data_load_warning", ""))
+        card_launch_setter = getattr(self._characters_page, "set_launch_available", None)
+        if callable(card_launch_setter):
+            if self._data_load_error:
+                card_launch_setter(False, self._data_load_error)
+            elif self._docker_mode():
+                card_launch_setter(*self._docker_launch_capability())
+            else:
+                card_launch_setter(True)
 
         try:
             self._characters_page.refresh(
@@ -9174,6 +9203,9 @@ class MainWindow(QMainWindow):
                     reason,
                 )
 
+        if self._data_load_error:
+            apply_launch_availability(False, self._data_load_error)
+            return
         if group_error:
             apply_launch_availability(False, group_error)
             return
@@ -9843,7 +9875,8 @@ class MainWindow(QMainWindow):
                 launch_available, launch_reason = self._docker_launch_capability(
                     snapshot
                 )
-                set_character_launch(launch_available, launch_reason)
+                roster_error = self.__dict__.get("_data_load_error", "")
+                set_character_launch(launch_available and not roster_error, roster_error or launch_reason)
             self._nav.btn_mods.setEnabled(True)
             self._nav.btn_mods.setToolTip("")
             self._nav.btn_tools.setEnabled(True)
@@ -9857,7 +9890,8 @@ class MainWindow(QMainWindow):
                 None,
             )
             if callable(set_character_launch):
-                set_character_launch(True)
+                roster_error = self.__dict__.get("_data_load_error", "")
+                set_character_launch(not roster_error, roster_error)
             self._nav.btn_mods.setEnabled(True)
             self._nav.btn_mods.setToolTip("")
             self._nav.btn_tools.setEnabled(True)

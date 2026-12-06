@@ -1,19 +1,21 @@
 """Qt workers for backend-selected account and character-detail loading."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import logging
 import threading
 from typing import Callable
 
 from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
 
-from src.core.db import Account
+from src.core.db import Account, is_roster_timeout
 from src.core.runtime.data import DataSourceError, RuntimeDataSelection
 from src.core.runtime.docker_cli import redact_docker_diagnostic
 from src.core.runtime.data_diagnostics import DataDiagnostic
 
 
 DataSelectionFactory = Callable[[], RuntimeDataSelection]
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -24,6 +26,7 @@ class AccountLoadResult:
     accounts: tuple[Account, ...]
     token: object | None = None
     warnings: tuple[DataDiagnostic, ...] = ()
+    statistics_pending: bool = False
 
 
 @dataclass(frozen=True)
@@ -76,6 +79,9 @@ class _DataLoader(QObject):
         if isinstance(error, DataSourceError):
             code = error.code
             message = redact_docker_diagnostic(error, limit=160)
+        elif is_roster_timeout(error):
+            code = "roster_timeout"
+            message = "Reading the character roster timed out."
         else:
             code = "unexpected_error"
             message = "Character data could not be loaded safely."
@@ -87,23 +93,43 @@ class AccountLoader(_DataLoader):
     """Load accounts off the GUI thread through the selected runtime source."""
 
     completed = pyqtSignal(object)
+    roster_ready = pyqtSignal(object)
 
     @pyqtSlot()
     def run(self) -> None:
+        roster: tuple[Account, ...] | None = None
         try:
             if self._cancelled():
                 return
             self.progress.emit("Loading accounts...")
             selection = self._selection_factory()
-            accounts = selection.data_source.load_accounts()
+
+            def publish_roster(accounts: list[Account]) -> bool:
+                nonlocal roster
+                if self._cancelled():
+                    return False
+                roster = tuple(replace(account, characters=[replace(character) for character in account.characters])
+                               for account in accounts)
+                self.roster_ready.emit(AccountLoadResult(
+                    selection, roster, self._token, getattr(selection.data_source, "warnings", ()),
+                    statistics_pending=True,
+                ))
+                return not self._cancelled()
+
+            progressive = getattr(selection.data_source, "load_accounts_progressively", None)
+            accounts = progressive(publish_roster) if callable(progressive) else selection.data_source.load_accounts()
             if not self._cancelled():
                 self.completed.emit(
                     AccountLoadResult(selection, tuple(accounts), self._token, getattr(selection.data_source, "warnings", ()))
                 )
-        except (DataSourceError, OSError, ValueError) as exc:
-            self._emit_failure(exc)
         except Exception as exc:  # noqa: BLE001 - privacy boundary for worker faults
-            self._emit_failure(exc)
+            if roster is None:
+                self._emit_failure(exc)
+            elif not self._cancelled():
+                diagnostic = DataDiagnostic("display", "command_timeout" if is_roster_timeout(exc) else "command_failed")
+                log.warning("Character statistics unavailable %s", diagnostic.summary())
+                warnings = (*getattr(selection.data_source, "warnings", ()), diagnostic)
+                self.completed.emit(AccountLoadResult(selection, roster, self._token, warnings))
         finally:
             self.cleanup.emit()
 

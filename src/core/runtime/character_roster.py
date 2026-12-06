@@ -3,15 +3,15 @@
 from .character_display import WALLET_LOOKUP_SCRIPT
 
 
-ROSTER_SCRIPT = (WALLET_LOOKUP_SCRIPT + r'''
+_ROSTER_BODY = r'''
 const Database = require('/app/server/node_modules/better-sqlite3');
 const db = new Database('/var/lib/evejs/gameStore/gamestore.sqlite', {readonly:true,fileMustExist:true});
 try {
   db.pragma('query_only = ON');
   db.exec('BEGIN');
   const hasTable = name => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
-  const wallet = walletBalanceQuery(db);
-  const systems = hasTable('solarSystems') ? db.prepare('SELECT json FROM solarSystems WHERE key=?') : null;
+  const wallet = includeStats ? walletBalanceQuery(db) : null;
+  const systems = includeStats && hasTable('solarSystems') ? db.prepare('SELECT json FROM solarSystems WHERE key=?') : null;
   function systemName(c) {
     if (typeof c.solarSystemName === 'string' && c.solarSystemName) return c.solarSystemName;
     const row = systems?.get(String(c.solarSystemID));
@@ -39,6 +39,10 @@ try {
     const c = JSON.parse(row.json);
     const a = c.accountId == null ? undefined : byId.get(String(c.accountId));
     if (!a) { skippedRecords++; continue; }
+    if (!includeStats) {
+      players.push({characterId:row.key, characterName:c.characterName, ...a});
+      continue;
+    }
     const personal = wallet?.get('character:' + row.key)?.balance;
     players.push({characterId:row.key,characterName:c.characterName, ...a,
       balance:typeof personal === 'number' && Number.isFinite(personal) ? personal : c.balance ?? 0, skillPoints:c.skillPoints ?? 0,
@@ -48,4 +52,7 @@ try {
   }
   process.stdout.write(JSON.stringify({protocol:'evejs-roster-v1',accounts,players,skippedRecords}));
 } finally { db.close(); }
-''').strip()
+'''
+
+ROSTER_SCRIPT = (WALLET_LOOKUP_SCRIPT + 'const includeStats = true;\n' + _ROSTER_BODY).strip()
+ROSTER_IDENTITIES_SCRIPT = (WALLET_LOOKUP_SCRIPT + 'const includeStats = false;\n' + _ROSTER_BODY).strip()
