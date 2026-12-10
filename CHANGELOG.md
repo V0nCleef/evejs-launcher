@@ -2,6 +2,10 @@
 
 ## Changelog
 
+## v1.0.112 - 2026-12-11
+- Docker mod preparation waits for the launcher's character roster export to finish. Character refresh no longer blocks image staging or mod installation. Other running services still protect the save from concurrent changes. Thanks to Scarlet Red (Reyder95) for reporting the race and sharing PR #7.
+- **Apply & Recreate** keeps watching slow Docker restarts and checks that the replacement server actually became ready.
+
 ## v1.0.111 - 2026-12-06
 - The Characters tab shows the roster first and fills in stats as they load. If a refresh times out, the last loaded roster for that installation stays visible with a stale-data notice. Thanks to JcKalck for reporting it. 🫡
 

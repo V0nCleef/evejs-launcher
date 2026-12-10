@@ -9,7 +9,7 @@ import time
 import pytest
 from PyQt6.QtCore import QThread
 
-from src.core import server_launcher
+from src.core import host, server_launcher
 from src.core.server_launcher import NativeMarketDatabaseState
 from src.workers.server_worker import ServiceStartWorker
 
@@ -116,7 +116,13 @@ def test_missing_and_invalid_seed_results_remain_distinct(
     assert missing.state is NativeMarketDatabaseState.MISSING
 
 
-def test_worker_inspects_captured_root_only_when_run_and_emits_once(qapp) -> None:
+@pytest.fixture
+def windows_market_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use the Windows contract for workers supplied with synthetic start callbacks."""
+    monkeypatch.setattr(host, "IS_LINUX", False)
+
+
+def test_worker_inspects_captured_root_only_when_run_and_emits_once(qapp, windows_market_worker) -> None:
     calls = []
     results = []
 
@@ -141,7 +147,7 @@ def test_worker_inspects_captured_root_only_when_run_and_emits_once(qapp) -> Non
 
 
 def test_worker_runs_real_database_inspection_off_the_gui_thread(
-    qapp, seeded_market: tuple[Path, Path],
+    qapp, seeded_market: tuple[Path, Path], windows_market_worker,
 ) -> None:
     root, _database = seeded_market
     threads = []
@@ -185,7 +191,7 @@ def test_worker_runs_real_database_inspection_off_the_gui_thread(
 
 
 @pytest.mark.parametrize("state", [NativeMarketDatabaseState.MISSING, NativeMarketDatabaseState.BUSY])
-def test_optional_market_skip_still_starts_game_in_the_same_worker(qapp, state):
+def test_optional_market_skip_still_starts_game_in_the_same_worker(qapp, state, windows_market_worker):
     roots, results = [], []
 
     class ReadyProcess:
