@@ -434,7 +434,9 @@ class ManagedComposeController:
                     self._runner.run(self._target.compose_args(self._runner.executable,*market_command),
                                      cwd=self._target.project_directory,timeout=180.0)
                 except DockerCommandError as exc:
-                    if not self._startup_command_still_running(action, ("market",), exc):
+                    replaced_market = (preflight.records.get("market")
+                                       if action is DockerLifecycleAction.RECREATE_STACK else None)
+                    if not self._startup_command_still_running(action, ("market",), exc, replaced=replaced_market):
                         raise
                 market_result = self._poll(DockerLifecycleAction.START_MARKET, target_identity, startup_action=action)
                 if not market_result.succeeded:
@@ -495,8 +497,12 @@ class ManagedComposeController:
                     timeout=self._command_timeouts[action],
                 )
         except DockerCommandError as exc:
+            replaced_game = (preflight.records.get("server") if action in {
+                DockerLifecycleAction.RECREATE_GAME, DockerLifecycleAction.RECREATE_STACK,
+            } else None)
             if not last_command_started or not self._startup_command_still_running(
                 action, _STARTUP_SERVICES.get(action, ()), exc, previous_runtime=previous_runtime,
+                replaced=replaced_game,
             ):
                 return DockerLifecycleResult(action, False, error=_diagnostic(exc),
                                              target_identity=target_identity)
@@ -524,7 +530,9 @@ class ManagedComposeController:
             verified.append(candidate[0])
         return tuple(verified)
 
-    def _startup_command_still_running(self, action, roles, error, *, previous_runtime=None) -> bool:
+    def _startup_command_still_running(
+        self, action, roles, error, *, previous_runtime=None, replaced: ContainerRecord | None = None,
+    ) -> bool:
         if (not error.result.timed_out or self._startup_progress is None or not roles
                 or action not in _STARTUP_SERVICES):
             return False
@@ -532,6 +540,12 @@ class ManagedComposeController:
         # containers. Continue observation only for a running command target.
         try:
             records = self._inspector.status(self._target)
+            if replaced is not None and replaced.exists:
+                observed = records.get(replaced.service)
+                # A force-recreate timeout can leave the old container serving.
+                # That container is neither a new startup nor ours to cancel.
+                if observed is None or not replaced.short_id or observed.short_id == replaced.short_id:
+                    return False
             return self._capture_startup_runtimes(roles, records, previous_runtime)
         except (DockerCommandError, OSError, ValueError, _StartupRuntimeChanged):
             return False

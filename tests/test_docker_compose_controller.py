@@ -1213,3 +1213,48 @@ def test_command_deadline_preserves_a_confirmed_running_start(tmp_path):
 
     result = controller.execute(DockerLifecycleAction.START_GAME)
     assert result.succeeded and len(runner.calls) == 1 and len(progress) == 1
+
+
+@pytest.mark.parametrize(("action", "timed_out_role"), [
+    (DockerLifecycleAction.RECREATE_GAME, "server"),
+    (DockerLifecycleAction.RECREATE_STACK, "market"),
+    (DockerLifecycleAction.RECREATE_STACK, "server"),
+])
+@pytest.mark.parametrize("new_container", [False, True])
+def test_recreate_timeout_requires_a_replacement_container(tmp_path, action, timed_out_role, new_container):
+    from src.core.runtime.docker_cli import DockerCommandError
+
+    original = _running_stack()
+    inspector = FakeInspector(original)
+
+    class TimeoutRunner(FakeRunner):
+        def run(self, args, *, cwd, timeout=10.0):
+            if args[-2:] == ("stop", "server"):
+                inspector.records = {**original, "server": replace(original["server"], raw_state="exited")}
+            if "up" in args and "--force-recreate" in args:
+                role = args[-1]
+                if role == "server":
+                    inspector.records = {**inspector.records, "server": original["server"]}
+                if role == timed_out_role:
+                    if new_container:
+                        inspector.records = {**inspector.records, role: replace(original[role], short_id="b" * 12)}
+                    self.calls.append((args, cwd, timeout))
+                    raise DockerCommandError("compose up", DockerCommandResult(args, None, "", "", False, True))
+            result = super().run(args, cwd=cwd, timeout=timeout)
+            if args[0] == "inspect" and args[-1] == "b" * 12:
+                return replace(result, stdout=result.stdout.replace("a" * 64, "b" * 64))
+            return result
+
+    runner = TimeoutRunner()
+    controller = ManagedComposeController(ComposeTarget(tmp_path / "compose.yaml", tmp_path), inspector, runner,
+        policy=DockerControlPolicy.MANAGED, sleep_fn=lambda _: pytest.fail("Already-ready fixture must not wait."))
+    controller.watch_startup(lambda _: pytest.fail("Ready replacement must not report pending."), Event())
+
+    result = controller.execute(action)
+
+    assert result.succeeded is new_container
+    if not new_container:
+        assert "timed out" in result.error.casefold()
+        assert not any(args[0] == "inspect" for args, _, _ in runner.calls)
+        if timed_out_role == "market":
+            assert not any("up" in args and args[-1] == "server" for args, _, _ in runner.calls)
