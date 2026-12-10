@@ -8761,9 +8761,18 @@ class MainWindow(QMainWindow):
         self._account_start_scheduled = True
         QTimer.singleShot(0, self._start_pending_account_load)
 
+    def _docker_lifecycle_active(self) -> bool:
+        """True while a Docker lifecycle operation (start/recreate/stop) is running."""
+        return self._docker_mode() and getattr(self, "_lifecycle_thread", None) is not None
+
     @pyqtSlot()
     def _start_pending_account_load(self) -> None:
         if not self._account_start_scheduled:
+            return
+        if self._docker_lifecycle_active():
+            # Roster exports are `compose run` one-offs; starting one mid-lifecycle
+            # trips the mod helper's "nothing running" preflight. Retry after it ends.
+            QTimer.singleShot(1000, self._start_pending_account_load)
             return
         self._account_start_scheduled = False
         if self._close_in_progress or self._account_thread is not None:
