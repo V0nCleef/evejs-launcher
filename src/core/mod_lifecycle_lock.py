@@ -6,6 +6,7 @@ automatically while the harmless file remains in ``_local``.
 """
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -21,8 +22,13 @@ class ModLifecycleBusyError(RuntimeError):
     """Raised when another launcher or installer owns the mod lifecycle."""
 
 
-_PROCESS_GUARD = threading.Lock()
+class DockerOfflineExportBusyError(RuntimeError):
+    """A launcher-owned offline Docker read and mod mutation cannot overlap."""
+
+_PROCESS_GUARD = threading.Condition()
 _PROCESS_HELD_ROOTS: set[str] = set()
+_DOCKER_EXPORTS: Counter[str] = Counter()
+_DOCKER_EXPORT_PAUSES: Counter[str] = Counter()
 
 
 class ModLifecycleLease:
@@ -87,6 +93,44 @@ def _claim_in_process(root: Path) -> None:
 def _release_in_process(root: Path) -> None:
     with _PROCESS_GUARD:
         _PROCESS_HELD_ROOTS.discard(_root_key(root))
+
+
+@contextmanager
+def docker_offline_export(evejs_root: Path) -> Iterator[None]:
+    """Register an in-flight launcher Compose run before it can create a container."""
+    key = _root_key(evejs_root.resolve())
+    with _PROCESS_GUARD:
+        if key in _PROCESS_HELD_ROOTS or _DOCKER_EXPORT_PAUSES[key]:
+            raise DockerOfflineExportBusyError("Docker character data will refresh after mod preparation.")
+        _DOCKER_EXPORTS[key] += 1
+    try:
+        yield
+    finally:
+        with _PROCESS_GUARD:
+            _DOCKER_EXPORTS[key] -= 1
+            if not _DOCKER_EXPORTS[key]:
+                del _DOCKER_EXPORTS[key]
+                _PROCESS_GUARD.notify_all()
+
+
+@contextmanager
+def pause_docker_offline_exports(evejs_root: Path, *, timeout_sec: float = 25.0) -> Iterator[None]:
+    """Drain this launcher's already-started exports before a stopped-project check."""
+    key = _root_key(evejs_root.resolve())
+    with _PROCESS_GUARD:
+        _DOCKER_EXPORT_PAUSES[key] += 1
+    try:
+        with _PROCESS_GUARD:
+            if not _PROCESS_GUARD.wait_for(lambda: not _DOCKER_EXPORTS[key], timeout_sec):
+                raise DockerOfflineExportBusyError(
+                    "The launcher is still reading the Docker character data. Retry the mod action after it finishes."
+                )
+        yield
+    finally:
+        with _PROCESS_GUARD:
+            _DOCKER_EXPORT_PAUSES[key] -= 1
+            if not _DOCKER_EXPORT_PAUSES[key]:
+                del _DOCKER_EXPORT_PAUSES[key]
 
 
 def _open_lock_file(path: Path) -> BinaryIO:

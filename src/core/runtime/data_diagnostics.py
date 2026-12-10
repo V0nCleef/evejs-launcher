@@ -11,7 +11,7 @@ _REASONS = {
     "unknown", "invalid_json", "invalid_collection", "invalid_field",
     "duplicate_identity", "account_mismatch", "command_failed",
     "command_timeout", "command_unavailable", "too_large", "parser_rejected",
-    "unsupported_result", "inconsistent_identity", "mods_unavailable",
+    "unsupported_result", "inconsistent_identity", "mods_unavailable", "mod_lifecycle_busy",
 }
 _FIELDS = {
     "unknown", "accounts", "players", "accountId", "accountName", "role",

@@ -8855,12 +8855,16 @@ class MainWindow(QMainWindow):
         self._data_load_warning = ""
         cached = self.__dict__.get("_last_roster_token")
         token = failure.token
-        if (failure.code in {"export_timeout", "roster_timeout"}
+        if (failure.code in {"export_timeout", "roster_timeout", "mod_lifecycle_busy"}
                 and cached is not None and cached.settings_identity == token.settings_identity
                 and self._accounts and cached.target_identity == token.target_identity
                 and (not self._docker_mode() or (cached.target_identity is not None
                      and cached.target_identity == self._current_observed_docker_target_identity()))):
-            self._data_load_error = "Character refresh timed out. Showing the last loaded roster."
+            self._data_load_error = (
+                "Docker mod preparation is in progress. Showing the last loaded roster."
+                if failure.code == "mod_lifecycle_busy"
+                else "Character refresh timed out. Showing the last loaded roster."
+            )
         else:
             self._last_roster_token = None
             self._data_load_error = failure.message or "Character data could not be loaded."

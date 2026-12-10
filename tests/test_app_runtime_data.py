@@ -301,13 +301,14 @@ def test_roster_precedes_statistics_and_survives_same_target_timeout(qapp, monke
 
     class Source:
         timeout = False
+        error_code = "export_timeout"
         statistics_timeout = False
 
         def load_accounts_progressively(self, publish_roster):
             if self.timeout:
                 if backend is RuntimeBackend.NATIVE:
                     raise TimeoutError
-                raise DataSourceError("export_timeout", "Docker roster query timed out")
+                raise DataSourceError(self.error_code, "Docker roster temporarily unavailable")
             roster = deepcopy(account)
             roster.characters[0].statistics_available = False
             if not publish_roster([roster]):
@@ -354,6 +355,14 @@ def test_roster_precedes_statistics_and_survives_same_target_timeout(qapp, monke
             _wait_until(qapp, lambda: not window._data_load_active())
             assert page._cards[key] is card and card.isk == "2.5M"
             assert "last loaded roster" in page._data_error and not page._launch_available
+
+        if backend is RuntimeBackend.DOCKER_COMPOSE:
+            provider.error_code = "mod_lifecycle_busy"
+            page.refresh_button.click()
+            _wait_until(qapp, lambda: not window._data_load_active())
+            assert page._cards[key] is card and card.isk == "2.5M"
+            assert "mod preparation is in progress" in page._data_error
+            assert not page._launch_available
 
         provider.timeout = False
         page.refresh_button.click()

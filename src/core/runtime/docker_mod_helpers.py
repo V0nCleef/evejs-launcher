@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import uuid
 
+from src.core.mod_lifecycle_lock import DockerOfflineExportBusyError, pause_docker_offline_exports
 from src.core.runtime.data import docker_project_identity
 from src.core.runtime.docker_cli import redact_docker_diagnostic
 from src.core.service_status import DockerControlPolicy
@@ -39,6 +40,15 @@ class DockerModHelperController:
         self.expected_identity = expected_identity
 
     def execute(self, descriptor, action, *, settings=None, host_capabilities=None, update=None):
+        if action in MUTATIONS:
+            try:
+                with pause_docker_offline_exports(self.target.project_directory):
+                    return self._execute(descriptor, action, settings, host_capabilities, update)
+            except DockerOfflineExportBusyError as exc:
+                raise DockerModHelperError(str(exc)) from None
+        return self._execute(descriptor, action, settings, host_capabilities, update)
+
+    def _execute(self, descriptor, action, settings, host_capabilities, update):
         spec = descriptor.docker
         if spec is None or action not in spec.server_actions:
             raise DockerModHelperError("The mod has not declared this container action.")

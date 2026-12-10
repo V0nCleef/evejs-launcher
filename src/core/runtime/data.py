@@ -6,6 +6,7 @@ A verified host bind can use the native SQLite reader.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 import hashlib
 import json
@@ -18,6 +19,7 @@ from src.core import db
 from src.core.db import Account, Character
 from src.core.evejs_compatibility import SHARED_GAME_STORE_RELEASES
 from src.core.mod_evejs_compatibility import installed_evejs_version
+from src.core.mod_lifecycle_lock import DockerOfflineExportBusyError, docker_offline_export
 from src.core.runtime.character_display import DISPLAY_SCRIPT
 from src.core.runtime.character_roster import ROSTER_IDENTITIES_SCRIPT, ROSTER_SCRIPT
 from src.core.runtime.data_diagnostics import DataDiagnostic, value_kind
@@ -248,17 +250,22 @@ class DockerExportDataSource:
         args = self.target.compose_args(self.runner.executable, *command)
         self._assert_allowlisted(args, char_id, display=display, roster_script=roster_script)
         try:
-            projection = self.runner.run_parsed(
-                args,
-                cwd=self.target.project_directory,
-                parser=lambda stdout: _project_export_stdout(
-                    stdout,
-                    output_limit=self.output_limit,
-                    projector=projector,
-                    stage=stage,
-                ),
-                timeout=self.timeout,
-            )
+            with docker_offline_export(self.target.project_directory) if command[0] == "run" else nullcontext():
+                projection = self.runner.run_parsed(
+                    args,
+                    cwd=self.target.project_directory,
+                    parser=lambda stdout: _project_export_stdout(
+                        stdout,
+                        output_limit=self.output_limit,
+                        projector=projector,
+                        stage=stage,
+                    ),
+                    timeout=self.timeout,
+                )
+        except DockerOfflineExportBusyError as exc:
+            raise DataSourceError(
+                "mod_lifecycle_busy", str(exc), diagnostic=DataDiagnostic(stage, "mod_lifecycle_busy"),
+            ) from None
         except FileNotFoundError as exc:
             raise DataSourceError(
                 "docker_cli_unavailable",

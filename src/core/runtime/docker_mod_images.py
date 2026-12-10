@@ -9,6 +9,8 @@ import re
 import stat
 import tempfile
 
+from src.core.mod_lifecycle_lock import DockerOfflineExportBusyError, pause_docker_offline_exports
+
 _IMAGE = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _HEADER = "# Managed by EveJS Launcher: mod images v1\n"
@@ -128,6 +130,14 @@ def validate_image_record(value):
 
 def stage_image(descriptor, target, inspector, runner, *, transaction_id=None):
     """Build immutable candidate image while every selected writer is stopped."""
+    try:
+        with pause_docker_offline_exports(target.project_directory):
+            return _stage_image(descriptor, target, inspector, runner, transaction_id)
+    except DockerOfflineExportBusyError as exc:
+        raise DockerModImageError(str(exc)) from None
+
+
+def _stage_image(descriptor, target, inspector, runner, transaction_id):
     spec = descriptor.docker.image
     root = Path(descriptor.root).resolve(strict=True)
     if root != target.project_directory.resolve(strict=True):

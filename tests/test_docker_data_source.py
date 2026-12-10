@@ -9,6 +9,7 @@ from types import MappingProxyType
 
 import pytest
 
+from src.core.mod_lifecycle_lock import pause_docker_offline_exports
 from src.core.runtime.data import (
     DataSourceError,
     DockerExportDataSource,
@@ -205,6 +206,23 @@ def _command_error(
         timed_out,
     )
     return DockerCommandError("compose", result)
+
+
+def test_only_offline_one_off_reads_wait_for_docker_mod_preparation(tmp_path: Path) -> None:
+    offline_runner = FakeRunner([json.dumps(_export_payload())])
+    offline = _source(tmp_path, "exited", offline_runner, control_policy=DockerControlPolicy.MANAGED)
+    running_runner = FakeRunner([json.dumps(_export_payload())])
+    running = _source(tmp_path, "running", running_runner)
+
+    with pause_docker_offline_exports(tmp_path):
+        with pytest.raises(DataSourceError) as error:
+            offline.load_accounts()
+        assert error.value.code == "mod_lifecycle_busy"
+        assert not offline_runner.calls
+        assert running.load_accounts()
+
+    assert offline.load_accounts()
+    assert "run" in offline_runner.calls[0][0]
 
 
 def test_running_container_read_uses_exact_allowlisted_exec(tmp_path: Path) -> None:
