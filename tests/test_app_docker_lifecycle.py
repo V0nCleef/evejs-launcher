@@ -1815,3 +1815,22 @@ def test_ordinary_unverified_start_retries_read_only_and_keeps_quarantine_on_fai
     assert all(kwargs["verification_only"] for _,kwargs in calls)
     assert all(action not in {DockerLifecycleAction.STOP_GAME,DockerLifecycleAction.STOP_ALL} for action,_ in calls)
     window.deleteLater()
+
+
+@pytest.mark.parametrize("action", [DockerLifecycleAction.RECREATE_GAME, DockerLifecycleAction.RECREATE_STACK])
+def test_mod_recreation_reports_delayed_startup_and_allows_owned_cancellation(qapp, tmp_path, action):
+    window = _bare_docker_window(tmp_path)
+    window._announce_shipboard = lambda *_a, **_kw: None
+    assert window._begin_docker_lifecycle(action)
+    worker, _complete = window._captured_lifecycle
+    window._lifecycle_worker = worker
+    assert window._runtime_snapshot.startup_can_cancel
+    assert window._runtime_snapshot.game is ServiceState.STARTING
+    worker.starting.emit(DockerLifecycleResult(action, False, pending=True, diagnostic_code="still_starting"))
+    assert window._runtime_snapshot.startup_delayed
+    assert window._runtime_snapshot.startup_can_cancel
+    assert window._runtime_snapshot.game is ServiceState.STARTING
+    window._cancel_service_startup()
+    assert worker._startup_cancellation.is_set()
+    assert window._runtime_snapshot.game is ServiceState.STOPPING
+    window.deleteLater()

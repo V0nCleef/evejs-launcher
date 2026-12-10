@@ -923,3 +923,23 @@ def test_unconsumed_recreate_target_failure_rolls_back_and_clears_marker(
     assert window._pending_docker_mod_plan is None
     assert window._mod_lifecycle_lease is None
     assert failures and "prior state was restored" in failures[-1]
+
+
+
+def test_failed_mod_recreate_keeps_bounded_redacted_reason(qapp, tmp_path, monkeypatch):
+    window = _window(tmp_path)
+    failures = []
+    monkeypatch.setattr(app_module.QMessageBox, "critical", lambda _parent, title, text: failures.append((title, text)))
+    window._pending_docker_mod_plan = None
+    window._pending_docker_mod_lifecycle_result = DockerLifecycleResult(
+        DockerLifecycleAction.RECREATE_GAME, False,
+        error="Docker server exited with code 1. token=private-sentinel " + "x" * 1000,
+        diagnostic_code="container_exited")
+    window._on_docker_mod_recreate_completed(False)
+    assert failures[0][0] == "Docker Mod Verification Pending"
+    assert "exited with code 1" in failures[0][1]
+    assert "private-sentinel" not in failures[0][1]
+    assert "[REDACTED]" in failures[0][1]
+    assert len(failures[0][1]) < 900
+    assert window._current_mod_runtime_snapshot is None
+    window.deleteLater()

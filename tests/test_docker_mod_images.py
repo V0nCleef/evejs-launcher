@@ -166,3 +166,18 @@ def test_ambiguous_image_registry_is_not_used_or_replaced(tmp_path, document):
     with pytest.raises(DockerModImageError):
         images._registry(tmp_path)
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("state", ["running", "paused", "restarting", "removing", "unknown", None])
+def test_image_staging_names_addon_blocker_even_with_game_and_market_offline(tmp_path, state):
+    from src.core.service_status import ServiceState
+    folder, manifest, target, inspector = setup(tmp_path)
+    report = inspector.preflight(target)
+    report.records["playerbots-addon"] = ContainerRecord(
+        "playerbots-addon", "fixture-addon", "a" * 12, ServiceState.UNKNOWN,
+        None, None, (), raw_state=state)
+    runner = Runner(manifest["docker"]["image"]["files"][0]["sha256"])
+    with pytest.raises(DockerModImageError, match="Not safely stopped: playerbots-addon"):
+        stage_image(read_api_manifest(tmp_path, folder), target, inspector, runner)
+    assert runner.commands == []
+    assert not (tmp_path / ".evejs-launcher/docker-images.json").exists()

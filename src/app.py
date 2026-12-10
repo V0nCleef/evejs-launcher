@@ -211,7 +211,7 @@ from .core.service_status import (
     ServiceState,
     derive_service_state,
 )
-from .core.runtime.docker_cli import DockerCommandRunner
+from .core.runtime.docker_cli import DockerCommandRunner, redact_docker_diagnostic
 from .core.runtime.docker_character_creation import (
     DockerCharacterCreationRequest,
     DockerCharacterCreationResult,
@@ -2093,6 +2093,7 @@ class MainWindow(QMainWindow):
         startup_wait = not verification_only and action in {
             DockerLifecycleAction.START_GAME, DockerLifecycleAction.START_STACK,
             DockerLifecycleAction.START_MARKET, DockerLifecycleAction.RESTART_GAME,
+            DockerLifecycleAction.RECREATE_GAME, DockerLifecycleAction.RECREATE_STACK,
         }
         if startup_wait:
             self._startup_started_ns = time.monotonic_ns()
@@ -5139,6 +5140,9 @@ class MainWindow(QMainWindow):
 
         if not succeeded:
             failure = "Docker did not recreate the Game server successfully."
+            detail = getattr(result, "error", None)
+            if detail:
+                failure += "\n\n" + redact_docker_diagnostic(detail)
         elif not isinstance(plan, ModRuntimePlan):
             failure = "The Docker mod runtime plan was lost before verification."
         elif (

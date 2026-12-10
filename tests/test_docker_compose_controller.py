@@ -1006,12 +1006,13 @@ def _running_stack(game_state=ServiceState.ONLINE, health="healthy"):
             "market": record("market", ServiceState.ONLINE, raw="running", health="healthy")}
 
 
+@pytest.mark.parametrize("action", [DockerLifecycleAction.START_STACK, DockerLifecycleAction.RECREATE_GAME, DockerLifecycleAction.RECREATE_STACK])
 @pytest.mark.parametrize("health", ["starting", "unhealthy"])
-def test_watched_start_stays_pending_past_old_deadline_then_ready(tmp_path, health):
+def test_watched_start_stays_pending_past_old_deadline_then_ready(tmp_path, health, action):
     warming = _running_stack(ServiceState.STARTING if health == "starting" else ServiceState.FAILED, health)
     ready = _running_stack()
     initial = {**warming, "server": ContainerRecord.absent("server")}
-    inspector = SequenceInspector(initial, [warming, warming, ready, ready])
+    inspector = SequenceInspector(initial, ([initial, initial, initial] if action is DockerLifecycleAction.RECREATE_STACK else []) + [warming] * 10 + [ready, ready])
     runner = FakeRunner()
     waited = []
     controller = ManagedComposeController(ComposeTarget(tmp_path / "compose.yaml", tmp_path), inspector, runner,
@@ -1020,13 +1021,18 @@ def test_watched_start_stays_pending_past_old_deadline_then_ready(tmp_path, heal
     progress = []
     controller.watch_startup(progress.append, Event())
 
-    result = controller.execute(DockerLifecycleAction.START_STACK)
+    result = controller.execute(action)
 
     assert result.succeeded and result.game_runtime_identity == "server-epoch"
     assert [item.diagnostic_code for item in progress] == ["starting", "still_starting"]
     assert all(item.pending and item.error is None for item in progress)
-    assert waited == [2.0, 2.0]
-    assert [args[-3:] for args, _, _ in runner.calls] == [("up", "-d", "server")]
+    assert waited == [2.0] * 10
+    commands = [args for args, _, _ in runner.calls if args[0] != "inspect"]
+    if action is DockerLifecycleAction.START_STACK:
+        assert len(commands) == 1 and commands[0][-3:] == ("up", "-d", "server")
+    else:
+        assert commands[-1][-5:] == ("up", "-d", "--no-deps", "--force-recreate", "server")
+        assert len(commands) == (3 if action is DockerLifecycleAction.RECREATE_STACK else 1)
 
 
 def test_watched_market_dependency_cancels_without_starting_game(tmp_path):
@@ -1119,7 +1125,8 @@ def test_watched_start_keeps_waiting_if_health_flaps_during_attestation(tmp_path
     assert progress[0].records["server"].state is ServiceState.STARTING
 
 
-def test_watched_managed_start_refuses_remote_context_before_mutation(tmp_path):
+@pytest.mark.parametrize("action", [DockerLifecycleAction.START_GAME, DockerLifecycleAction.RECREATE_GAME])
+def test_watched_managed_start_refuses_remote_context_before_mutation(tmp_path, action):
     initial = _running_stack()
     endpoints = RuntimeEndpoints(*(Endpoint(role, "127.0.0.1", port, port, "tcp") for role, port in (
         ("server", 26000), ("server", 26001), ("server", 26002), ("server", 26003),
@@ -1139,7 +1146,7 @@ def test_watched_managed_start_refuses_remote_context_before_mutation(tmp_path):
         RemoteInspector(initial), runner, policy=DockerControlPolicy.MANAGED)
     controller.watch_startup(lambda _: pytest.fail("The project is outside local control."), Event())
 
-    result = controller.execute(DockerLifecycleAction.START_GAME)
+    result = controller.execute(action)
     assert not result.succeeded and result.diagnostic_code == "docker_engine_not_local"
     assert not runner.calls
 
@@ -1158,7 +1165,8 @@ def test_watched_start_refuses_project_drift_without_stopping_containers(tmp_pat
     assert [args[-3:] for args, _, _ in runner.calls] == [("up", "-d", "server")]
 
 
-def test_watched_start_reports_confirmed_exit_including_code_zero(tmp_path):
+@pytest.mark.parametrize("action", [DockerLifecycleAction.START_GAME, DockerLifecycleAction.RECREATE_GAME])
+def test_watched_start_reports_confirmed_exit_including_code_zero(tmp_path, action):
     records = _running_stack()
     exited = {**records, "server": replace(records["server"], raw_state="exited", exit_code=0)}
     controller = ManagedComposeController(ComposeTarget(tmp_path / "compose.yaml", tmp_path),
@@ -1166,7 +1174,7 @@ def test_watched_start_reports_confirmed_exit_including_code_zero(tmp_path):
         sleep_fn=lambda _: pytest.fail("A verified exit is terminal."))
     controller.watch_startup(lambda _: pytest.fail("A verified exit is terminal."), Event())
 
-    result = controller.execute(DockerLifecycleAction.START_GAME)
+    result = controller.execute(action)
     assert not result.succeeded and not result.cancelled and result.diagnostic_code == "container_exited"
     assert "exited with code 0" in result.error
 

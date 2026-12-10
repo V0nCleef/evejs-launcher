@@ -158,6 +158,8 @@ _STARTUP_SERVICES = {
     DockerLifecycleAction.START_GAME: ("server", "market"),
     DockerLifecycleAction.START_STACK: ("server", "market"),
     DockerLifecycleAction.RESTART_GAME: ("server",),
+    DockerLifecycleAction.RECREATE_GAME: ("server", "market"),
+    DockerLifecycleAction.RECREATE_STACK: ("server", "market"),
 }
 _STOP_SERVICES = {
     DockerLifecycleAction.STOP_GAME: ("server",),

@@ -139,8 +139,16 @@ def stage_image(descriptor, target, inspector, runner, *, transaction_id=None):
     base_inputs = base_inputs_digest(target)
     if not report.ok or report.config is None or report.records is None:
         raise DockerModImageError("Docker image staging preflight failed.")
-    if any(record.exists and record.raw_state not in {"created", "exited", "dead"} for record in report.records.values()):
-        raise DockerModImageError("Stop the selected project's services before staging its mod image.")
+    blockers = sorted((name, record.raw_state) for name, record in report.records.items()
+                      if record.exists and record.raw_state not in {"created", "exited", "dead"})
+    if blockers:
+        # Game/Market can both be offline while an add-on still owns project data.
+        # Keep the all-service guard and identify bounded Compose service names.
+        detail = ", ".join(f"{name[:64]} ({str(state)[:32]})" for name, state in blockers[:6])
+        if len(blockers) > 6:
+            detail += f", and {len(blockers) - 6} more"
+        raise DockerModImageError("Stop the selected project's services before staging its mod image. "
+                                  f"Not safely stopped: {detail}.")
     service = report.config.services.get(spec.service)
     if service is None or not service.image:
         raise DockerModImageError("The selected service must declare a local base image.")
