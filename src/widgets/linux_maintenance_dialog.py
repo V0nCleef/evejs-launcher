@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (
 
 from src.core.linux_maintenance import (
     LinuxMaintenanceAction as Action, LinuxMaintenanceRequest,
-    LinuxSetupMode, LinuxSetupRequest, run_installer, run_maintenance,
+    LinuxSetupMode, LinuxSetupRequest, SETUP_VERSION, run_installer, run_maintenance,
 )
 from src.widgets.localized_dialogs import (
     LocalizedFileDialog as QFileDialog, LocalizedMessageBox as QMessageBox,
@@ -104,7 +104,7 @@ class LinuxMaintenanceDialog(QDialog):
             self.setup_mode.addItem('Select or reuse its Proton prefix', LinuxSetupMode.PREFIX)
         layout.addWidget(self.setup_mode)
         self.install_button = QPushButton('Open Linux Setup…')
-        self.install_button.setToolTip('Downloads the verified Linux Setup v1.19 wizard and opens it in a terminal.')
+        self.install_button.setToolTip(f'Downloads the verified Linux Setup v{SETUP_VERSION} wizard and opens it in a terminal.')
         self.install_button.clicked.connect(self._install)
         layout.addWidget(self.install_button)
         self.output = QPlainTextEdit()
@@ -188,7 +188,7 @@ class LinuxMaintenanceDialog(QDialog):
         scope = str(self.root) if request.root is not None else 'A new destination chosen in the wizard'
         if QMessageBox.question(self, 'Open Linux Setup?',
             self.setup_mode.currentText() + '\n' + scope + '\n\n'
-            'Download the verified Linux Setup v1.19 wizard and open it in a terminal? '
+            f'Download the verified Linux Setup v{SETUP_VERSION} wizard and open it in a terminal? '
             'It asks before installing system dependencies. Close all EveJS services and EVE clients first.',
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel) == QMessageBox.StandardButton.Yes:

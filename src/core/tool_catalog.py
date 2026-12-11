@@ -448,7 +448,7 @@ def resolve_tools(
         definition = ToolDefinition(
             'linux-maintenance', 'Linux installation and maintenance', 'Client & Setup', 'Linux Setup',
             'Install or prepare EveJS, preview updates, restore backups, retain backups and reseed Market.',
-            Path('.evejs-linux-tools/evejs-linux-update.py'), 'LX', 'client', 'Linux Setup v1.19',
+            Path('.evejs-linux-tools/evejs-linux-update.py'), 'LX', 'client', 'Linux Setup',
             (ToolAction('open', 'Open…'),))
         action = ResolvedToolAction(definition.actions[0], ToolDispatchKind.LINUX_MAINTENANCE)
         return (ResolvedTool(definition, None, True, actions=(action,)), *_unavailable_tools(

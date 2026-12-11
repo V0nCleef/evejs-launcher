@@ -30,6 +30,25 @@ def test_other_platform_retains_standard_verified_context(monkeypatch):
     assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
 
 
+@pytest.mark.parametrize("override", [None, "SSL_CERT_FILE", "SSL_CERT_DIR"])
+def test_linux_download_uses_os_bundle_unless_the_user_overrides_it(monkeypatch, tmp_path, override):
+    from src.updater import tls
+    bundle = tmp_path / "ca-certificates.crt"
+    bundle.touch()
+    loaded = []
+    context = SimpleNamespace(load_verify_locations=lambda *, cafile: loaded.append(cafile))
+    monkeypatch.setattr(tls.sys, "platform", "linux")
+    monkeypatch.setattr(tls, "_LINUX_CA_BUNDLES", (tmp_path / "missing", bundle))
+    monkeypatch.setattr(tls.ssl, "create_default_context", lambda: context)
+    for name in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    if override is not None:
+        monkeypatch.setenv(override, str(tmp_path / "owner-selected"))
+    assert tls.update_ssl_context() is context
+    assert loaded == ([] if override else [str(bundle)])
+    assert context.minimum_version >= ssl.TLSVersion.TLSv1_2
+
+
 def test_unsafe_native_library_fails_closed_without_openssl_fallback(monkeypatch):
     from src.updater import tls
     monkeypatch.setattr(tls.sys, "platform", "win32")

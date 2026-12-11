@@ -1,8 +1,17 @@
-"""Verified updater HTTPS with native Windows certificate chain validation."""
+"""Verified download HTTPS using the host certificate trust."""
 from __future__ import annotations
 
+import os
+from pathlib import Path
 import ssl
 import sys
+
+
+_LINUX_CA_BUNDLES = (
+    Path("/etc/ssl/certs/ca-certificates.crt"),
+    Path("/etc/pki/tls/certs/ca-bundle.crt"),
+    Path("/etc/ssl/cert.pem"),
+)
 
 
 def update_ssl_context():
@@ -19,5 +28,11 @@ def update_ssl_context():
         context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     else:
         context = ssl.create_default_context()
+        # A frozen OpenSSL may look for its compiled-in paths on a different
+        # distro. Load the host bundle explicitly while honoring user CA overrides.
+        if sys.platform.startswith("linux") and not ({"SSL_CERT_FILE", "SSL_CERT_DIR"} & os.environ.keys()):
+            bundle = next((path for path in _LINUX_CA_BUNDLES if path.is_file()), None)
+            if bundle is not None:
+                context.load_verify_locations(cafile=str(bundle))
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     return context

@@ -398,12 +398,13 @@ def open_windows_updater(target: UpdateTarget, release: PreparedRelease) -> int:
     ).returncode
 
 
-def open_linux_setup(target: UpdateTarget, archive: Path, stage: Path) -> int:
+def open_linux_setup(target: UpdateTarget, archive: Path, stage: Path, release_version: str) -> int:
     """Open the verified Linux Setup menu with the installation and ZIP supplied."""
     from urllib.request import urlopen
 
     from .host import external_process_environment
-    from .linux_maintenance import terminal_command
+    from .linux_maintenance import download_setup_bundle, terminal_command
+    from src.updater.tls import update_ssl_context
 
     if target.backend != "native":
         raise UpdateHandoffError("This Linux Setup release supports Native installations.")
@@ -412,11 +413,28 @@ def open_linux_setup(target: UpdateTarget, archive: Path, stage: Path) -> int:
     require_completed_evejs_setup(target.root)
     if os.geteuid() == 0:
         raise UpdateHandoffError("Open Linux Setup as your normal desktop user.")
+    if release_version == "261130.2":
+        installer = download_setup_bundle() / "install-evejs-linux.sh"
+    elif release_version in ("261125.3", "261126.2"):
+        installer = _stage_legacy_linux_setup(stage, urlopen, update_ssl_context())
+    else:
+        raise UpdateHandoffError("This EveJS release does not have a reviewed Linux Setup handoff.")
+
+    # Leaving --mode unset opens the upstream menu. The user chooses Update
+    # there and confirms its plan. No --yes or launch-after-setup behavior.
+    command = terminal_command([
+        "/bin/bash", str(installer), "--no-launch", "--existing", str(target.root),
+        "--zip", str(archive),
+    ])
+    return subprocess.run(command, cwd=installer.parent, env=external_process_environment(), check=False).returncode
+
+
+def _stage_legacy_linux_setup(stage: Path, opener, context) -> Path:
     filename = "EveJS-261126.2-Universal-Linux-Setup-v1.22-Stock-Only.zip"
     local_zip = stage / filename
     digest = hashlib.sha256()
     size = 0
-    with urlopen(f"{LINUX_SETUP_URL}/download/v1.22/{filename}", timeout=30) as response:
+    with opener(f"{LINUX_SETUP_URL}/download/v1.22/{filename}", context=context, timeout=30) as response:
         with local_zip.open("xb") as output:
             while chunk := response.read(_MIB):
                 size += len(chunk)
@@ -431,10 +449,4 @@ def open_linux_setup(target: UpdateTarget, archive: Path, stage: Path) -> int:
         # The complete archive is pinned before extraction.
         zipped.extractall(bundle)
     (installer,) = bundle.glob("*/install-evejs-linux.sh")
-    # Leaving --mode unset opens the upstream menu. The user chooses Update
-    # there and confirms its plan. No --yes or launch-after-setup behavior.
-    command = terminal_command([
-        "/bin/bash", str(installer), "--no-launch", "--existing", str(target.root),
-        "--zip", str(archive),
-    ])
-    return subprocess.run(command, cwd=installer.parent, env=external_process_environment(), check=False).returncode
+    return installer

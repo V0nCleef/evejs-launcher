@@ -134,7 +134,8 @@ class EveJSUpdateDialog(QDialog):
         self._open_attempted = True
         if IS_LINUX:
             self.status.setText("Opening the verified Linux Setup wizard. Keep this launcher open while it runs.")
-            self._run("open", open_linux_setup, self.target, self.archive, Path(self._stage.name))
+            self._run("open", open_linux_setup, self.target, self.archive, Path(self._stage.name),
+                      self._release.version)
         else:
             self.status.setText("Opening the official EveJS updater. Keep this launcher open while it runs.")
             self._run("open", open_windows_updater, self.target, self._release)

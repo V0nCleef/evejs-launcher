@@ -176,3 +176,49 @@ def test_setup_mode_and_existing_root_are_explicit(linux_installation, tmp_path,
     assert command[:3] == ['/bin/bash', str(installer.resolve()), '--no-launch']
     assert command[3:5] == expected
     assert command[5:] == ([] if mode is maintenance.LinuxSetupMode.INSTALL else ['--existing', str(linux_installation.root)])
+
+
+@pytest.mark.parametrize("fail", [None, "certificate", "checksum"])
+def test_linux_setup_download_uses_verified_transport_and_pinned_cache(tmp_path, monkeypatch, fail):
+    import hashlib
+    import io
+    import ssl
+    import urllib.error
+    import urllib.request
+    import zipfile
+    from src.core import host
+
+    content = b"reviewed installer"
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("Linux Setup/install-evejs-linux.sh", content)
+    payload = buffer.getvalue()
+    monkeypatch.setattr(maintenance, "SETUP_ARCHIVE_SHA256",
+                        (hashlib.sha256(payload).hexdigest() if fail != "checksum" else "0" * 64))
+    monkeypatch.setattr(maintenance, "SETUP_TOOL_HASHES",
+                        {"install-evejs-linux.sh": hashlib.sha256(content).hexdigest()})
+    monkeypatch.setattr(host, "cache_directory", lambda: tmp_path)
+    verified = ssl.create_default_context()
+    monkeypatch.setattr(maintenance, "update_ssl_context", lambda: verified)
+    requests = []
+
+    def download(request, *, context, timeout):
+        assert context is verified and context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
+        assert request.full_url == maintenance.SETUP_URL and "/v1.23/" in request.full_url
+        assert timeout == 30
+        requests.append(request)
+        if fail == "certificate":
+            raise urllib.error.URLError(ssl.SSLCertVerificationError("untrusted issuer"))
+        return io.BytesIO(payload)
+
+    monkeypatch.setattr(urllib.request, "urlopen", download)
+    installed = tmp_path / "linux-setup/v1.23"
+    if fail:
+        with pytest.raises(LinuxSetupError, match=("system certificates" if fail == "certificate" else "checksum")):
+            maintenance.download_setup_bundle()
+        assert list(installed.parent.iterdir()) == []
+    else:
+        assert maintenance.download_setup_bundle() == installed
+        assert (installed / "install-evejs-linux.sh").read_bytes() == content
+        assert maintenance.download_setup_bundle() == installed
+    assert len(requests) == 1

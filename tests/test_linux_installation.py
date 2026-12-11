@@ -70,6 +70,29 @@ def test_import_preserves_existing_installation(linux_installation):
     assert conf.read_bytes() == before
 
 
+@pytest.mark.parametrize("version,build,expected", [
+    ("261125.3", 3724492, 3724492),
+    ("261126.2", 3724492, 3724492),
+    ("261130.2", 3724492, 3724492),
+    ("261130.2", 3396210, 3724492),
+    ("261108.1", 3724492, 3396210),
+    ("261130.2", 9999999, 3724492),
+])
+def test_import_binds_client_build_to_evejs_release(linux_installation, version, build, expected):
+    root = linux_installation.root
+    conf = root / ".evejs-linux.conf"
+    before = conf.read_text().replace("EVEJS_VERSION=261108.1", f"EVEJS_VERSION={version}")
+    before = before.replace("SUPPORTED_BUILD=3396210", f"SUPPORTED_BUILD={build}")
+    conf.write_text(before)
+    (root / "config/version.json").write_text(json.dumps({"evejsVersion": version}))
+    if build == expected:
+        assert LinuxInstallation.load(root).build == expected
+    else:
+        with pytest.raises(LinuxSetupError, match=f"requires EVE client build {expected}"):
+            LinuxInstallation.load(root)
+    assert conf.read_text() == before
+
+
 def test_import_refuses_mismatched_root(linux_installation):
     conf = linux_installation.root / ".evejs-linux.conf"
     lines = conf.read_text().splitlines()

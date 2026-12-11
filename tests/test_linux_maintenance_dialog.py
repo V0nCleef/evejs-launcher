@@ -21,6 +21,7 @@ def test_running_operation_rejects_close_until_result_and_thread_finish():
     app = QApplication.instance() or QApplication([])
     release = threading.Event()
     dialog = LinuxMaintenanceDialog('')
+    assert 'Linux Setup v1.23' in dialog.install_button.toolTip()
     dialog.show()
     gui_thread = threading.get_ident()
     observed = []

@@ -22,7 +22,7 @@ def require_docker_runtime(request, installation, *, inspector=None):
     report = selected.preflight(probe.target)
     before = _select_server(report, probe, context, selected)
     endpoints = report.config.endpoints
-    # The proven 3396210 patch has fixed gateway/XMPP addresses. Game, image,
+    # Linux Setup publishes fixed gateway/XMPP addresses. Game, image,
     # proxy and Market host ports come from the selected Compose observation.
     if ((endpoints.assets.host, endpoints.assets.port) != ('127.0.0.1', 26003)
             or (endpoints.xmpp.host, endpoints.xmpp.port) != ('127.0.0.1', 5222)):

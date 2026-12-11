@@ -9,24 +9,33 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 import shutil
+import ssl
+from urllib.error import URLError
+
+from src.updater.tls import update_ssl_context
 
 from .linux_installation import LinuxInstallation, LinuxSetupError, file_sha256, read_json, read_setup_config
 
-SETUP_VERSION = '1.20'
-SETUP_URL = 'https://github.com/Daghie/evejs-linux-setup/releases/download/v1.20/EveJS-261115.2-Universal-Linux-Setup-v1.20-Stock-Only.zip'
-SETUP_ARCHIVE_SHA256 = '2f1648794a3c50c5887f1fc5a8bb22fca0384bf59a2524eca0c98f5f99374526'
-UPDATER_SHA256 = 'ecc5987728430f07ab98c84a47ef79bd0e5ccbac27e36f7f80da533127ae9ff3'
-INSTALLER_SHA256 = '00b9b6fb80497e640d75e45a11f90ca0a0cd990be085ad31ce39300201d05577'
+SETUP_VERSION = '1.23'
+SETUP_URL = ('https://github.com/Daghie/evejs-linux-setup/releases/download/'
+             f'v{SETUP_VERSION}/EveJS-261130.2-Universal-Linux-Setup-v{SETUP_VERSION}-Stock-Only.zip')
+SETUP_ARCHIVE_SHA256 = '008cc41695596d514b68b5e3ccd5f9c8f3e88f9f7cc7f6320d079d03f3ce48b0'
+UPDATER_SHA256 = 'ab9dd9afd515bcc3ff9a32d921a451a7e58ac9b8da3b4bb6b079b19b1a771137'
+INSTALLER_SHA256 = '5e3e88ef5b3f7db1db955f4064e641dd3be4009ebb438603ef4c48db92c26ca3'
 SETUP_TOOL_HASHES = {
-    'install-evejs-linux.sh': '00b9b6fb80497e640d75e45a11f90ca0a0cd990be085ad31ce39300201d05577',
-    'evejs-linux-launcher.sh': '930cf69cce23e347e55a902ce9818a7fff301e95407d9094ac7fdda1d8228433',
+    'install-evejs-linux.sh': INSTALLER_SHA256,
+    'evejs-linux-launcher.sh': 'f6be8b9a9cc7513dd6f5f7156e9072aaf51d7cc7e2f44df84103c2d76ff79c2b',
     'evejs-stale-processes.sh': '2214fef6926b4ba8cc97b2be606323b3bbdb2bcf002313952e1a523c69bc78cd',
-    'evejs-linux-update.py': 'ecc5987728430f07ab98c84a47ef79bd0e5ccbac27e36f7f80da533127ae9ff3',
+    'evejs-linux-update.py': UPDATER_SHA256,
     'update-evejs-linux.sh': '880a1f6388ade09d573a460d1f0ee8301c8410e250a9ef436143b71ed650641f',
     'evejs-linux-client-preflight.py': '9d9d244c5fff2cdb6538224c05131ad112f4959a32a480e5abea5bff81761748',
-    'evejs-linux-lu-compat.py': 'bfa865991ccf5ee4d2c6cd020121f327b47dc1d92a6e6bd0a3d7f79c126f6a00',
-    'portable/steamos-x86_64/manifest.json': 'f220e7b1e552e5e21d93df87532b712ce7eeddb64b1a1358405d8da39007b563',
-    'portable/steamos-x86_64/payload.tar.xz': '0a72c00973d001d523235f2c7d1fde4d89c3bfb879b06f90d12b952656382a55',
+    'evejs-linux-lu-compat.py': '01df9848d470a974b57133f7aaeb30949932de6865b28c8c638fb65a07b8f85a',
+    'evejs-linux-static-data.py': '3bf6d98fdab0e9ceb53d6e29077fd284058afd660380c79250a9d5540b5d132a',
+    'tools/winpy-runner.py': '0c93db394a062af47d1d9a9c9ca7b09557baea41262627cc3a101db0cfae9cc7',
+    'portable/steamos-x86_64/manifest.json': '3fb6d13a6153d1590f93d237cd0ee6176f5971527b8b5b5b12498c8788c3bcee',
+    'portable/steamos-x86_64/payload.tar.xz': 'fbc9c2acb6f365bb2701a2df5e1cd5aa31cc7d8024ef02ed76795b711a5582a5',
+    'compatibility/market-stock-v261126.2.json': '0fd00d5678749c2afc45d86dc728c488fa72872d7fccfebce3ff93eaf821da5c',
+    'compatibility/market-stock-v261130.2.json': '2efa92ddf033d49d5b6bea371b27cb248733d2f3e681405ca8a16d5b30c33f9f',
     'compatibility/market-stock-v0.12.9.json': '4511e9fcc7c1ebcafa51f5c21dd405a668b76fb64dfa99fc3b484aa7f66ccfee',
     'compatibility/market-stock-v261018.1.json': 'cf94f298f3277fabbe9e1839262aeb17de3a410564927f5417d27899d674cbd8',
     'compatibility/market-stock-v261028.1.json': '7450605b93f8dc357d84c5c769945f20971bdeddf15185adaf75f04f7a35d8f5',
@@ -36,6 +45,8 @@ SETUP_TOOL_HASHES = {
 
 
 LEGACY_MAINTENANCE_TOOLS = frozenset({
+    ('ecc5987728430f07ab98c84a47ef79bd0e5ccbac27e36f7f80da533127ae9ff3',
+     'bfa865991ccf5ee4d2c6cd020121f327b47dc1d92a6e6bd0a3d7f79c126f6a00'),
     ('ddaff624167610346cf213e10b0c4d0b01e3756ff7e25c86d800227b2fb8b5c4',
      'b2958773075737be7c624bf29e0e0da32d8841f7bcb543e03051091e6b21b353'),
 })
@@ -70,13 +81,23 @@ def download_setup_bundle() -> Path:
     with tempfile.TemporaryDirectory(prefix='.download-', dir=parent) as temporary:
         stage = Path(temporary)
         archive = stage / 'setup.zip'
-        with urlopen(Request(SETUP_URL, headers={'User-Agent': 'EveJS-Launcher'}), timeout=30) as response, archive.open('xb') as output:
-            total = 0
-            while chunk := response.read(65536):
-                total += len(chunk)
-                if total > 32 * 1024 * 1024:
-                    raise LinuxSetupError('The Linux Setup download exceeds its size limit.')
-                output.write(chunk)
+        request = Request(SETUP_URL, headers={'User-Agent': 'EveJS-Launcher'})
+        try:
+            with urlopen(request, context=update_ssl_context(), timeout=30) as response, archive.open('xb') as output:
+                total = 0
+                while chunk := response.read(65536):
+                    total += len(chunk)
+                    if total > 32 * 1024 * 1024:
+                        raise LinuxSetupError('The Linux Setup download exceeds its size limit.')
+                    output.write(chunk)
+        except URLError as exc:
+            if isinstance(exc.reason, ssl.SSLCertVerificationError):
+                raise LinuxSetupError(
+                    'Could not verify the Linux Setup download using your system certificates. '
+                    f'Download Linux Setup v{SETUP_VERSION} from its GitHub release page, '
+                    'or check the certificate settings for this network and try again.'
+                ) from exc
+            raise
         if file_sha256(archive) != SETUP_ARCHIVE_SHA256:
             raise LinuxSetupError('The Linux Setup download checksum did not match the supported release.')
         extracted = stage / 'extracted'
@@ -255,7 +276,7 @@ def installer_command(setup_folder: Path, request: LinuxSetupRequest = LinuxSetu
     setup_folder = verify_setup_bundle(setup_folder)
     helper = setup_folder / 'install-evejs-linux.sh'
     if not helper.is_file() or helper.is_symlink() or file_sha256(helper) != INSTALLER_SHA256:
-        raise LinuxSetupError('Select the original Linux Setup v1.20 folder.')
+        raise LinuxSetupError(f'Select the original Linux Setup v{SETUP_VERSION} folder.')
     bash = shutil.which('bash')
     if bash is None:
         raise LinuxSetupError('Linux Setup requires Bash.')

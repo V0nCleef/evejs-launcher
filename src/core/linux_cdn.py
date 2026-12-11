@@ -84,7 +84,7 @@ def prepare_unprivileged_cdn(root: Path) -> str:
     root = installation.root
     helper = root / '.evejs-linux-tools/evejs-linux-client-preflight.py'
     if helper.is_symlink() or not helper.is_file() or file_sha256(helper) != SETUP_TOOL_HASHES[helper.name]:
-        raise LinuxSetupError('The verified Linux Setup v1.19 client preflight helper is required.')
+        raise LinuxSetupError('The verified Linux Setup client preflight helper is required.')
     python = shutil.which('python3')
     if python is None:
         raise LinuxSetupError('Linux client preparation requires python3.')

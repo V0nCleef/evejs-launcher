@@ -193,6 +193,29 @@ def test_docker_scope_accepts_stock_certs_without_accepting_save_overrides(tmp_p
             handoff._docker_scope(data, tmp_path)
 
 
+@pytest.mark.parametrize("version,expected", [("261126.2", "v1.22 installer"), ("261130.2", "v1.23 installer")])
+def test_linux_update_handoff_selects_reviewed_setup_for_release(tmp_path, target, monkeypatch, version, expected):
+    from src.core import linux_maintenance as setup
+
+    bundle = tmp_path / "v1.23 installer"
+    legacy = tmp_path / "v1.22 installer" / "install-evejs-linux.sh"
+    monkeypatch.setattr(handoff.os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(handoff, "require_completed_evejs_setup", lambda _root: None)
+    monkeypatch.setattr(handoff, "installed_evejs_version", lambda _root: target.current_version)
+    monkeypatch.setattr(setup, "download_setup_bundle", lambda: bundle)
+    monkeypatch.setattr(handoff, "_stage_legacy_linux_setup", lambda *_args: legacy)
+    monkeypatch.setattr(setup, "terminal_command", lambda command: command)
+    calls = []
+    monkeypatch.setattr(handoff.subprocess, "run",
+                        lambda command, **kwargs: calls.append((command, kwargs)) or SimpleNamespace(returncode=0))
+    archive = tmp_path / "EveJS.zip"
+    assert handoff.open_linux_setup(target, archive, tmp_path, version) == 0
+    [(command, options)] = calls
+    assert command == ["/bin/bash", str(tmp_path / expected / "install-evejs-linux.sh"),
+                       "--no-launch", "--existing", str(target.root), "--zip", str(archive)]
+    assert options["cwd"] == tmp_path / expected
+
+
 @pytest.mark.parametrize("linux", [False, True])
 def test_confirmation_is_explicit_and_handoff_keeps_launcher_busy(
     qapp, target, release_bundle, monkeypatch, linux,
@@ -227,7 +250,7 @@ def test_confirmation_is_explicit_and_handoff_keeps_launcher_busy(
         [(used_target, payload, *rest)] = opened
         assert used_target == target
         if linux:
-            assert payload == archive and len(rest) == 1
+            assert payload == archive and len(rest) == 2 and rest[1] == VERSION
         else:
             assert payload.version == VERSION and not rest
         assert "same EveJS version" in dialog.status.text()

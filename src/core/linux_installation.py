@@ -13,6 +13,8 @@ from pathlib import Path
 import re
 import shlex
 
+from .evejs_compatibility import SHARED_GAME_STORE_RELEASES, STOCK_CLIENT_BUILD
+
 
 class LinuxSetupError(ValueError):
     """An existing prepared installation cannot safely be used."""
@@ -178,8 +180,12 @@ class LinuxInstallation:
             cdn = int(values.get("EVEJS_CDN_PORT", "443"))
         except (KeyError, ValueError) as exc:
             raise LinuxSetupError("Linux Setup has an invalid client build or CDN port.") from exc
-        if build != 3396210 or cdn not in (443, 8443):
-            raise LinuxSetupError("This Linux preview supports client build 3396210 and prepared CDN profiles 443/8443.")
+        expected_build = int(STOCK_CLIENT_BUILD) if version in SHARED_GAME_STORE_RELEASES else 3396210
+        if build != expected_build:
+            raise LinuxSetupError(f"EveJS {version} requires EVE client build {expected_build}. "
+                                  "Prepare a matching copy with Linux Setup.")
+        if cdn not in (443, 8443):
+            raise LinuxSetupError("Linux Setup must prepare CDN port 443 or 8443.")
         mode = values.get("EVEJS_PLATFORM_MODE", "standard-linux")
         if mode not in ("standard-linux", "steamos-portable") or (mode == "steamos-portable" and cdn != 8443):
             raise LinuxSetupError("Linux Setup has an inconsistent platform/CDN profile.")

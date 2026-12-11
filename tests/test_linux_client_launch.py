@@ -1,6 +1,7 @@
 """Exercise the production Proton preparation boundary without running EVE."""
 from dataclasses import replace
 import subprocess
+import json
 import sys
 from types import SimpleNamespace
 
@@ -16,8 +17,14 @@ pytestmark = pytest.mark.skipif(sys.platform != 'linux', reason='Linux profile l
 _NATIVE_POPEN = subprocess.Popen
 
 
-@pytest.fixture
-def prepared_launch(linux_installation, monkeypatch, tmp_path):
+@pytest.fixture(params=[3396210, 3724492])
+def prepared_launch(linux_installation, monkeypatch, tmp_path, request):
+    if request.param == 3724492:
+        conf = linux_installation.root / ".evejs-linux.conf"
+        conf.write_text(conf.read_text().replace("261108.1", "261130.2").replace("3396210", "3724492"))
+        (linux_installation.root / "config/version.json").write_text(json.dumps({"evejsVersion": "261130.2"}))
+        ini = linux_installation.client / "start.ini"
+        ini.write_text(ini.read_text().replace("3396210", "3724492"))
     from src.core import launcher, client_autologin, mod_api_runtime, mod_client_notifications, shared_client_settings
     monkeypatch.setattr(linux_client.LinuxInstallation, 'verified_market_binary', lambda self: tmp_path / 'market')
     for method in ('require_client_trust', 'require_client_patches', 'require_prefix', 'require_backend_tls'):
@@ -33,9 +40,9 @@ def prepared_launch(linux_installation, monkeypatch, tmp_path):
     mods = SimpleNamespace(environment={'EVEJS_FIXTURE_MOD': 'ready'}, arguments=('/fixtureMod=ready',))
     monkeypatch.setattr(mod_api_runtime, 'prepare_public_client_mods', lambda *args, **kwargs: mods)
     monkeypatch.setattr(mod_client_notifications, 'start_client_notifications', lambda *args, **kwargs: None)
-    request = ClientLaunchRequest('fixture-account', 'Fixture Pilot', str(linux_installation.root),
+    launch = ClientLaunchRequest('fixture-account', 'Fixture Pilot', str(linux_installation.root),
         str(linux_installation.client), tmp_path / 'profiles', ClientLaunchContext.native(), auto_login_enabled=True)
-    return request, calls
+    return launch, calls
 
 
 @pytest.mark.parametrize('requested,has_dx12,expected', [
