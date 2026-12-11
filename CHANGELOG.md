@@ -2,6 +2,10 @@
 
 ## Changelog
 
+## v1.0.113 - 2026-12-11
+- **Open Linux Setup** now downloads the verified v1.23 wizard for EveJS 261130.2. The launcher checks the Linux system certificate bundle when its built-in certificate search misses the issuer.
+- Linux Native and Docker now recognize prepared EVE client build 3724492 with matching EveJS releases. Older supported installations can still use build 3396210.
+
 ## v1.0.112 - 2026-12-11
 - Docker mod preparation waits for the launcher's character roster export to finish. Character refresh no longer blocks image staging or mod installation. Other running services still protect the save from concurrent changes. Thanks to Scarlet Red (Reyder95) for reporting the race and sharing PR #7.
 - **Apply & Recreate** keeps watching slow Docker restarts and checks that the replacement server actually became ready.
