@@ -119,14 +119,14 @@ def add_pending_overview_import(
     save_overview_state(state, path)
 
 
-def queue_overview_copies(source_character_id, target_character_ids, path: Path = STATE_FILE) -> None:
+def queue_overview_copies(source_character_id, target_character_ids, path: Path = STATE_FILE, *, captured=None) -> None:
     """Pin the current source snapshot for a one-time import on each target."""
     targets = tuple(dict.fromkeys(target_character_ids))
     if (type(source_character_id) is not int or source_character_id <= 0 or not targets
             or any(type(target) is not int or target <= 0 or target == source_character_id for target in targets)):
         raise ValueError("Choose a source and at least one different character.")
     state = load_overview_state(path)
-    snapshot = _validated_snapshot(state["snapshots"].get(str(source_character_id)))
+    snapshot = _validated_snapshot(captured if captured is not None else state["snapshots"].get(str(source_character_id)))
     if snapshot is None:
         raise OverviewSnapshotRequired(source_character_id)
     pending = state["pendingImports"]

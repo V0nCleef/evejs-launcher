@@ -156,7 +156,11 @@ class CharacterDetailLoader(_DataLoader):
                 return
             self.progress.emit("Loading character details...")
             selection = self._selection_factory()
-            detail = selection.data_source.get_character_detail(self._char_id)
+            if getattr(self, "hangar", False):
+                from ..core.pilot_skills import loading
+                detail = loading(selection.data_source, self._char_id, hangar=True)
+            else:
+                detail = selection.data_source.get_character_detail(self._char_id)
             if not self._cancelled():
                 self.completed.emit(
                     CharacterDetailResult(

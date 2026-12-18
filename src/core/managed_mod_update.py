@@ -9,6 +9,7 @@ import zipfile
 
 from .local_mod_packages import _folder_entries, _ordinary, _zip_entries
 from .mod_loader_state import LOADER_FILENAMES
+from .managed_host_change import PROTOCOL_V2, inputs_for, read_change
 
 from .mod_api_manifest import _relative_path, _safe_path, _object
 
@@ -30,10 +31,20 @@ class ManagedHostUpdate:
     archive: str
     entry: str
     helper_files: tuple[tuple[str, str], ...]
+    previous_files: tuple[tuple[str, str], ...] = ()
+    destination: str = ''
 
 
 def read_contract(raw, release, installed):
+    if len(raw) > 65536:
+        raise ValueError('Managed update manifest is too large.')
     obj = json.loads(raw, object_pairs_hook=_object)
+    if isinstance(obj, dict) and obj.get('protocol') == PROTOCOL_V2:
+        return read_change(obj, release, installed, _read_v1, sha256_hex)
+    return _read_v1(obj, release, installed)
+
+
+def _read_v1(obj, release, installed):
     fields = {'protocol', 'id', 'fromVersion', 'version', 'fromPackageFingerprint',
               'zipSHA256', 'helperEntry', 'helperFiles'}
     if (not isinstance(obj, dict) or set(obj) != fields or obj['protocol'] != PROTOCOL
@@ -74,7 +85,8 @@ def matches_entry(descriptor, contract):
 def verify_helper_inputs(descriptor, contract):
     if not matches_entry(descriptor, contract):
         raise ValueError('The host helper declaration changed.')
-    for name, expected in contract.helper_files:
+    reviewed = inputs_for(descriptor, contract) if contract.protocol == PROTOCOL_V2 else contract.helper_files
+    for name, expected in reviewed:
         path = _safe_path(descriptor.folder, _relative_path(name, 'Helper input'), 'Helper input', file=True)
         with path.open('rb') as stream:
             if hashlib.file_digest(stream, 'sha256').hexdigest() != expected:

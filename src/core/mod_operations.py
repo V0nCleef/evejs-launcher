@@ -182,9 +182,23 @@ def _remove_shared_contributions(context: ModSettingsContext, operation: ModOper
                     continue
                 profile_root = Path(owner.profile_id)
                 if profile_root.parent != operation.profiles_root:
-                    raise RuntimeError("A recorded profile is outside the launcher's profile storage. Its settings were preserved.")
+                    # Windows stores lower-case owner IDs. Use the actual directory
+                    # spelling to derive the exact-account hash, never a sibling's.
+                    from .profiles import account_profiles_root
+                    from .mod_contributions import _bounded_path
+                    _bounded_path(profile_root / ".scope", PROFILES_ROOT.parent)
+                    actual = profile_root.resolve(strict=True)
+                    if (actual != profile_root or not actual.is_dir()
+                            or actual.parent != account_profiles_root(operation.profiles_root, actual.name, ())):
+                        raise RuntimeError("A recorded profile is outside the launcher's profile storage. Its settings were preserved.")
                 private = replace(context, profile_id=owner.profile_id, profile_root=profile_root).mod_data_root
                 preserved.append(private)
+                if profile_root.parent != operation.profiles_root and not private.is_relative_to(profiles_anchor):
+                    # A compact profile can live outside the installation's folder.
+                    # Add only the verified private subtree, excluded from removal.
+                    if not private.is_dir() or private.resolve(strict=True) != private:
+                        raise RuntimeError("A recorded profile is outside the launcher's profile storage. Its settings were preserved.")
+                    store = ContributionStore(root, allowed_roots=store.allowed_roots | {private})
             try:
                 plan = store.plan_remove_batch_locked(owners, preserve_roots=preserved)
             except RemovalEditConflict:

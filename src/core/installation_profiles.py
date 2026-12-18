@@ -135,11 +135,15 @@ def select_profile(cfg: dict, identity: str) -> dict:
     return ensure_profiles(result)
 
 
+def fresh_launch_settings():
+    return dict(auto_start_server=True, auto_start_market=True, auto_login_enabled=True)
+
+
 def add_profile(cfg: dict, name: str, settings: dict) -> dict:
     result = sync_active_profile(cfg)
     if len(result["installation_profiles"]) >= 64:
         raise InstallationProfileError("At most 64 installation profiles are supported.")
-    result["installation_profiles"].append({"id": uuid.uuid4().hex, "name": _name(name), "settings": _settings(settings)})
+    result["installation_profiles"].append({"id": uuid.uuid4().hex, "name": _name(name), "settings": _settings({**fresh_launch_settings(), **settings})})
     _unique(result["installation_profiles"])
     return result
 

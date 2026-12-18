@@ -2,7 +2,7 @@
 
 [Guide home](../00-start-here.md) | [Settings](settings.md) | [Ownership](ownership.md)
 
-Helpers are ordinary local programs. Do not import Qt or launcher internals, or start the EVE client/Game server. The launcher invokes only a declared capability using separate request and result files.
+Helpers are ordinary local programs. Do not import Qt or launcher internals, or start the EVE client/Game server. Host helpers exchange separate request and result files. [Container helpers](portable-docker.md) instead read stdin and return a correlated line on stdout.
 
 ## Invocation and limits
 
@@ -14,13 +14,16 @@ PowerShell: `powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy 
 
 The host passes arguments as a list with `shell=False`. PowerShell uses its own built-in module directory; Node runs with inherited `NODE_OPTIONS` removed. No command string is evaluated.
 
-The process starts suspended, enters a kill-on-close Job Object, then resumes. Timeout, launcher exit and normal completion terminate remaining descendants. The host polls output files and rejects combined stdout/stderr over 256 KiB. Requests/replies are capped at 1 MiB; the entry helper is capped at 32 MiB. Default timeouts: profile/verify 2 minutes, disable/remove 10 minutes, install/recover 1 hour. Keep output concise; never print credentials.
+Windows starts the helper suspended, assigns it to a kill-on-close Job Object, then resumes it. Linux tracks an owned process group. For portable host actions use Node. The Linux launcher rejects Windows PowerShell, checks execute permission and requires ELF or a shebang for executable helpers. A prepared Linux installation can supply its own Node runtime. Timeout, launcher exit and normal completion terminate remaining descendants. The host polls output files and rejects combined stdout/stderr over 256 KiB. Requests/replies are capped at 1 MiB; the entry helper is capped at 32 MiB. Default timeouts: profile/verify 2 minutes, disable/remove 10 minutes, install/recover 1 hour. Keep output concise; never print credentials.
 
 ## Actions
 
 | Action | Purpose |
 | --- | --- |
-| `prepare_server_start` | Opt-in Native server preparation before either Game or Market starts (Launcher 1.0.74+). |
+| `prepare_host` | Check host/client capabilities before selected managed Docker actions. |
+| `prepare_server_start` | Prepare before Native service startup or in a declared Docker server helper before Game. |
+| `prepare_update`, `apply_update` | [Enabled loader updates](updates.md) snapshot external state, then apply recoverable changes. |
+| `commit_update`, `rollback_update` | Finalize or restore the same transaction. Both paths must tolerate retries. |
 | `prepare_profile` | Prepare private mod files and/or the captured profile's EVE text settings. No shared client/global writes. |
 | `install` | Install/update shared integration through the mod's own transaction. |
 | `verify` | Verify physical installed state before client launch. Client-launch verification cannot propose config mutations. |
@@ -63,7 +66,7 @@ Declare either or both notification capabilities to opt in. Requests add an
 
 `launch_result` reports `started` with a PID, or `failed` with no PID and only the
 exception type. It does not expose exception text, credentials or the command
-line. `client_exit` reports `exited` and the process's exit code. Both share one
+line. `client_exit` reports `exited` with an integer exit code, or `null` if the exit status is unknown. Both share one
 opaque launch ID; separate launches get separate IDs even when they use the same
 profile. `started` means process creation succeeded, not successful game login.
 
@@ -217,9 +220,10 @@ server-only mods and client-file mods keep their existing contracts; migration
 must preserve compatibility rather than force every author to rewrite at once.
 There is no Launcher capability called `login_delivery`, no automatic conversion
 of client patches, and no general-purpose mod login API promised by this guide.
-AutoMining's unreleased 1.0.7 candidate is one mod-specific implementation, with
-local gameplay verification on a reviewed native EveJS build. It is not evidence
-that every backend, shared-client combination or future server version works.
+The [client starter](../../../examples/ingame-settings/LOGIN-HANDSHAKE.md)
+shows one integration path. [Shared delivery](portable-docker.md) defines an
+adapter for compatible login implementations. Test your actual server and
+client combination before recommending it.
 
 The Launcher invokes declared update, cleanup, installation, verification and
 profile actions. The author implements payload delivery, compatibility checks,

@@ -2,7 +2,7 @@
 
 [Start here](00-start-here.md)
 
-A release is a downloadable version of your mod on GitHub. The launcher reads it to offer the update button. You publish your mod; you do not need to change the launcher. The version 1.2.3 below is an example.
+Use one mod version across the manifest, tag and ZIP. Here the mod is `1.2.3`. A server release such as `261130.2` belongs in `compatibility.evejsVersions`. That list describes tested versions. Unlisted or unknown servers can still see an offer. Check actual files and client builds in your mod.
 
 ![Demo screenshot — open to enlarge](images/update-available.png)
 
@@ -20,7 +20,7 @@ A release is a downloadable version of your mod on GitHub. The launcher reads it
 
 [Open full-size image](images/release-information.png)
 
-3. Create a GitHub release in the repository named by your mod. For version 1.2.3, use the tag `v1.2.3`. Attach BOTH files: `YourMod-1.2.3.zip` and `YourMod-1.2.3.update.json`. Write a short list of changes. GitHub’s automatic “Source code” downloads do not replace your mod ZIP.
+3. For an approved release tagged `v1.2.3`, attach `YourMod-1.2.3.zip` and `YourMod-1.2.3.update.json` to the declared repository. Add release notes. The [Managed Docker](19-portable-docker.md) host helper path needs a third file. Keep rehearsals local.
 
 ![Demo screenshot — open to enlarge](images/release-files.png)
 
@@ -35,6 +35,8 @@ A release is a downloadable version of your mod on GitHub. The launcher reads it
 ![Demo screenshot — open to enlarge](images/configure-reopened.png)
 
 [Open full-size image](images/configure-reopened.png)
+
+For a supported Native loader that must preserve work in progress, declare `launcherApi.enabledUpdate` with exact `fromVersions`. Snapshot in `prepare_update`, replace in `apply_update`, then finalize in `commit_update` or restore in `rollback_update`. Test retries after a lost reply. The handoff includes the full update contract.
 
 ---
 

@@ -104,6 +104,7 @@ class ModRelease:
     evejs_versions: tuple[str, ...] | None = None
     metadata_verified: bool = False
     managed_host: ManagedHostUpdate | None = None
+    managed_market: object | None = None
 
 
 def _release_url(url, source, *, asset=False):
@@ -212,6 +213,10 @@ def _managed_offer(release, assets, installed, opener, metadata_digest, metadata
             raw = response.read(65537)
         if len(raw) != size or hashlib.sha256(raw).hexdigest() != digest[7:]:
             raise ValueError('Managed update manifest integrity check failed.')
+        from . import managed_market_update as market
+        body = json.loads(raw)
+        if isinstance(body, dict) and body.get('protocol') == market.PROTOCOL:
+            return replace(release, managed_market=market.read_contract(raw, release, installed))
         return replace(release, managed_host=read_contract(raw, release, installed))
     except (OSError, ValueError, TypeError) as exc:
         logging.getLogger(__name__).warning('Managed Docker helper update unavailable: %s', exc)

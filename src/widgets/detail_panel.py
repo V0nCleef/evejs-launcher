@@ -218,7 +218,7 @@ class DetailPanel(QFrame):
         self._launch_btn.setStyleSheet(
             f"QPushButton {{ background-color: rgba(105, 72, 0, 232); "
             f"color: #FFE39A; border: 1px solid {C['gold']}; border-radius: 4px; "
-            "font-size: 15px; font-weight: 700; }}"
+            "font-size: 15px; font-weight: 700; }"
             f"QPushButton:hover:enabled {{ background-color: {C['gold']}; "
             f"color: {C['void_black']}; }}"
             "QPushButton:focus { border: 2px solid #FFF2C3; }"
@@ -234,7 +234,7 @@ class DetailPanel(QFrame):
         secondary_style = (
             f"QPushButton {{ background-color: rgba(7, 17, 29, 190); "
             f"color: {S['text_secondary']}; border: 1px solid {S['border_bright']}; "
-            "border-radius: 4px; font-size: 13px; font-weight: 600; }}"
+            "border-radius: 4px; font-size: 13px; font-weight: 600; }"
             f"QPushButton:hover {{ color: {S['text_primary']}; border-color: {S['accent']}; }}"
             f"QPushButton:focus {{ border: 2px solid {S['accent']}; }}"
         )

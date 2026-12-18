@@ -11,7 +11,7 @@ Use manifest schema 3, `launcherApi.version: 1`, and minimum Launcher **1.0.80**
 for `docker` schema 1. `docker.dataDirectory` is a stable package-owned relative
 directory. `serverHelper` accepts `runtime: node`, a package-relative `.js`/`.cjs`
 path and explicit lifecycle `actions`. `hostActions` lists actions performed by
-the normal Windows helper. An action cannot appear in both lists. Supported
+the launcher host helper on Windows or Linux. An action cannot appear in both lists. Supported
 actions must also be advertised in `launcherApi.capabilities`.
 
 Server helpers receive one JSON request on stdin (maximum 16 KiB), using
@@ -29,9 +29,22 @@ is limited to 64 KiB. Helpers have a 120-second budget. They run with cleared
 host contributions are accepted from a container response. Keep diagnostics
 bounded and free of secrets. Verify must be read-only, including on failure.
 
-An explicit Windows `prepare_profile` helper can prepare the selected physical
-client and its profile. It receives advertised host capabilities. Do not run a
-Windows executable in Linux or edit an image to prepare a Windows client.
+Separate host checks and profile preferences. Declare `prepare_host` in
+`hostActions` and in the public capabilities to run before container `install`,
+`recover` or `prepare_server_start`. Select the physical client first. Its
+successful, ready response may include `hostCapabilities`, forwarded to that
+container operation. Keep the reply free of edits, receipts, restarts, launch
+arguments and environment overrides. Supply up to 16 flags, using keys matching
+`[A-Za-z][A-Za-z0-9_]{0,63}`. Values are Booleans, integers strictly between
+−2⁵³ and 2⁵³, or strings of at most 256 characters without C0 controls.
+Keep host paths and secrets out of the reply.
+
+`prepare_profile` handles the captured profile on the host. A Linux host needs
+a compatible helper even for a Linux container. Windows PowerShell cannot run
+there. The server helper must be a package-local Node script of at most 2 MiB.
+Use [Portable Helper](../../../examples/mods/portable-helper-demo/README.md)
+as the server-side starting point. `launch_result` and `client_exit` are
+host notifications outside the Docker action lists.
 
 Connect-only mode never runs lifecycle helpers, builds images, creates character
 maintenance containers or changes activation. It observes status, logs and rosters.
@@ -65,15 +78,13 @@ available when next-start mod assets have drifted.
 
 ## Enabled updates and recovery
 
-Docker-only packages may declare `enabledUpdate` protocol
-`evejs-mod-enabled-update-v1`, a stable compatibility ID and exact qualified
-`fromVersions`, with all four server-side phases: `prepare_update`, `apply_update`,
-`commit_update`, `rollback_update`. Implement backups and durable transaction
-decisions; do not merely echo success. The retained old provider remains available
-read-only for rollback. Preserve preferences, balances, inventories, pending jobs
-and unrelated records across install, update, failed acknowledgement, restart,
-Disable, Remove, Undo and Recover. Stop services when the operation needs exclusive
-state; do not treat an unknown runtime as stopped.
+The parser accepts a Docker `enabledUpdate` transaction with four server
+phases. That declaration alone does not qualify a package for the launcher's
+update button. The current [managed update paths](updates.md) for server mods
+cover plain loaders and tightly reviewed host helpers without a `docker` object.
+For a portable container helper or an image contributor, document the manual
+upgrade, backup, reapplication and rollback procedure for the exact project.
+Stop the stack and preserve user state, including incomplete operations.
 
 ## Shared login ABI and ordering
 
@@ -107,3 +118,11 @@ Declare real relationships; never add a hard-coded global list of mod names.
 Qualify Native and Docker separately. Record exact EveJS/client/mod versions,
 codecs, package hashes, action coverage, crash/rollback evidence and actual retail
 UI/RPC proof. Synthetic signed-function tests do not constitute retail-client proof.
+
+## Server preparation
+
+Declare `prepare_server_start` in the server action list. Start the selected
+Market first. Before preparing Game, the launcher checks the running Market
+image against the project's expected image and rechecks the project. Correct
+configuration drift before trying again. A Native declaration alone cannot run
+this container action.

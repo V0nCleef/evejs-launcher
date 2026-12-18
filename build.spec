@@ -9,9 +9,9 @@ from PyInstaller.utils.hooks import collect_submodules
 
 from build_support import reject_contaminated_binaries, sanitize_build_path
 from src.core.mod_guide import catalog_paths
-from decoder_build_support import decoder_build_inputs
 
-_decoder_datas, _decoder_binaries = decoder_build_inputs('windows')
+
+
 
 
 _clean_path, _removed_build_paths = sanitize_build_path(
@@ -100,12 +100,14 @@ BINARY_EXCLUDES = [
     'd3dcompiler_*.dll',  # DirectX shader compiler — not needed
 ]
 
+import orbit_assets
 a = Analysis(
     ['main.py'],
     pathex=[],
-    binaries=_decoder_binaries,
+    binaries=[],
     datas=[
-        *_decoder_datas,
+        *orbit_assets.DATA,
+        
         ('assets/data/character_names.json', 'assets/data'),
         ("assets/hero/hero_nebula.png", "assets/hero"),  # updater artwork fallback
         ('assets/deep_signal/operations_orbital.png', 'assets/deep_signal'),
@@ -117,8 +119,8 @@ a = Analysis(
         # become bundled merely because somebody placed a WAV beside this file.
         # Personal playlist paths remain local config references.
         ('assets/audio/music/celestial_transit.wav', 'assets/audio/music'),
-        ('assets/audio/voice/lyra/*.wav', 'assets/audio/voice/lyra'),
-        ('assets/audio/voice/lyra/manifest.json', 'assets/audio/voice/lyra'),
+        
+        
         ('assets/*.png', 'assets'),
         ('assets/*.ico', 'assets'),
         ('CHANGELOG.md', '.'),
@@ -135,6 +137,7 @@ a = Analysis(
         ('src/core/client/overview_bridge_py27.json', 'src/core/client'),
     ],
     hiddenimports=[
+        *orbit_assets.MODULES,
         'PyQt6.QtWidgets', 'PyQt6.QtCore', 'PyQt6.QtGui',
         'PyQt6.QtMultimedia',
         'sqlite3', 'json', 'socket', 'threading', 'logging',

@@ -2,11 +2,9 @@
 
 [Guide home](../00-start-here.md) | [Manifest](manifest.md) | [Settings](settings.md) | [Examples](examples.md)
 
-Add optional update metadata to a schema-3 package to let users find a newer version, read its release notes and choose whether to install it from Mods. Updates come from public GitHub releases. A gold count badge beside Mods announces compatible updates even while another page is open; it clears when none remain. Checking never installs a mod automatically, and mods without this metadata still support manual import.
-
-**Candidate validation:** the real DLSS5 installer updated a disposable copied client from local `0.5.8-update-demo.1` to `0.5.8-update-demo.2`, verified its installed files, and prepared the same profile before and after with `NeuralUplift=0` retained. Disabling restored the original client files. This used simulated release/download responses through the production release selector, parser and download verifier. Separately, a read-only GitHub check found the actual `v0.5.7` release, and the native launcher displayed the update button, changelog dialog and working Cancel action. No fake release was published and no EVE client was started for this update test. This proves the local update/provider path, not a hosted release-to-release download or new rendering session.
-
-**Compatibility validation:** 40 focused tests passed, including choosing the newest compatible release for `0.12.7.1` instead of one requiring `0.12.8`, blocking only constrained updates when the local version is unknown, allowing omitted restrictions, rejecting package/sidecar mismatches and rechecking EveJS immediately before installation. The gold button uses the launcher's existing `UpdateButton` component and was visually verified alongside the gold Mods-sidebar count badge. The final real DLSS5 provider update also passed with the sidecar contract, actual profile preparation and stock restoration.
+A schema-3 mod can declare a GitHub update source. Users review release notes
+and decide whether to update. Discovery never installs a package. Keep manual
+import available to users migrating from a version without update metadata.
 
 ## Add the metadata
 
@@ -48,9 +46,15 @@ When your mod depends on particular EveJS versions, declare them in its manifest
 "compatibility": {"evejsVersions": ["0.12.7.1", "0.12.7.2"]}
 ```
 
-Entries are exact three- or four-component numeric versions, not ranges. **Omit `compatibility.evejsVersions`, or the entire `compatibility` object, when your mod has no EveJS-version restriction.** No wildcard declaration is needed. This does not waive the mod's other checks: a client-only DLSS5 package can omit EveJS constraints while its installer still strictly verifies the EVE client build and renderer files.
+Use 1–64 distinct exact versions. Numeric releases such as `0.12.7.1` and
+calendar releases such as `261130.2` are valid. A leading lowercase `v` is
+normalized. Ranges, wildcards, invalid dates and duplicate versions fail.
+Omit `compatibility.evejsVersions` if the mod is independent of the server version.
+Keep mod SemVer, EveJS versions and client build numbers separate.
 
-The launcher identifies the selected installation from `config/version.json` (`evejsVersion`) and `package.json` (`version`). If both values are present, they must agree. An unknown or conflicting installation version blocks version-bound offers; updates with no EveJS-version restriction can still be offered.
+The launcher compares `config/version.json` (`evejsVersion`) and `package.json`
+(`version`) when present. A conflict makes the version unknown. Unknown or
+unlisted versions are advisory. A mod's own source and client checks still apply.
 
 Each GitHub release must attach a small JSON file beside its ZIP. Replace `.zip` with `.update.json` in the ZIP filename. For example, `EveJS-DLSS5-0.5.8.zip` pairs with `EveJS-DLSS5-0.5.8.update.json`:
 
@@ -73,7 +77,10 @@ python examples/tools/build_mod_update_metadata.py path/to/Example-1.0.0.zip
 
 The tool reads the actual ZIP's manifest and writes `Example-1.0.0.update.json` beside it. It refuses to overwrite an existing sidecar. Generate metadata after finalizing the ZIP and upload both files to the same release; review an existing sidecar before replacing it after a package change.
 
-The launcher chooses the newest compatible release. It skips a newer release that requires another EveJS version and may offer an older compatible release that is still newer than the installed mod. A compatible available update gets the gold **Update available** button; unsupported releases must not invite installation.
+The launcher checks newer versions in descending order. An unlisted EveJS
+version can still receive the newest otherwise eligible offer. Confirm tested
+versions in the release notes before installing. A ZIP whose declaration
+differs from its sidecar fails the installation check.
 
 ## Keep user configuration
 
@@ -95,7 +102,7 @@ The launcher checks package identity and validates a GitHub asset digest when Gi
 
 ## Runtime and recovery
 
-Native server mods require the server to be stopped before update; client packages require EVE clients to be closed. The launcher does not stop those processes automatically. Docker server-package updates currently require the manual update workflow.
+Native server mods require the server to be stopped before update; client packages require EVE clients to be closed. The launcher does not stop those processes automatically. Check the managed Docker rules below before offering a server-package update.
 
 The previous package is retained during replacement. If installation fails, the launcher attempts to restore the previous version and enabled state through the mod's lifecycle provider. If recovery cannot finish, **Recover mod update** exposes the pending operation. Keep the retained package and recovery records until recovery succeeds; do not delete them to clear an error. The mod still owns recovery of its external binary changes.
 
@@ -162,7 +169,7 @@ Use a disposable installation and copied EVE client for DLSS5 tests. Keep produc
 
 1. Validate both package manifests with the actual launcher. Give them the same ID, package kind and update source, and different valid versions.
 2. For a local updater fixture, the payload may be identical while the two manifests have explicitly labelled test versions. Keep those packages local; do not publish fake versions to the real stable feed to make a button appear.
-3. Exercise release selection, ZIP and sidecar names, release notes, cancellation and a completed update. Verify stable/prerelease selection, exact EveJS-version matching, omitted constraints, unknown/conflicting installation versions, and rejection of a mismatched version, ID, source or sidecar. A newer incompatible release must not hide an older compatible update.
+3. Exercise release selection, ZIP and sidecar names, release notes, cancellation and a completed update. Verify stable/prerelease selection, exact EveJS-version matching, omitted constraints, unknown/conflicting installation versions, and rejection of a mismatched version, ID, source or sidecar. Check that an advisory version mismatch alone does not hide a newer release.
 4. Change global/profile settings and any declared package-local config before updating. Check those values afterwards, including an absent optional old config file. Test both enabled and disabled packages.
 5. Exercise a failed update and recovery. For a client renderer, separately verify actual installation and rendering on a supported copied client. A local release-response fixture proves updater behavior, not public GitHub delivery or renderer compatibility.
 6. When a genuine release is ready, verify the published tag, attached ZIP and release body against the installed descriptor. Record hosted delivery separately from local fixture results.
@@ -175,3 +182,65 @@ For a complete minimal package to adapt, see [GitHub Update Demo](../../../examp
 ### Update progress in the launcher
 
 The release-notes window stays open after **Update mod** is selected. Download progress shows the percentage and bytes received. Checking, backup, installation, verification, and any rollback use named activity stages rather than estimated percentages. Success or error details remain visible until **Close** is selected. Closing the window is blocked while an update or recovery is running. Launcher-owned stage labels are translated into all eight supported interface languages; author release notes remain unchanged. Mod authors do not need additional manifest fields for this display.
+
+## Managed Docker package updates
+
+Separate the server backend from the host that runs the launcher. These rules
+apply to the local Managed Docker server package. A client package follows its
+own client lifecycle. Connect-only mode cannot apply a server package.
+
+| Installed loader | Procedure |
+| --- | --- |
+| Plain schema-3 loader using `loader_rename` with Docker support, no `launcherApi` and no `docker` | Use the ordinary ZIP and `.update.json`. Stop the entire project and check the same local engine and Compose project. |
+| Node host helper with the exact contract below | Add a third file, `.managed-update.json`. The player reviews this specific transition and the host code before installation. |
+| Portable container helper, image contribution or any other server package outside these paths | Document a separate migration and rollback. A successful metadata check alone cannot authorize this replacement. |
+
+### Build the third file
+
+Use the [counter manifest](../../../examples/mods/orbit-counter/evejs-launcher.mod.json),
+[host helper](../../../examples/mods/orbit-counter/orbit-helper.cjs) and its
+[format file](../../../examples/mods/orbit-counter/counter-format.json) as a local example.
+Its repository is a placeholder. Replace it in both copies before real use.
+Use the same schema-3 loader ID, `game_server` restart, `loader_rename`,
+Docker support, `updates` and `launcherApi.version: 1`. Declare a Node helper
+and exactly `install`, `verify`, `prepare_disable`, `prepare_remove` and `recover`.
+Only `prepare_profile` may be added. Omit `docker` and `launcherApi.enabledUpdate`.
+
+Create two ZIPs from separate copies of the package, each with a single
+manifest and a single recognized loader. Change the manifest version in the
+second copy to `1.0.1`. Keep every other manifest field and **all** host helper
+inputs identical. The server loader may change. In this example the release
+asset template is `Orbit-{version}.zip`. Use Python 3.11 or newer from the
+extracted examples root with these local filenames.
+
+```text
+python examples/tools/build_mod_update_metadata.py Orbit-1.0.1.zip
+python examples/tools/build_managed_update.py Orbit-1.0.0.zip Orbit-1.0.1.zip --input counter-format.json
+```
+
+The [transition builder](../../../examples/tools/build_managed_update.py)
+includes the helper entry automatically. Repeat `--input` for every other
+package file the helper reads or executes. Never omit a changed dependency.
+Use at most 256 inputs including the entry. The JSON must fit 64 KiB.
+The builder creates `Orbit-1.0.1.managed-update.json` and refuses overwrite.
+It hashes the files without executing them. It cannot certify the helper's
+behavior, guarantee update eligibility or discover undeclared inputs.
+
+Keep the new ZIP, ordinary sidecar and managed sidecar together. The managed
+offer checks the exact repository and tag URLs and SHA-256 asset digests.
+Protocol `evejs-managed-host-update-v1` binds a single predecessor version and
+package fingerprint to the new ZIP digest, helper entry and input hashes.
+A changed predecessor, host input, source or preserved package bytes can
+invalidate the reviewed transition. Build another transition or provide
+explicit manual migration instructions. Never bypass these checks.
+
+### Rehearse locally
+
+Use disposable installations on both host systems. Keep the engine available
+but the project's services stopped. Select the same physical EVE client and
+close clients. Review the exact version, ZIP, author and helper. Test cancel,
+enabled and disabled updates, a failed verification, retry and recovery on the
+original client, installation and project. Check saved settings and the
+previous package. Confirm that changing a helper input or selecting another
+project refuses the transition before replacement. Keep tests offline and
+record real hosted delivery separately if the author later releases a mod.

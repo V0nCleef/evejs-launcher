@@ -16,13 +16,6 @@ RELEASE_KIND = "evejs-launcher-owned-delivery-v1"
 
 
 def bundle_name(project, platform):
-    if (project / "PROTOTYPE_VERSION").is_file():
-        if platform == "windows":
-            version = (project / "PROTOTYPE_VERSION").read_text().strip()
-            if not version or any(char not in "0123456789.-abcdefghijklmnopqrstuvwxyz" for char in version):
-                raise ValueError("Invalid Authors version")
-            return "EveJS-Launcher-LU-Authors-" + version
-        return "EveJS-Launcher-LU-Authors-Linux-x86_64"
     return "EveJS-Launcher-V1" if platform == "windows" else "EveJS-Launcher-Linux-x86_64"
 
 
@@ -196,7 +189,6 @@ def build(project, platform, *, minimum_free=2 * 1024**3, keep="", invoke=None):
                 return code
             directory = run.payload / "dist" / bundle_name(project, platform)
             executable = directory / ("evejs-launcher" if platform == "linux" else
-                                      "EveJS-Launcher-LU-Authors.exe" if (project / "PROTOTYPE_VERSION").exists() else
                                       "EveJS-Launcher-V1.exe")
             owned(project, executable)
             with executable.open("rb") as stream:

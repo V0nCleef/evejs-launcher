@@ -12,7 +12,7 @@ A source integration can have its own Mods row, toggle and Configure form. A pac
 
 ## Start from a working example
 
-Get `source-overlay-demo` from [15. Example files](15-example-files.md). Try it only in a spare test installation. Its form lets you choose which example section to change and the replacement text. It demonstrates changing one owned part of a server file and restoring it later.
+Extract `source-overlay-demo` from [Example files](15-example-files.md). Stop your disposable server. Copy `example-source.js` to `server/launcher-overlay-demo.js` only if that file does not exist. Import the package, configure one region, enable it and compare the file. Disable it and verify the original text returns. The test file has no gameplay effect.
 
 ![Demo screenshot — open to enlarge](images/source-options.png)
 

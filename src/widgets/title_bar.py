@@ -1,7 +1,7 @@
 """Custom frameless-window title bar for EveJS Launcher V2.
 
 A 36px bar with app logo, title text and min/max/close buttons rendered
-with universally-available Unicode glyphs. Supports drag-to-move and double-click
+with font-independent symbols. Supports drag-to-move and double-click
 to toggle maximize. Window controls invoke the top-level window directly while
 launcher actions use explicit signals.
 """
@@ -83,6 +83,32 @@ class _TitleButton(QPushButton):
             }}
             """
         )
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        # Keep the existing button, tooltip, style, clicks and window semantics.
+        # The symbol in text() tracks maximize versus restore independently of fonts.
+        from PyQt6.QtWidgets import QStyle, QStyleOptionButton, QStylePainter
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        option.text = ""
+        painter = QStylePainter(self)
+        try:
+            painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(QColor("#ecf3f9" if self.isEnabled() else "#58616b"), 1.4))
+            painter.translate(self.width() / 2, self.height() / 2)
+            if self.text() == _GLYPH_CLOSE:
+                painter.drawLine(-5, -5, 5, 5)
+                painter.drawLine(-5, 5, 5, -5)
+            elif self.text() == _GLYPH_MIN:
+                painter.drawLine(-5, 3, 5, 3)
+            elif self.text() == _GLYPH_MAX:
+                painter.drawRect(-5, -5, 10, 10)
+            else:
+                painter.drawRect(-5, -3, 8, 8)
+                painter.drawPolyline(QPoint(-3, -4), QPoint(-3, -6), QPoint(6, -6), QPoint(6, 3), QPoint(4, 3))
+        finally:
+            painter.end()
 
 
 class _AudioTransportButton(QPushButton):

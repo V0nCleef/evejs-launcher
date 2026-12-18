@@ -7,6 +7,7 @@ from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QWidget, QHBoxLayout, QComboBox, QPushButton, QLabel, QSizePolicy, QToolButton, QMenu
 
 from src import config
+from src.core.host import state_directory
 from src.core.installation_profiles import (
     ensure_profiles, select_profile, add_profile, rename_profile, remove_profile,
     InstallationProfileError,
@@ -32,7 +33,10 @@ class InstallationBar(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 3, 0, 3)
         layout.setSpacing(7)
-        self.caption = QLabel("Installation")
+        self.caption = QPushButton("Installation")
+        self.caption.setToolTip("Manage playthroughs")
+        self.caption.setCursor(__import__('PyQt6.QtCore',fromlist=['Qt']).Qt.CursorShape.PointingHandCursor)
+        self.caption.clicked.connect(self.manage)
         layout.addWidget(self.caption)
         self.selector = QComboBox()
         self.selector.setAccessibleName("Installation")
@@ -40,7 +44,7 @@ class InstallationBar(QWidget):
         self.selector.setMaximumWidth(180)
         layout.addWidget(self.selector)
         self.management_buttons = []
-        for text, action in (("Add", self.add), ("Edit", window._open_settings_page), ("Rename", self.rename), ("Remove", self.remove)):
+        for text, action in (("Add", self.add), ("Edit", self.edit), ("Rename", self.rename), ("Remove", self.remove)):
             button = QPushButton(text)
             button.clicked.connect(action)
             layout.addWidget(button)
@@ -64,11 +68,21 @@ class InstallationBar(QWidget):
         layout.addWidget(self.retry)
         layout.addWidget(self.stop)
         self.logs = QPushButton("Open launcher logs")
-        self.logs.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(config.CONFIG_DIR / "logs"))))
+        self.logs.clicked.connect(self._open_logs)
         layout.addWidget(self.logs)
         self.refresh()
         self.selector.currentIndexChanged.connect(self.select)
         register_translatable_widget_tree(self)
+
+    def _open_logs(self):
+        from src.widgets.data_review_text import label
+        try:
+            path = state_directory() / "logs"
+            if path.is_absolute() and QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+                return
+        except (OSError, ValueError, RuntimeError):
+            pass
+        QMessageBox.warning(self, self.logs.text(), label("open_error"))
 
     def minimumSizeHint(self):
         # The footer can choose the compact representation before growing the window.
@@ -154,22 +168,17 @@ class InstallationBar(QWidget):
             settings.load_settings()
         self.refresh()
 
+    def manage(self):
+        from .world_dialog import manager
+        manager(self)
+
     def add(self):
-        name, accepted = QInputDialog.getText(self._launcher, "Installation", "Name")
-        if not accepted:
-            return
-        root = QFileDialog.getExistingDirectory(self._launcher, "Choose EveJS installation")
-        if not root:
-            return
-        try:
-            cfg = add_profile(self._launcher._cfg, name, {
-                "evejs_root": root, "client_path": self._launcher._cfg.get("client_path", ""),
-            })
-            config.save(cfg)
-            self._launcher._cfg.update(cfg)
-            self.refresh()
-        except (InstallationProfileError, OSError) as exc:
-            QMessageBox.warning(self._launcher, "Installation", str(exc))
+        from .world_dialog import choose
+        choose(self)
+
+    def edit(self):
+        from .world_dialog import edit
+        edit(self)
 
     def rename(self):
         identity = self._launcher._cfg.get("active_installation_profile", "default")

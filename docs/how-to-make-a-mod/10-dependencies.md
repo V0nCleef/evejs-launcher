@@ -18,6 +18,8 @@ Add these optional fields to the manifest. Use real mod IDs. `requires` needs an
 
 [Open full-size image](images/dependency-order.png)
 
+Only loaders can use `loadBefore` or `loadAfter`. Each list accepts up to 64 other IDs, compared without regard to case. If both mods are loaders, `requires` also puts the prerequisite first. [Preview the order](19-portable-docker.md) before saving. To remove a prerequisite, disable its dependants first.
+
 ## Try it
 
 Enable the dependent mod without its prerequisite: the launcher should name the missing mod. Then install and enable the prerequisite and retry. [1. Make your first package](01-first-mod.md).

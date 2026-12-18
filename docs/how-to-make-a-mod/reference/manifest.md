@@ -37,9 +37,12 @@ The package also contains exactly one recognized loader state, such as `loader.j
 | `restart` | Yes | `none`, `game_server`, `client`, `launcher` |
 | `launcherApi` | No | Helper declaration below |
 | `settings` | No | [Settings schema 1](settings.md) |
-| `clientMenu` | No | `{"apiVersion":1,"entrypoint":"client/menu.py"}` for the [shared in-game Mods menu](../17-shared-menu.md), Launcher 1.0.69 candidate/menu API 1 |
+| `requires`, `conflicts` | No | Distinct other mod IDs, up to 64 per array |
+| `loadAfter`, `loadBefore` | No | Loader preload ordering only, up to 64 other IDs per array |
+| `docker` | No | [Docker schema 1](portable-docker.md), requires Docker support and matching launcher API capabilities |
+| `clientMenu` | No | `{"apiVersion":1,"entrypoint":"client/menu.py"}` for the [shared in-game Mods menu](../17-shared-menu.md), menu API 1, introduced in Launcher 1.0.69 |
 | `updates` | No | [GitHub release source, asset naming and configuration preservation](updates.md) |
-| `compatibility` | No | `{"evejsVersions":["0.12.7.1"]}` for exact three/four-component version restrictions; omit this field or its version list when EveJS-independent; [release-sidecar rules](updates.md#declare-supported-evejs-versions) |
+| `compatibility` | No | `{"evejsVersions":["0.12.7.1"]}` for a list of tested releases, including exact calendar versions such as `261130.2`; omit this field or its version list when EveJS-independent; [release-sidecar rules](updates.md#declare-supported-evejs-versions) |
 
 Schema 3 does not accept schema-2 `status`. The optional `compatibility` object has the exact EveJS-version shape above. Update-enabled packages may omit it when EveJS-independent. Document additional build compatibility in the package README and verify actual runtime/build requirements in the implementation. Public configured state is not schema-2 Game-server attestation.
 
@@ -64,7 +67,7 @@ selected backend. For two loaders it also places the prerequisite first.
 Disabling/removing a prerequisite while a dependent is enabled is blocked with
 the dependent's name; other mods are never silently disabled or removed.
 
-`loadBefore` and `loadAfter` are optional loader ordering hints: absent or disabled
+Only loaders may declare nonempty `loadBefore` or `loadAfter`. These are ordering hints for preloads, absent or disabled
 targets are ignored. They only order Node preloads; they cannot change integrated
 service initialization. The resolver preserves the saved order wherever the
 declared edges permit it. Native and Managed Docker consume the same resolved
@@ -117,7 +120,7 @@ Legacy external source patches retain their JSON/provider workflow.
 }
 ```
 
-Only `version` is required in `launcherApi`. Minimum launcher version defaults to `1.0.53` and uses three numeric components. `helper` contains exactly `runtime` and `path`. Runtimes are `node`, `powershell`, `executable`. Executable capabilities require an existing helper file within the package. Capabilities are distinct names from the [action table](helpers.md).
+Only `version` is required in `launcherApi`. Stateful loaders can also declare [`launcherApi.enabledUpdate`](updates.md#enabled-mod-handoff-launcher-1079) for an explicit transaction. Version checks apply to the launcher’s mod API compatibility version. Minimum launcher version defaults to `1.0.53` and uses three numeric components. `helper` contains exactly `runtime` and `path`. Runtimes are `node`, `powershell`, `executable`. Executable capabilities require an existing helper file within the package. Capabilities are distinct names from the [action table](helpers.md).
 
 An enabled client package needs `verify` before client launch. `prepare_profile` is optional. Normal new mod versions do not require launcher source edits or publisher-specific source hashes; the stable API and the helper's real target checks define compatibility.
 

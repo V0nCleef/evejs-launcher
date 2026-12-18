@@ -4,7 +4,7 @@
 
 ## What the player sees
 
-These are background notifications for your helper. They do not add a button or prove a successful game login. `launch_result` reports whether the process started; `client_exit` reports that same process’s exit code while the launcher remains open.
+`launch_result` reports process creation, not login. If the launcher stays open, `client_exit` can report the same process ending. An unknown exit code is `null`. A failed spawn has no exit event.
 
 ![Demo screenshot — open to enlarge](images/event-started.png)
 
@@ -16,7 +16,7 @@ These are background notifications for your helper. They do not add a button or 
 
 ## What you declare
 
-Add either capability to the existing list of helper tasks list. Preserve capabilities your helper already needs. Both events share an opaque `launchId` so your helper can match a start with its exit. Notifications cannot change an already submitted launch.
+Add either or both names to `launcherApi.capabilities`. Match `request.event` records by `launchId`. Each callback has 30 seconds. Missed events are never replayed, so keep recovery independent of these notifications.
 
 ![Demo screenshot — open to enlarge](images/event-started.png)
 
@@ -44,4 +44,14 @@ A started process followed by exit code `0` gives your helper two matched events
 
 ```json
 "capabilities": ["launch_result", "client_exit"]
+```
+
+```json
+{
+  "launchId": "8e4a4b99-20cb-4146-93cc-660c46ce4d0d",
+  "status": "exited",
+  "pid": 4120,
+  "exitCode": null,
+  "errorType": ""
+}
 ```

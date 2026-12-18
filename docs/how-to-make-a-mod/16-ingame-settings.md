@@ -18,6 +18,12 @@ For an opt-in menu entry with a small self-contained window, use the new [shared
 
 Follow the `LOGIN-HANDSHAKE.md` for the integration sketch, an authored implementation to study and the checks to run. It is included in the example ZIP and AI handoff. If your build lacks a supported handshake path, document the gap instead of silently adding a new client-file patch. Existing mods may retain a documented fallback during [migration](12-client-files.md).
 
+![Source example from LOGIN-HANDSHAKE.md. Replace the old controller only after the character is ready.](images/login-example.png)
+
+[Open full-size image](images/login-example.png)
+
+*Source example from LOGIN-HANDSHAKE.md. Replace the old controller only after the character is ready.*
+
 ## Start with an example
 
 Give players a small settings window inside the game: a checkbox, interval field, Apply, Reload and status text. Reuse the included pattern and change the labels and values for your mod. The Launcher’s [Configure form](03-configure.md) is a separate option; it does not create this in-game window.
@@ -26,7 +32,7 @@ Give players a small settings window inside the game: a checkbox, interval field
 
 [Open full-size image](images/ingame-settings.png)
 
-*Existing AutoMining window, shown as a real in-game example. The included starter is smaller and has not itself been tested in a live client.*
+*Earlier AutoMining client screenshot. The smaller starter below still needs testing in your game build.*
 
 ## Reuse the three pieces
 

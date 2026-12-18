@@ -24,6 +24,8 @@ Keep shared binary installation global to the physical client. Store character p
 
 [Open full-size image](images/storage-locations.png)
 
+`client-receipt-demo` uses Windows PowerShell. On Linux supply a Node helper or a native executable with execute permission. Choosing Docker changes the server backend. The launcher still checks the helper on the host that owns the copied EVE client.
+
 ## Prefer login delivery for client companions
 
 Prefer delivery through a reviewed EveJS login path for new client companions when the server supports it. This avoids keeping a client archive patched. Existing mods do not have to migrate immediately, and migration must preserve their compatibility. This is a mod-author integration, not a new Launcher API or an automatic conversion of other mods.

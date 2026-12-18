@@ -9,6 +9,7 @@ from src.i18n import translate_ui_phrase as tr
 from src.core.application_operations import active_mutations
 from src.core.mod_manifest import ActivationKind
 from src.core.managed_mod_update import host_helper
+from src.core.managed_market_update import eligible as market_helper
 from src.core.mod_update_source import check_update
 from src.core.mod_evejs_compatibility import installed_evejs_version
 from src.core.mod_updates import install_release, pending_updates, recover_update, review_host_update, supports_docker_package_update
@@ -43,7 +44,7 @@ class ModUpdateController(QObject):
     def key(self, mod):
         version = self.host._page._inventory.evejs_version
         return (str(mod.evejs_root), str(mod.path), mod.version, repr(mod.api_descriptor), version,
-                self.host._page._runtime_backend if host_helper(mod.api_descriptor) else None)
+                self.host._page._runtime_backend if (host_helper(mod.api_descriptor) or market_helper(mod.api_descriptor)) else None)
 
     def inventory_ready(self):
         page = self.host._page
@@ -96,7 +97,7 @@ class ModUpdateController(QObject):
             evejs_version = installed_evejs_version(root)
             def one(mod):
                 try:
-                    options = {'managed_host': True} if backend is RuntimeBackend.DOCKER_COMPOSE and host_helper(mod.api_descriptor) else {}
+                    options = {'managed_host': True} if backend is RuntimeBackend.DOCKER_COMPOSE and (host_helper(mod.api_descriptor) or market_helper(mod.api_descriptor)) else {}
                     return mod, check_update(mod.api_descriptor.updates, mod.version,
                         evejs_version=evejs_version, expected_mod_id=mod.id, **options), ''
                 except Exception as exc:
@@ -162,7 +163,7 @@ class ModUpdateController(QObject):
             QMessageBox.warning(self.host.window, tr('Mod update'), str(exc))
             return
         dialog = ModUpdateDialog(mod, offer, self.host.window)
-        needs_review = context.backend == 'docker' and host_helper(mod.api_descriptor)
+        needs_review = context.backend == 'docker' and (host_helper(mod.api_descriptor) or market_helper(mod.api_descriptor))
         if needs_review:
             dialog.update_btn.setEnabled(False)
             dialog.running = True

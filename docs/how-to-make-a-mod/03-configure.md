@@ -2,17 +2,19 @@
 
 [Start here](00-start-here.md)
 
-[Design Configure forms](03a-configure-forms.md) for mods with several related settings.
-
 ## What the player sees
 
-**Configure** opens your mod’s settings window. The launcher builds this window from the settings described in your mod’s instruction file. You choose the questions and values; you do not have to design or program a window.
+**Configure** opens your mod’s settings window. The launcher builds the form from the fields and values you declare in the manifest.
 
 ![Demo mod row with the Configure button](images/configure-row.png)
 
 [Open full-size image](images/configure-row.png)
 
-*Real launcher row, fictional demo mod. Configure edits preferences; the separate switch enables or disables the mod.*
+Import `examples/mods/configure-demo` from [Example files](15-example-files.md). Choose **Configure** beside **Scan Settings Demo**. This demo saves a value. In a working mod your code reads that value and performs the scan.
+
+![Demo screenshot — open to enlarge](images/configure-default.png)
+
+[Open full-size image](images/configure-default.png)
 
 ## How the code becomes a screen
 
@@ -23,68 +25,47 @@
 - The mod must read that file to use the chosen number.
 - A reminder explains when a server restart is needed. Saving does not restart the server.
 
-![Configure window with the interval changed to 20 and a restart reminder](images/configure-dialog.png)
+![Demo screenshot — open to enlarge](images/control-integer.png)
 
-[Open full-size image](images/configure-dialog.png)
+[Open full-size image](images/control-integer.png)
 
-*Real settings window. The example changes 10 to 20. The screenshot uses English labels; the explanation can be read in your chosen language.*
-
-## Check the result
-
-
-1. Import the complete demo and open **Configure**.
-
-![Demo screenshot — open to enlarge](images/configure-default.png)
-
-[Open full-size image](images/configure-default.png)
-
-
-2. Change **10** to **20**.
+Change **10** to **20**.
 
 ![Demo screenshot — open to enlarge](images/configure-dialog.png)
 
 [Open full-size image](images/configure-dialog.png)
 
+## Check the result
 
-3. Click **Save**. Open `preferences.json`: the saved scan interval is **20**.
+Click **Save**. Check that the imported mod’s `preferences.json` contains `"scanInterval": 20`.
 
 ![Demo screenshot — open to enlarge](images/saved-preferences.png)
 
 [Open full-size image](images/saved-preferences.png)
 
-
-4. Close and reopen Configure. It should still show **20**.
+Close and reopen Configure. It should still show **20**.
 
 ![Demo screenshot — open to enlarge](images/configure-reopened.png)
 
 [Open full-size image](images/configure-reopened.png)
 
-
-5. Try another value, then click **Cancel**. Reopen the form: the saved value is still **20**.
-
-![Demo screenshot — open to enlarge](images/configure-reopened.png)
-
-[Open full-size image](images/configure-reopened.png)
-
-The launcher saves a preference. Your own mod code must read it and use it; this demo does not perform scans. A helper is not needed just to show the form or save values.
-
-![Demo screenshot — open to enlarge](images/saved-preferences.png)
-
-[Open full-size image](images/saved-preferences.png)
+Try another value, then click **Cancel**. Reopen the form and confirm it still shows **20**.
 
 No button? Check that the package has a valid schema-3 manifest and a valid, nonempty settings form declaration.
 
-![Demo screenshot — open to enlarge](images/configure-row.png)
+[Design Configure forms](03a-configure-forms.md) for mods with several related settings.
 
-[Open full-size image](images/configure-row.png)
+![Demo screenshot — open to enlarge](images/configure-layout-wide.png)
+
+[Open full-size image](images/configure-layout-wide.png)
 
 ---
 
 ## Code examples
 
-## What you add
+### Add the settings property
 
-Add this settings form property inside your existing **schema-3** `evejs-launcher.mod.json`. This is a manifest fragment, not a complete file. Do not change the manifest’s own `schemaVersion: 3`; the settings object has its own `schemaVersion: 1`.
+Insert this property inside the outer object of `evejs-launcher.mod.json`, with a comma between properties. The manifest uses schema 3. Its nested `settings` object uses schema 1.
 
 ```json
 "settings": {

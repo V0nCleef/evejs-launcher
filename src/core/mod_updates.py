@@ -17,10 +17,11 @@ import uuid
 
 from .local_mod_packages import LocalModPackages, _fingerprint, _ordinary
 from .mod_api_manifest import read_api_manifest, _relative_path, _safe_path
+from . import managed_market_update as market
 from .mod_lifecycle_lock import acquire_mod_lifecycle_lock
 from .mod_manifest import ActivationKind, scan_mods, set_mod_active_locked
 from .mod_operations import change_mod_state, cleanup_gate
-from .managed_mod_update import PROTOCOL, host_helper as uses_host_helper, matches_entry, verify_helper_inputs, approved_tree_fingerprint, sha256_hex, package_fingerprint
+from .managed_mod_update import PROTOCOL, PROTOCOL_V2, ManagedHostUpdate, host_helper as uses_host_helper, matches_entry, verify_helper_inputs, approved_tree_fingerprint, sha256_hex, package_fingerprint
 from .mod_relationships import plan_mod_order
 from .mod_settings_schema import parse_settings_schema
 from .mod_evejs_compatibility import installed_evejs_version, supports_evejs
@@ -53,6 +54,7 @@ class HostUpdateReview:
     client_path: str
     client: str
     docker: str
+    before: dict | None = None
 
 
 def review_host_update(mod, offer, operation):
@@ -61,12 +63,20 @@ def review_host_update(mod, offer, operation):
     mod = operation.current(mod)
     if not supports_docker_package_update(mod.api_descriptor, offer):
         raise ModUpdateError('A reviewed managed Docker host update is required.')
-    if package_fingerprint(mod.path, LocalModPackages(operation.evejs_root)) != offer.managed_host.original:
+    contract = offer.managed_market if market.eligible(mod.api_descriptor) else offer.managed_host
+    if not contract or package_fingerprint(mod.path, LocalModPackages(operation.evejs_root)) != contract.original:
         raise ModUpdateError('The installed package differs from the author-reviewed original.')
+    if not offer.managed_market and contract.protocol == PROTOCOL_V2:
+        verify_helper_inputs(mod.api_descriptor, contract)
     client = _directory_identity(operation.client_root)
+    identity = _offline_docker_update_identity(operation, host_update=True)
+    before = None
+    if offer.managed_market:
+        before = market.capture(mod, operation, offer)
+        _require_docker_update_identity(operation, identity, host_update=True)
     return HostUpdateReview(offer, mod.active, str(mod.path.resolve(strict=True)),
                             _directory_identity(operation.evejs_root), str(operation.client_root.resolve(strict=True)),
-                            client, _offline_docker_update_identity(operation, host_update=True))
+                            client, identity, before)
 
 
 def _guard_physical_client(guard, operation, expected):
@@ -108,7 +118,18 @@ def _verify_host_package_locked(mod, packages, operation, expected, enabled):
 
 
 def supports_docker_package_update(descriptor, release=None):
-    """Accept a plain loader or a host helper with an explicit release contract."""
+    """Only supported loader and reviewed helper contracts are eligible."""
+    if getattr(release, 'managed_market', None) is not None:
+        return market.supports(descriptor, release)
+    contract = getattr(release, 'managed_host', None)
+    if contract is not None:
+        if not (isinstance(contract, ManagedHostUpdate)
+                and contract.protocol in (PROTOCOL, PROTOCOL_V2)
+                and uses_host_helper(descriptor)
+                and contract.mod_id == release.mod_id == descriptor.id
+                and contract.version == release.version
+                and release.digest == 'sha256:' + contract.archive):
+            return False
     return (
         descriptor is not None
         and descriptor.kind == 'loader'
@@ -190,6 +211,8 @@ def _grant_path(journal):
 
 
 def _grant_fields(journal, data):
+    if data['schemaVersion'] == market.SCHEMA:
+        return market.approval(journal, data)
     fields = ('schemaVersion', 'packageKind', 'target', 'recordId', 'modId', 'oldVersion', 'newVersion',
               'enabled', 'dockerTargetIdentity', 'hostProtocol', 'hostClientIdentity', 'hostRootIdentity',
               'hostOriginal', 'hostCandidate', 'hostApprovedArchive', 'hostRepository')
@@ -208,7 +231,9 @@ def _write_grant(journal, data):
 def _save(path, data):
     # Until a Docker operation is finished, older launchers must refuse its
     # journal instead of treating it as a Native recovery.
-    host_terminal = data['schemaVersion'] == _DOCKER_HOST_HELPER_SCHEMA and data['phase'] in {'complete', 'rolled_back'}
+    host_terminal = data['schemaVersion'] in {_DOCKER_HOST_HELPER_SCHEMA, market.SCHEMA} and data['phase'] in {'complete', 'rolled_back'}
+    if host_terminal and data['schemaVersion'] == market.SCHEMA:
+        data['schemaVersion'] = 2
     if data['schemaVersion'] in {_DOCKER_PACKAGE_UPDATE_SCHEMA, _DOCKER_HOST_HELPER_SCHEMA} and data['phase'] in {'complete', 'rolled_back'}:
         data['schemaVersion'] = 1
     temporary = path.with_suffix('.tmp')
@@ -246,7 +271,7 @@ def _jobs(root):
             and isinstance(data.get('dockerTargetIdentity'), str)
         )
         if data.get('schemaVersion') == _DOCKER_HOST_HELPER_SCHEMA:
-            ordinary_schema = data.get('packageKind') == 'loader' and data.get('hostProtocol') == PROTOCOL and all(
+            ordinary_schema = data.get('packageKind') == 'loader' and data.get('hostProtocol') in (PROTOCOL, PROTOCOL_V2) and all(
                 sha256_hex(data.get(key))
                 for key in ('hostRootIdentity', 'dockerTargetIdentity', 'hostClientIdentity', 'hostOriginal', 'hostCandidate', 'hostApprovedArchive')
             )
@@ -255,6 +280,14 @@ def _jobs(root):
             ordinary = (data.get('schemaVersion') == _DOCKER_HOST_HELPER_SCHEMA and ordinary_schema
                         and (ordinary or data.get('phase') == 'disabling'))
         enabled = data.get('schemaVersion') == 2 and data.get('mode') == ENABLED_UPDATE_PROTOCOL and data.get('phase') in ENABLED_PHASES
+        if 'marketApproval' in data and 'hostProtocol' in data:
+            raise ModUpdateError('Conflicting managed update approvals.')
+        if data.get('schemaVersion') == market.SCHEMA:
+            enabled = (data.get('mode') == ENABLED_UPDATE_PROTOCOL and data.get('phase') in ENABLED_PHASES
+                       and isinstance(data.get('marketApproval'), dict)
+                       and data['marketApproval'].get('protocol') == market.PROTOCOL)
+        elif 'marketApproval' in data and data.get('phase') not in {'complete','rolled_back'}:
+            raise ModUpdateError('The Market update schema changed.')
         if not ordinary and not enabled:
             raise ModUpdateError('Unsupported mod update recovery record.')
         jobs.append((path, data))
@@ -280,7 +313,7 @@ def install_release(mod, release, operation, *, guard, downloader=download_relea
     The package remains disabled until the final provider install succeeds.
     """
     descriptor = mod.api_descriptor
-    scoped = uses_host_helper(descriptor)
+    scoped = uses_host_helper(descriptor) or (operation.backend == "docker" and market.eligible(descriptor))
     lease = _update_lease(operation.evejs_root) if scoped else nullcontext()
     with lease:
         return _install_release(mod, release, operation, guard=guard, downloader=downloader, progress=progress, approved_host_release=approved_host_release)
@@ -316,7 +349,11 @@ def _install_release(mod, release, operation, *, guard, downloader, progress, ap
             docker_identity = approved_host_release.docker
         else:
             docker_identity = _offline_docker_update_identity(operation)
-    host_helper = bool(docker_identity and descriptor.launcher_api)
+    market_update = bool(docker_identity and market.supports(descriptor, release))
+    host_helper = bool(docker_identity and descriptor.launcher_api and not market_update)
+    if market_update:
+        guard = market.guard_for(operation, guard, dict(root=approved_host_release.installation,
+            client=approved_host_release.client, docker=docker_identity))
     packages = LocalModPackages(operation.evejs_root)
     if pending_updates(packages.root):
         raise ModUpdateError('Recover the previous mod update before installing another update.')
@@ -343,9 +380,11 @@ def _install_release(mod, release, operation, *, guard, downloader, progress, ap
             raise ModUpdateError('The package EveJS compatibility differs from its release metadata.')
         if operation.backend not in candidate.supported_backends:
             raise ModUpdateError('The update does not support the selected backend.')
-        if docker_identity and not (uses_host_helper(candidate) if host_helper else supports_docker_package_update(candidate)):
+        if market_update:
+            candidate_tree = market.validate_candidate(current, candidate, release, packages, archive, preview)
+        elif docker_identity and not (uses_host_helper(candidate) if host_helper else supports_docker_package_update(candidate)):
             raise ModUpdateError('The new version needs a Docker update procedure from the mod author.')
-        if docker_identity and bool(candidate.launcher_api) != host_helper:
+        if docker_identity and not market_update and bool(candidate.launcher_api) != host_helper:
             raise ModUpdateError('The release changes the Docker lifecycle contract. Review it manually.')
         if host_helper:
             contract = release.managed_host
@@ -353,6 +392,8 @@ def _install_release(mod, release, operation, *, guard, downloader, progress, ap
                 candidate_tree = approved_tree_fingerprint(archive, preview, packages.limits, contract.archive)
             except ValueError as exc:
                 raise ModUpdateError(str(exc)) from exc
+            if contract.protocol == PROTOCOL_V2 and candidate_tree != contract.destination:
+                raise ModUpdateError('The staged package differs from the approved archive.')
             if package_fingerprint(stage, packages) != candidate_tree:
                 raise ModUpdateError('The staged package differs from the approved archive.')
             if package_fingerprint(current.path, packages) != contract.original:
@@ -390,6 +431,10 @@ def _install_release(mod, release, operation, *, guard, downloader, progress, ap
         if not supports_evejs(candidate.evejs_versions, installed_evejs_version(packages.root)):
             logging.getLogger(__name__).warning('EveJS support for mod %s is unconfirmed; proceeding with user-requested update.', current.id)
         current = operation.current(mod)
+        if market_update:
+            return install_enabled_release(current, candidate, stage, journal, packages, operation,
+                    preserved, guard=guard, report=report, market_review=approved_host_release,
+                    approved_tree=candidate_tree)
         if current.active and candidate.launcher_api and candidate.launcher_api.enabled_update is not None:
             return install_enabled_release(current, candidate, stage, journal, packages, operation,
                                            preserved, guard=guard, report=report)
@@ -402,7 +447,7 @@ def _install_release(mod, release, operation, *, guard, downloader, progress, ap
             data.update(schemaVersion=_DOCKER_PACKAGE_UPDATE_SCHEMA, dockerTargetIdentity=docker_identity)
         if host_helper:
             data.update(schemaVersion=_DOCKER_HOST_HELPER_SCHEMA, hostClientIdentity=client_identity,
-                        hostProtocol=PROTOCOL, hostApprovedArchive=contract.archive,
+                        hostProtocol=contract.protocol, hostApprovedArchive=contract.archive,
                         hostRootIdentity=approved_host_release.installation, hostRepository=release.source.repository,
                         hostOriginal=contract.original,
                         hostCandidate=candidate_tree)
@@ -491,7 +536,7 @@ def recover_update(journal, operation, *, guard):
     jobs = dict(_jobs(operation.evejs_root))
     if journal not in jobs:
         raise ModUpdateError('The update recovery record is not registered in this root.')
-    scoped = jobs[journal].get('schemaVersion') == _DOCKER_HOST_HELPER_SCHEMA
+    scoped = jobs[journal].get('schemaVersion') in {_DOCKER_HOST_HELPER_SCHEMA, market.SCHEMA}
     lease = _update_lease(operation.evejs_root) if scoped else nullcontext()
     with lease:
         return _recover_update(journal, operation, guard=guard)
@@ -506,6 +551,13 @@ def _recover_update(journal, operation, *, guard):
     if data['phase'] in {'complete', 'rolled_back'}:
         return
     grant = _grant_path(journal)
+    if data.get('schemaVersion') == market.SCHEMA:
+        _ordinary(grant, directory=False)
+        if grant.stat().st_size > 65536 or json.loads(grant.read_bytes()) != market.approval(journal, data):
+            raise ModUpdateError('The approved Market transaction no longer matches the recovery record.')
+        guard = market.guard_for(operation, guard, data['marketApproval'])
+        guard()
+        return recover_enabled_release(journal, data, operation, guard=guard)
     if grant.exists() or data.get('schemaVersion') == _DOCKER_HOST_HELPER_SCHEMA:
         if data.get('schemaVersion') != _DOCKER_HOST_HELPER_SCHEMA or not grant.is_file():
             raise ModUpdateError('The managed Docker recovery record has no matching user approval.')

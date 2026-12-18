@@ -954,6 +954,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         # Outside-console dismissal must observe clicks on every control in
         # this window, not just bare central-widget background clicks.
+        self._ui_filters = {}
         QApplication.instance().installEventFilter(self)
         central.setMouseTracking(True)
         self.setMouseTracking(True)
@@ -1188,7 +1189,19 @@ class MainWindow(QMainWindow):
                 profiles["installation_profiles"], profiles["active_installation_profile"]
             )
 
+    def _check_playthrough_recovery(self):
+        from .core.pilot_transaction import recovery_required
+        try:
+            if not recovery_required():
+                return True
+        except (ValueError,RuntimeError,OSError):
+            pass
+        QMessageBox.warning(self, "Recovery required", "Keep services stopped. Restart EveJS Launcher to verify the interrupted move or Market rebuild before continuing.")
+        return False
+
     def _can_start_save_migration(self) -> bool:
+        if not self._check_playthrough_recovery():
+            return False
         from .core.application_operations import active_mutations
         if (active_mutations(self) or getattr(self, "_close_in_progress", False)
                 or getattr(self, "_pending_settings_intent", None) is not None):
@@ -1811,6 +1824,8 @@ class MainWindow(QMainWindow):
         verification_only: bool = False,
         expected_stop_runtimes: tuple[tuple[str, str], ...] = (),
     ) -> bool:
+        if action not in (DockerLifecycleAction.STOP_GAME,DockerLifecycleAction.STOP_MARKET,DockerLifecycleAction.STOP_ALL) and not self._check_playthrough_recovery():
+            return False
         if not self._docker_managed():
             self._docker_unavailable(self._docker_control_reason())
             return False
@@ -3763,6 +3778,9 @@ class MainWindow(QMainWindow):
         mod_compatibility_consent: ModCompatibilityConsent | None = None,
     ) -> bool:
         """Start requested services in a worker, waiting Market → Game readiness."""
+        if not self._check_playthrough_recovery():
+            self._release_unbound_mod_lifecycle_lease()
+            return False
         if self._docker_mode():
             self._release_unbound_mod_lifecycle_lease()
             self._docker_unavailable(self._docker_control_reason())
@@ -5746,18 +5764,14 @@ class MainWindow(QMainWindow):
 
     def _ensure_server_if_needed(self, on_ready: Callable[[], None]) -> bool:
         """Invoke ``on_ready`` only after configured service auto-starts are ready."""
+        from .core import client_gate
+        if getattr(self,"_client_gate",None) is not None or not self._cfg.get("evejs_root"):
+            return False
+        expected=client_gate.scope(self)
+        def after_services():
+            return client_gate.begin(self,expected,on_ready)
         if self._docker_mode():
-            context, reason = self._resolve_client_launch_context()
-            if context is None:
-                self._docker_unavailable(reason)
-                return False
-            on_ready()
-            return True
-        evejs_root = self._cfg.get("evejs_root", "")
-        if not evejs_root:
-            on_ready()
-            return True
-
+            return after_services()
         auto_start_server = bool(self._cfg.get("auto_start_server", False))
         game_active = self._server_process_alive() or self._native_game_running()
         resolved: tuple[str, Path | None] | None = None
@@ -5772,14 +5786,13 @@ class MainWindow(QMainWindow):
             self._is_market_running()
         )
         if not start_market and not start_game:
-            on_ready()
-            return True
+            return after_services()
 
         return self._start_service_sequence(
             start_market=start_market,
             start_game=start_game,
             mode=resolved[0] if resolved is not None else None,
-            on_ready=on_ready,
+            on_ready=after_services,
             error_title="Auto-start Services Failed",
         )
 
@@ -5847,6 +5860,16 @@ class MainWindow(QMainWindow):
             elif event.kind == "invalid":
                 log.warning("Discarded invalid overview acknowledgement %s", event.message)
 
+    def _picker_accounts(self):
+        """Use visible pilots for actions. Keep full identities for storage and confirmation."""
+        if self._data_load_error or self._data_selection is None:
+            return []
+        from dataclasses import replace
+        visible = {}
+        for account, character in visible_character_rows(self._accounts, self._effective_hidden_characters()):
+            visible.setdefault(id(account), []).append(character)
+        return [replace(a, characters=visible[id(a)]) for a in self._accounts if id(a) in visible]
+
     def _show_new_character_dialog(self) -> None:
         if self._docker_mode():
             if not self._docker_managed():
@@ -5879,7 +5902,7 @@ class MainWindow(QMainWindow):
             self._new_character_dialog.activateWindow()
             return
         dialog = NewCharacterDialog(
-            self._accounts,
+            self._picker_accounts(),
             inspect_overview_patch(client_path),
             self._snapshot_ready_ids(),
             parent=self,
@@ -5897,6 +5920,8 @@ class MainWindow(QMainWindow):
             lambda: self._begin_overview_patch(OverviewPatchAction.RESTORE)
         )
         dialog.finished.connect(self._on_new_character_dialog_finished)
+        dialog._roster_scope = (self._data_settings_identity(), self._cfg.get("client_path"),
+                                self._current_observed_docker_target_identity())
         self._new_character_dialog = dialog
         dialog.show()
 
@@ -7740,6 +7765,8 @@ class MainWindow(QMainWindow):
                 self._launch_queue_failure_messages = queue_failures
             if failure.message not in queue_failures:
                 queue_failures.append(failure.message)
+            if failure.error_type == "ClientEndpointsUnavailable" and self._launch_queue is not None:
+                self._launch_queue.cancel()
         if self._client_launch_show_errors and not self._close_in_progress:
             QMessageBox.critical(self, "Launch Error", failure.message)
         self._refresh_character_views()
@@ -7958,6 +7985,12 @@ class MainWindow(QMainWindow):
         gate.deleteLater()
         queue.item_finished(True)
 
+    def _can_launch_row(self, username, character_name, character_id):
+        if character_id is None:
+            return True  # Explicit account login does not select a character.
+        return any(a.username == username and c.name == character_name and c.char_id == character_id
+                   for a in self._picker_accounts() for c in a.characters)
+
     def _on_character_launch(
         self,
         username: str,
@@ -7965,6 +7998,8 @@ class MainWindow(QMainWindow):
         character_id: int | None = None,
     ) -> None:
         if self.__dict__.get("_data_load_error") and self.__dict__.get("_accounts"):
+            return
+        if not self._can_launch_row(username, character_name, character_id):
             return
         if self._lifecycle_active():
             QMessageBox.information(
@@ -7995,14 +8030,14 @@ class MainWindow(QMainWindow):
                 f"Account '{username}' is already running character '{running_character}'.",
             )
             return
-        if not self._ensure_server_if_needed(
-            lambda: self._launch_character_after_services(
-                username,
-                character_name,
-                character_id,
-            )
-        ):
-            return
+        selection = self._data_settings_identity()
+        generation = self._settings_generation
+
+        def ready():
+            if generation == self._settings_generation and selection == self._data_settings_identity():
+                self._launch_character_after_services(username, character_name, character_id)
+
+        self._ensure_server_if_needed(ready)
 
     def _launch_character_after_services(
         self,
@@ -8011,6 +8046,8 @@ class MainWindow(QMainWindow):
         character_id: int | None = None,
     ) -> None:
         """Launch one client only after its configured service gate is ready."""
+        if not self._can_launch_row(username, character_name, character_id):
+            return
         if character_id is None:
             self._start_client_launch(username, character_name, show_errors=True)
             return
@@ -8130,7 +8167,7 @@ class MainWindow(QMainWindow):
         try:
             relink_candidates = find_relink_candidates(
                 self.__dict__.get("_group_storage_identity") or target_identity,
-                self._accounts,
+                self._picker_accounts(),
             )
         except (OSError, GroupValidationError):
             log.exception("Unable to inspect previous character groups")
@@ -8829,10 +8866,6 @@ class MainWindow(QMainWindow):
             updated = dict(self._cfg)
             if migrate_legacy_visibility(updated, self._accounts):
                 self._persist_character_visibility(updated)
-        settings_page = getattr(self, "_settings_page", None)
-        set_profiles = getattr(settings_page, "set_shared_profile_accounts", None)
-        if callable(set_profiles):
-            set_profiles(self._accounts, str(self._cfg.get("evejs_root", "")))
         self._sync_character_groups(result.selection.target_identity)
         self._refresh_character_views()
 
@@ -8944,6 +8977,7 @@ class MainWindow(QMainWindow):
         )
         move_worker_to_thread(worker, thread)
         thread.started.connect(worker.run)
+        worker.hangar = token is getattr(self, "_hangar_token", None)
         worker.completed.connect(self._on_character_detail_completed)
         worker.failed.connect(self._on_character_detail_failed)
         thread.finished.connect(
@@ -8976,6 +9010,14 @@ class MainWindow(QMainWindow):
             or token.username is None
             or result.detail is None
         ):
+            if (not self._close_in_progress and token is not None
+                    and getattr(self, "_hangar_token", None) is token):
+                self._hangar_token = None
+                self._save_migration_page.pilot_hangar.received(token, None, None)
+            return
+        if getattr(self, "_hangar_token", None) is token and token is not None:
+            self._hangar_token = None
+            self._save_migration_page.pilot_hangar.received(token, result.detail, result.selection.data_source)
             return
         self._characters_page.apply_character_detail(
             token.username,
@@ -8990,6 +9032,9 @@ class MainWindow(QMainWindow):
             and self._data_token_is_current(failure.token)
             and not self._close_in_progress
         ):
+            if failure.token is not None and getattr(self, "_hangar_token", None) is failure.token:
+                self._hangar_token = None
+                self._save_migration_page.pilot_hangar.received(failure.token, None, None)
             log.warning("Character detail load failed (%s)", failure.code)
 
     @pyqtSlot()
@@ -9092,10 +9137,28 @@ class MainWindow(QMainWindow):
 
     def _refresh_character_views(self) -> None:
         """Refresh cards and dashboard metrics without another database read."""
+        hangar = getattr(getattr(self, "_save_migration_page", None), "pilot_hangar", None)
+        if hangar is not None and hangar.isVisible():
+            hangar.sync()
         evejs_root = self._cfg.get("evejs_root", "")
 
         hidden = self._effective_hidden_characters(persist=not self._data_load_error)
         rows = visible_character_rows(self._accounts, hidden)
+        settings_page = getattr(self, "_settings_page", None)
+        set_profiles = getattr(settings_page, "set_shared_profile_accounts", None)
+        if callable(set_profiles):
+            set_profiles(self._picker_accounts(), str(evejs_root))
+        dialog = self.__dict__.get("_new_character_dialog")
+        if dialog is not None and not dialog._busy:
+            # Drop obsolete choices without silently substituting another source.
+            keep = {(a.account_id, a.username, c.char_id, c.name)
+                    for a in self._picker_accounts() for c in a.characters}
+            scope = (self._data_settings_identity(), self._cfg.get("client_path"),
+                     self._current_observed_docker_target_identity())
+            if (dialog._roster_scope != scope
+                    or any((a.account_id, a.username, c.char_id, c.name) not in keep
+                           for a in dialog._accounts for c in a.characters)):
+                dialog.close()
         group_state = getattr(self, "_group_state", TargetGroupState())
         order_setter = getattr(self._characters_page, 'set_character_order', None)
         if callable(order_setter):
@@ -10273,26 +10336,46 @@ class MainWindow(QMainWindow):
 
     # ── Event filter: resize cursors + click-outside-console ──────────
 
+    # Our permanent window observers share the existing application filter.
+    # Qt visits the most recently attached filter first. Temporary modal,
+    # picker and tour interceptors still have their own Qt registrations.
+    def _watch_ui(self, observer, *events):
+        for kind in events:
+            self._ui_filters[kind] = (observer, *self._ui_filters.get(kind, ()))
+
+    def _unwatch_ui(self, observer):
+        for kind, observers in self._ui_filters.items():
+            if observer in observers:
+                self._ui_filters[kind] = tuple(x for x in observers if x is not observer)
+
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
+        kind = event.type()
+        observers = getattr(self, "_ui_filters", {}).get(kind, ())
+        if observers:
+            from PyQt6 import sip
+            for observer in observers:
+                if not sip.isdeleted(observer) and observer in self._ui_filters[kind]:
+                    if observer.eventFilter(obj, event):
+                        return True
         # Application filters also see widget construction/destruction events;
         # only query the widget's window for actual mouse input.
         own_widget = (
-            event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease, QEvent.Type.MouseMove)
+            kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease, QEvent.Type.MouseMove)
             and isinstance(obj, QWidget) and obj.window() is self
         )
         if own_widget:
-            if event.type() == QEvent.Type.MouseButtonPress:
+            if kind == QEvent.Type.MouseButtonPress:
                 # Child widgets (especially the title bar) accept presses before
                 # MainWindow.mousePressEvent can see them. Frame resizing owns
                 # the border even when a title-bar button sits underneath it.
                 if self._start_frame_resize(event):
                     return True
-            elif event.type() == QEvent.Type.MouseButtonRelease:
+            elif kind == QEvent.Type.MouseButtonRelease:
                 if event.button() == Qt.MouseButton.LeftButton:
                     self._resizing = False
 
         if (
-            event.type() == QEvent.Type.MouseButtonPress
+            kind == QEvent.Type.MouseButtonPress
             and self._console_panel.isVisible()
             and own_widget
         ):
@@ -10313,7 +10396,7 @@ class MainWindow(QMainWindow):
                 if not self._console_panel.rect().contains(pos) and not console_control:
                     self._console_panel.stop()
 
-        if own_widget and event.type() == QEvent.Type.MouseMove:
+        if own_widget and kind == QEvent.Type.MouseMove:
             pos = self.mapFromGlobal(event.globalPosition().toPoint())
             # Windows can finish its native resize loop without delivering a
             # widget release. The next hover must restore normal cursor updates.
@@ -10321,7 +10404,7 @@ class MainWindow(QMainWindow):
                 self._resizing = False
             if not self._resizing:
                 self._update_cursor_for_edge(pos)
-        elif event.type() == QEvent.Type.MouseMove and self._cursor_override_active:
+        elif kind == QEvent.Type.MouseMove and self._cursor_override_active:
             self._update_cursor_for_edge(QPoint(-1, -1))
 
         return super().eventFilter(obj, event)
@@ -10715,6 +10798,7 @@ class MainWindow(QMainWindow):
 
     def _on_settings_saved(self, cfg: dict) -> None:
         """Refresh in-memory config and character grid after settings save."""
+        previous_profile = self._cfg.get("active_installation_profile")
         previous_root = str(self._cfg.get("evejs_root", ""))
         previous_docker_target = self._docker_target_identity()
 
@@ -10787,7 +10871,8 @@ class MainWindow(QMainWindow):
                 else self._native_game_port()
             ),
         )
-        if current_monitor != previous_monitor:
+        if (current_monitor != previous_monitor
+                or previous_profile != self._cfg.get("active_installation_profile")):
             self._cancel_launch_queue()
             if hasattr(self, "_account_thread"):
                 self._cancel_data_loads()
@@ -10804,6 +10889,12 @@ class MainWindow(QMainWindow):
             )
             if callable(portrait_invalidate):
                 portrait_invalidate()
+            # Revoke the old view before returning to the event loop. The next
+            # account read is asynchronous and may never produce a roster.
+            self._last_roster_token = None
+            self._character_order = ()
+            self._character_order_writable = False
+            self._refresh_character_views()
             self._close_console_for_target_change()
             self._monitor_generation = getattr(self, "_monitor_generation", 0) + 1
             self._service_monitor_restart_pending = True

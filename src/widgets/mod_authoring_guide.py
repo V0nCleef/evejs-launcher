@@ -7,9 +7,9 @@ import sys
 import zipfile
 
 from PyQt6.QtCore import QUrl, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QDesktopServices, QFont, QImage, QPalette, QPixmap, QTextCursor, QTextDocument, QTextFormat
+from PyQt6.QtGui import QColor, QDesktopServices, QFont, QImage, QPalette, QPixmap, QTextCursor, QTextDocument, QTextFormat, QShortcut, QKeySequence
 from PyQt6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+    QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QSizePolicy,
     QListWidget, QPushButton, QScrollArea, QTextBrowser, QVBoxLayout, QWidget,
 )
 
@@ -60,10 +60,21 @@ class ModAuthoringGuide(QDialog):
     def __init__(self, parent: QWidget | None = None, *, bundle_root: Path | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("modAuthoringGuide")
-        self.setStyleSheet(f"QDialog#modAuthoringGuide {{ background: {S['surface']}; }}")
+        self.setStyleSheet(f"""
+            QDialog#modAuthoringGuide {{ background: {S['background']}; }}
+            QListWidget#chapters {{ background:{S['surface']}; border:1px solid {S['border']}; border-radius:6px; padding:5px; outline:0; }}
+            QListWidget#chapters::item {{ padding:9px 7px; border-left:3px solid transparent; color:{S['text_primary']}; }}
+            QListWidget#chapters::item:hover {{ background:{S['surface_hover']}; }}
+            QListWidget#chapters::item:selected {{ background:{S['surface_elevated']}; border-left-color:{S['accent']}; color:{S['accent']}; }}
+            QListWidget#chapters:focus {{border-color:{S['accent']};}}
+            QLabel#chapterCount {{color:{S['accent']};font-size:12px;font-weight:600;letter-spacing:1px;}}
+            QLabel#chapterPath {{color:{S['text_secondary']};font-size:12px;}}
+        """)
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
-        self.resize(1140, 800)
-        self.setMinimumSize(1140, 800)
+        self.setWindowFlag(Qt.WindowType.WindowMinimizeButtonHint, True)
+        self.setMinimumSize(720, 480)
+        area = self.screen().availableGeometry()
+        self.resize(min(1140, area.width()-24), min(800, area.height()-24))
         self._root = (bundle_root or authoring_bundle_root()).resolve(strict=True)
         catalog = json.loads((self._root / "docs/how-to-make-a-mod/navigation.json").read_text(encoding="utf-8"))
         bundled = {(self._root / value).resolve() for value in catalog_paths(catalog)}
@@ -75,27 +86,33 @@ class ModAuthoringGuide(QDialog):
         self._pages = tuple((row["title"], self._root / row["path"]) for row in catalog["pages"])
         self._allowed = {(self._root / row["path"]).resolve() for row in catalog["pages"]}
         self._example_files = tuple(catalog['examples'])
-        self._handoff_files = bundled - self._allowed
+        self._handoff_files = {(self._root / rel).resolve() for rel in self._example_files} | self._allowed
+        self._handoff_files.update((self._root / row["path"]).resolve() for row in catalog.get("references", ()))
         self._assets = {(self._root / path).resolve() for path in catalog["assets"]}
         self._language = current_language()
         self._history: list[Path] = []
+        self._positions = {}
         self._current: Path | None = None
         self._zoom = 0
         self._fitting = False
         self._image_viewer: QDialog | None = None
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 16)
-        layout.setSpacing(12)
+        layout.setContentsMargins(16, 13, 16, 12)
+        layout.setSpacing(10)
         self.heading = QLabel()
-        self.heading.setObjectName("sectionTitle")
-        self.heading.setProperty("class", "sectionTitle")
-        self.heading.setWordWrap(True)
-        layout.addWidget(self.heading)
+        self.heading.setObjectName("chapterCount")
         toolbar = QHBoxLayout()
         self.back_button = QPushButton()
         self.back_button.clicked.connect(self._back)
         toolbar.addWidget(self.back_button)
         self.search = QLineEdit()
+        self.search.setClearButtonEnabled(True)
+        self.search.setMinimumWidth(80)
+        self.search.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.search.setToolTip("Ctrl+F")
+        QShortcut(QKeySequence.StandardKey.Find, self, activated=self._focus_search)
+        QShortcut(QKeySequence("F3"), self, activated=self._find)
+        QShortcut(QKeySequence("Alt+Left"), self, activated=self._back)
         self.search.returnPressed.connect(self._find)
         toolbar.addWidget(self.search, 1)
         self.find_button = QPushButton()
@@ -122,6 +139,7 @@ class ModAuthoringGuide(QDialog):
         toolbar.addWidget(self.language)
         layout.addLayout(toolbar)
         options = QHBoxLayout()
+        options.addWidget(self.heading)
         options.addStretch()
         self.copy_ai = QPushButton()
         self.copy_ai.setProperty('class', 'signalPrimary')
@@ -135,8 +153,12 @@ class ModAuthoringGuide(QDialog):
         body = QHBoxLayout()
         sidebar = QVBoxLayout()
         self.navigation = QListWidget()
-        self.navigation.setMinimumWidth(235)
-        self.navigation.setMaximumWidth(300)
+        self.navigation.setObjectName("chapters")
+        self.navigation.setMinimumWidth(185)
+        self.navigation.setMaximumWidth(265)
+        self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.navigation.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.navigation.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.navigation.setWordWrap(True)
         self.navigation.setSpacing(4)
         self.navigation.currentRowChanged.connect(self._select_page)
@@ -152,7 +174,7 @@ class ModAuthoringGuide(QDialog):
         self.browser.setOpenExternalLinks(False)
         self.browser.anchorClicked.connect(self._follow_link)
         self.browser.resized.connect(self._fit_images)
-        self.browser.setStyleSheet(f"QTextBrowser {{ background: {S['surface']}; color: {S['text_primary']}; padding: 18px; border: 1px solid {S['border']}; }}")
+        self.browser.setStyleSheet(f"QTextBrowser {{ background: {S['surface']}; color: {S['text_primary']}; padding: 14px; border: 1px solid {S['border']}; border-radius:6px; }}")
         palette = self.browser.palette()
         palette.setColor(QPalette.ColorRole.Link, QColor(S["accent"]))
         palette.setColor(QPalette.ColorRole.LinkVisited, QColor(S["accent"]))
@@ -167,11 +189,18 @@ class ModAuthoringGuide(QDialog):
         body.addLayout(content, 1)
         layout.addLayout(body, 1)
         self.location = QLabel()
-        self.location.setProperty("class", "muted")
-        layout.addWidget(self.location)
-        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        self.buttons.rejected.connect(self.close)
-        layout.addWidget(self.buttons)
+        self.location.setObjectName("chapterPath")
+        self.location.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
+        footer = QHBoxLayout()
+        footer.addWidget(self.location,1)
+        self.previous_page = QPushButton("←")
+        self.next_page = QPushButton("→")
+        for button, delta in ((self.previous_page,-1),(self.next_page,1)):
+            button.setFixedWidth(52)
+            button.setAutoDefault(False)
+            button.clicked.connect(lambda _, n=delta:self.navigation.setCurrentRow(self.navigation.currentRow()+n))
+            footer.addWidget(button)
+        layout.addLayout(footer)
         self._translate_chrome()
         self._display(self._pages[0][1], remember=False)
 
@@ -180,7 +209,7 @@ class ModAuthoringGuide(QDialog):
 
     def _translate_chrome(self) -> None:
         self.setWindowTitle(self._text("title"))
-        self.heading.setText(self._text("title"))
+        self.heading.setAccessibleName(self._text("walkthrough"))
         self.back_button.setText(self._text("back"))
         self.search.setPlaceholderText(self._text("find"))
         self.search.setAccessibleName(self._text("find"))
@@ -194,7 +223,6 @@ class ModAuthoringGuide(QDialog):
         for button, key in ((self.zoom_in, "zoomIn"), (self.zoom_out, "zoomOut")):
             button.setToolTip(self._text(key))
             button.setAccessibleName(self._text(key))
-        self.buttons.button(QDialogButtonBox.StandardButton.Close).setText(self._text("close"))
         self._populate_navigation()
 
     def _populate_navigation(self) -> None:
@@ -222,6 +250,8 @@ class ModAuthoringGuide(QDialog):
         path = path.resolve()
         if path not in self._allowed:
             return
+        if self._current is not None:
+            self._positions[self._current] = self.browser.verticalScrollBar().value()
         if remember and self._current is not None and self._current != path:
             self._history.append(self._current)
         self._current = path
@@ -246,6 +276,13 @@ class ModAuthoringGuide(QDialog):
         self.navigation.blockSignals(True)
         self.navigation.setCurrentRow(row_index)
         self.navigation.blockSignals(False)
+        self.heading.setText(f"{row_index+1:02}   /   {len(self._contents):02}")
+        for button, i in ((self.previous_page,row_index-1),(self.next_page,row_index+1)):
+            item = self.navigation.item(i) if i>=0 else None
+            button.setEnabled(item is not None)
+            button.setToolTip(item.text() if item else "")
+            button.setAccessibleName(button.toolTip())
+        self.browser.verticalScrollBar().setValue(self._positions.get(path,0))
         self.back_button.setEnabled(bool(self._history))
 
     def _write_examples(self, destination: Path) -> None:
@@ -259,7 +296,7 @@ class ModAuthoringGuide(QDialog):
         text += render_page(self._source, page, self._language)
         for relative in page.get('handoffFiles', []):
             path = (self._root / relative).resolve()
-            if path in self._handoff_files and path.suffix.lower() in {'.md', '.json', '.js', '.ps1', '.py', '.disabled'}:
+            if path in self._handoff_files and path.suffix.lower() in {'.md', '.json', '.js', '.cjs', '.ps1', '.py', '.disabled'}:
                 text += '\n\n---\n' + relative + '\n\n' + path.read_text(encoding='utf-8')
         return text
 
@@ -355,7 +392,9 @@ class ModAuthoringGuide(QDialog):
         viewer = QDialog(self)
         viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         viewer.setWindowTitle(self._text("openImage"))
-        viewer.resize(1100, 720)
+        viewer.setObjectName("modGuideImage")
+        area = self.screen().availableGeometry()
+        viewer.resize(min(1100, area.width()-24), min(720, area.height()-24))
         layout = QVBoxLayout(viewer)
         toolbar = QHBoxLayout()
         image = self.browser.original(path)
@@ -384,9 +423,6 @@ class ModAuthoringGuide(QDialog):
             toolbar.addWidget(button)
         toolbar.addWidget(percentage)
         toolbar.addStretch()
-        close = QPushButton(self._text("close"))
-        close.clicked.connect(viewer.close)
-        toolbar.addWidget(close)
         layout.addLayout(toolbar)
         layout.addWidget(scroll)
         display(scale)
@@ -426,6 +462,10 @@ class ModAuthoringGuide(QDialog):
     def _back(self) -> None:
         if self._history:
             self._display(self._history.pop(), remember=False)
+
+    def _focus_search(self) -> None:
+        self.search.setFocus()
+        self.search.selectAll()
 
     def _find(self) -> None:
         text = self.search.text()

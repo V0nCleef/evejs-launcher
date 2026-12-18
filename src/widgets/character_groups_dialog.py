@@ -573,7 +573,6 @@ class CharacterGroupsDialog(QDialog):
         for account in sorted(self._accounts, key=account_sort_key):
             parent = QTreeWidgetItem([account.username])
             parent.setForeground(0, QColor(C["grey"]))
-            self.character_tree.addTopLevelItem(parent)
             characters = sorted(
                 account.characters,
                 key=lambda character: (
@@ -585,14 +584,13 @@ class CharacterGroupsDialog(QDialog):
             for character in characters:
                 member = GroupMember(account.account_id, character.char_id)
                 known.add(member)
+                if (getattr(account, "hidden", False)
+                        or is_character_hidden(account, character, self._hidden_characters)):
+                    continue
                 statuses: list[str] = []
                 if account.banned:
                     statuses.append(
                         translate_ui_phrase("banned — will not launch")
-                    )
-                if getattr(account, "hidden", False) or is_character_hidden(account, character, self._hidden_characters):
-                    statuses.append(
-                        translate_ui_phrase("hidden — will not launch")
                     )
                 suffix = f"  [{'; '.join(statuses)}]" if statuses else ""
                 child = QTreeWidgetItem([f"{character.name}{suffix}"])
@@ -608,7 +606,9 @@ class CharacterGroupsDialog(QDialog):
                     child.setForeground(0, QColor(C["gold"]))
                 parent.addChild(child)
                 self._member_items[member] = child
-            parent.setExpanded(True)
+            if parent.childCount():
+                self.character_tree.addTopLevelItem(parent)
+                parent.setExpanded(True)
 
         missing = [member for member in group.members if member not in known]
         if missing:
@@ -802,7 +802,12 @@ class CharacterGroupsDialog(QDialog):
             for candidate, candidate_item in self._member_items.items()
             if candidate_item.checkState(0) == Qt.CheckState.Checked
         )
-        self._groups[row] = replace(self._groups[row], members=members)
+        # Hidden members have no picker row. Preserve them on unrelated edits,
+        # respecting the same one-pilot-per-account rule as visible rows.
+        selected_accounts = {m.account_id for m in members}
+        retained = tuple(m for m in self._groups[row].members
+                         if m not in self._member_items and m.account_id not in selected_accounts)
+        self._groups[row] = replace(self._groups[row], members=retained + members)
         list_item = self.group_list.item(row)
         if list_item is not None:
             list_item.setText(self._group_item_text(self._groups[row]))

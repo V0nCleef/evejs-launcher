@@ -10,7 +10,7 @@ adds a different key to that same section and demonstrates independent removal.
 The helper needs a profile settings context even though its editable preferences
 are private. Use disposable profiles and close their clients before this exercise.
 
-Import/adopt this directory in a disposable EveJS installation, enable it, choose a profile and open its configuration form. Save different values for two profiles. On launch the Node helper receives typed values and proposes the corresponding keys; the host commits them before client spawn. Reopening and saving unchanged values preserves the original bytes.
+Select this extracted directory using **Mods → Add Folder** in a disposable EveJS installation, enable it, choose a profile and open its configuration form. Save different values for two profiles. On launch the Node helper receives typed values and proposes the corresponding keys; the host commits them before client spawn. Reopening and saving unchanged values preserves the original bytes.
 
 Node.js must be on PATH. The helper writes only its result JSON. It never imports Qt, touches the shared client, changes EVE endpoints or starts a process. Its optional `LAUNCHER_PROFILE_OPTIONS` environment variable identifies the private file for an author's own consumer; EVE itself does not read that demonstration variable.
 

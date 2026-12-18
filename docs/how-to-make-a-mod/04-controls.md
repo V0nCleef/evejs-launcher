@@ -7,7 +7,7 @@
 | `type` | Player sees | Example |
 | --- | --- | --- |
 | `boolean` | On/off switch | Show hints |
-| whole-number input | Whole-number input | 10 seconds |
+| `integer` | Whole-number input | 10 seconds |
 | `number` | Decimal-number input | 0.5 strength |
 | `string` | Text box | A profile label |
 | `choice` | Drop-down list | Low / High |
@@ -16,7 +16,7 @@
 
 [Open full-size image](images/controls.png)
 
-*Demo form using actual launcher controls. These preferences do not change gameplay by themselves.*
+Each field needs a unique `id`, a `default` of the declared type and its own file/key pair. Set `minimum`, `maximum` and `step` for numbers, or `maxLength` for text. For an on/off switch stored as 0 or 1 use `"storage": "numeric_boolean"` with a Boolean default.
 
 ![Demo screenshot — open to enlarge](images/control-boolean.png)
 
@@ -34,19 +34,15 @@
 
 [Open full-size image](images/control-string.png)
 
-![Demo screenshot — open to enlarge](images/control-choice.png)
-
-[Open full-size image](images/control-choice.png)
-
 ## A drop-down example
 
-Add this field to your list of form fields array. It uses the `prefs` file declared on the [Configure page](03-configure.md). Players see **Low** or **High**; the file stores `"low"` or `"high"`.
+Add the example to `settings.fields` in [Configure](03-configure.md). Keep the file ID `prefs`. The two options store `"low"` or `"high"`. Check that the default matches one choice exactly, including its type.
 
 ![Demo screenshot — open to enlarge](images/control-choice.png)
 
 [Open full-size image](images/control-choice.png)
 
-Use group heading to place related fields together. Mark rarely used fields with advanced option; players reveal them with **Show advanced settings**. Forms with eight or more fields show a search box.
+Group related fields with `group`. Reveal `"advanced": true` fields before searching. Search appears at eight fields in the current form and matches visible labels, descriptions, groups and section titles.
 
 ![Demo screenshot — open to enlarge](images/advanced-hidden.png)
 
@@ -60,11 +56,7 @@ Use group heading to place related fields together. Mark rarely used fields with
 
 [Open full-size image](images/advanced-search.png)
 
-Give every field a valid default and useful limits. Invalid existing values produce an error rather than silently becoming defaults. See [3. Add a Configure button](03-configure.md).
-
-![Demo screenshot — open to enlarge](images/configure-default.png)
-
-[Open full-size image](images/configure-default.png)
+[3a. Design Configure forms](03a-configure-forms.md) · [6. Translate setting labels](06-languages.md)
 
 ---
 

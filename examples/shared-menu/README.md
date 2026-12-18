@@ -1,9 +1,12 @@
 # Shared in-game Mods menu example
 
-Launcher **1.0.69 or newer**, menu API **1**, manifest **3**,
-EVE **build 3396210 / Python 2.7**, reviewed EveJS **0.12.9** login builder.
-The Native Neocom button was checked in-game. Managed Docker delivery has
-offline launch-plan checks; verify it in your own environment.
+Menu API **1**, manifest **3**, introduced in Launcher **1.0.69**. The first
+example targeted EveJS 0.12.9 and EVE build 3396210. Those numbers describe
+historical tests. Current delivery checks the selected server's login interface
+and codec. A build number alone cannot guarantee either one. Verify each supported
+server/client pair and host, including user and restricted menus. See the
+[delivery contract](../../docs/how-to-make-a-mod/reference/portable-docker.md).
+Use Python 2.7-compatible code and the client UI APIs available on your build.
 
 Put these three files in one `menu-demo` folder: `evejs-launcher.mod.json`,
 `menu.py`, `loader.js.disabled`. ZIP that folder and import it with Add ZIP.
@@ -57,3 +60,16 @@ is needed. Managed Docker must Apply its empty/reduced chain before downgrade.
 Verify one mod without AutoMining, two mods sharing one icon, opener behavior,
 relogin, duplicate registration, disabled/empty selection, ordinary-player
 Neocom and role-restricted Insider on your actual supported client.
+
+## Validate the entry
+
+Start the ID with a letter or digit. Use up to 128 ASCII letters, digits,
+dots, underscores and hyphens. Supply 1–32 localized labels, each 1–100
+characters without control characters or angle brackets. Include `en`.
+For identical or superseded registrations, close the specific returned handle
+so a delayed callback cannot remove a newer menu item.
+
+The encoded initializer must fit 256 KiB. Large bundles get a compression
+attempt with a 1 MiB unpacked budget. Generated delivery code is also limited
+to 1 MiB. A valid 128 KiB script can still exceed the aggregate budget alongside
+other mods. Test your combined selection, disable one, restart and reconnect.

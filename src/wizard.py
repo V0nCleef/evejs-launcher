@@ -441,6 +441,8 @@ class SetupWizard(QDialog):
         self._close_after_docker_preflight = False
         self._build()
         register_translatable_widget_tree(self)
+        from setup_route import style
+        style(self)
 
     # ── UI ────────────────────────────────────────────────────────────
 
@@ -486,7 +488,7 @@ class SetupWizard(QDialog):
         p0.content.addWidget(welcome_intro)
         for milestone in (
             "01   Choose the runtime that owns your EveJS services",
-            "02   Locate the project and optional copied EVE client",
+            "02   Locate the project. Playing requires a copy of the EVE client.",
             "03   Verify the route, then save the launcher profile",
         ):
             item = QLabel(milestone)
@@ -571,7 +573,7 @@ class SetupWizard(QDialog):
         self._client_input = QLineEdit()
         self._allow_control_shrink(self._client_input)
         self._client_input.setAccessibleName("Copied EVE client folder")
-        self._client_input.setPlaceholderText("Optional copied EVE client tq folder")
+        self._client_input.setPlaceholderText("Copied EVE client tq folder (required to play)")
         self._client_input.textChanged.connect(self._invalidate_docker_preflight)
         client_row.addWidget(self._client_input, 1)
         client_browse = QPushButton("Browse…")
@@ -579,6 +581,11 @@ class SetupWizard(QDialog):
         client_browse.clicked.connect(self._browse_client)
         client_row.addWidget(client_browse)
         p1.content.addLayout(client_row)
+        server_hint = QLabel("For server-only setup, you can leave the client folder blank.")
+        server_hint.setProperty("class", "wizardHint")
+        server_hint.setWordWrap(True)
+        self._allow_label_shrink(server_hint)
+        p1.content.addWidget(server_hint)
 
         self._docker_fields = QFrame()
         self._docker_fields.setProperty("class", "wizardSection")
@@ -823,6 +830,8 @@ class SetupWizard(QDialog):
         tooltip = translate("nav.language_tooltip")
         self._language_combo.setAccessibleName(tooltip)
         self._language_combo.setToolTip(tooltip)
+        if hasattr(self, "_window_header"):
+            self._window_header.refresh()
 
     @staticmethod
     def _make_section_label(text: str) -> QLabel:

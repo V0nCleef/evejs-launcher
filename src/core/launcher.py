@@ -295,6 +295,10 @@ class ClientLaunchContext:
         )
 
 
+class ClientEndpointsUnavailable(RuntimeError):
+    """The shared Game or Proxy endpoint is unavailable to the entire queue."""
+
+
 def wait_for_client_endpoints(
     context: ClientLaunchContext,
     *,
@@ -345,7 +349,7 @@ def wait_for_client_endpoints(
     game_status = "ready" if game_ready else "not ready"
     proxy_status = "ready" if proxy_ready else "not ready"
     health_url = f"{context.proxy_url.rstrip('/')}/health"
-    raise RuntimeError(
+    raise ClientEndpointsUnavailable(
         "EveJS is not ready for client launch. "
         f"Game TCP {context.game_host}:{context.game_port} is {game_status}; "
         f"proxy {health_url} is {proxy_status}. Start the server and wait for "
@@ -376,7 +380,7 @@ def require_client_endpoints_ready(
     game_status = "ready" if game_ready else "not ready"
     proxy_status = "ready" if proxy_ready else "not ready"
     health_url = f"{context.proxy_url.rstrip('/')}/health"
-    raise RuntimeError(
+    raise ClientEndpointsUnavailable(
         "EveJS stopped being ready before the client could start. "
         f"Game TCP {context.game_host}:{context.game_port} is {game_status}; "
         f"proxy {health_url} is {proxy_status}. Try again after the server is stable."

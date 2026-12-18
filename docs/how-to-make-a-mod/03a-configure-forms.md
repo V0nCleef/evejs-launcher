@@ -8,14 +8,6 @@ The launcher builds the **Configure** form from your manifest. Give related fiel
 
 Mark rarely used settings as advanced. Players can reveal them with **Show advanced settings**. Forms with at least eight fields also show a search box. Compact controls can share a row. Wider controls get their own row, and rows wrap to fit the form.
 
-![Current Configure form with one numeric setting](images/configure-default.png)
-
-[Open full-size image](images/configure-default.png)
-
-*Existing demo using the launcher’s settings window.*
-
-See [Choose form controls](04-controls.md) for the available input types and [Translate setting labels](06-languages.md) for localized headings and help text.
-
 ## Try three percentage settings
 
 Use the settings example below as the value of `settings` in a schema-3 `evejs-launcher.mod.json`. The example puts three escalation chances in the same group. Each field accepts a percentage from 0 to 100, with a step of 0.5 and a separate key in `preferences.json`.
@@ -35,6 +27,10 @@ Find `configure-layout-demo` in [Example files](15-example-files.md). The three 
 ![Narrow form with the same three percentages stacked](images/configure-layout-narrow.png)
 
 [Open full-size image](images/configure-layout-narrow.png)
+
+Use each field ID once in the layout. Keep global and profile fields in separate sections. To test fallback, try an unknown ID in a copy and check that every field is still editable.
+
+[4. Choose form controls](04-controls.md) · [6. Translate setting labels](06-languages.md)
 
 ---
 

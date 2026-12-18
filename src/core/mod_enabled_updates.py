@@ -14,6 +14,7 @@ from .local_mod_packages import LocalModPackages, LocalModPackageError, _fingerp
 from .mod_api_manifest import ENABLED_UPDATE_ACTIONS, ENABLED_UPDATE_PROTOCOL, read_api_manifest, _relative_path, _safe_path
 from .mod_api_runtime import run_mod_helper_locked, validate_enabled_update_context
 from .mod_activation_state import prepare_mod_activation, mark_mod_activation_pending
+from . import managed_market_update as market
 from .mod_lifecycle_lock import acquire_mod_lifecycle_lock
 from .mod_loader_state import resolve_loader_state
 from .mod_manifest import scan_mods, set_mod_active_locked
@@ -93,7 +94,15 @@ def _call(packages, journal, data, operation, action, guard):
     descriptor, context = _provider(packages, journal, data, operation)
     if operation.backend == "docker":
         from .mod_operations import run_docker_helper_locked
-        result = run_docker_helper_locked(descriptor, action, context, operation, update=dict(data["update"]))
+        options = {}
+        if data.get("schemaVersion") == market.SCHEMA:
+            if not data["enabled"]:
+                return  # Inert package swap, no helper, receipt, image or loader activation.
+            if action == "apply_update":
+                market.publish(descriptor, data, guard)
+                guard()
+                options["image_prepared"] = True
+        result = run_docker_helper_locked(descriptor, action, context, operation, update=dict(data["update"]), **options)
     else:
         result = run_mod_helper_locked(descriptor, action, context, backend=operation.backend,
                                        update=dict(data["update"]))
@@ -110,9 +119,12 @@ def _call(packages, journal, data, operation, action, guard):
 def _load(packages, journal, data, operation):
     required = {"schemaVersion", "mode", "phase", "target", "modId", "oldVersion", "newVersion", "enabled",
                 "recordId", "oldRecord", "oldFingerprint", "newFingerprint", "providerFingerprint", "update"}
+    reviewed = isinstance(data,dict) and data.get("schemaVersion") == market.SCHEMA
+    if reviewed:
+        required.update({"marketApproval", "dockerImageBefore"})
     if (not isinstance(data, dict) or not required <= data.keys() or data.keys() - required - {"rollbackFrom", "dockerImageBefore", "dockerImageTransaction"}
-            or data["schemaVersion"] != 2 or data["mode"] != ENABLED_UPDATE_PROTOCOL
-            or data["phase"] not in PHASES or data["enabled"] is not True):
+            or (not reviewed and data["schemaVersion"] != 2) or data["mode"] != ENABLED_UPDATE_PROTOCOL
+            or data["phase"] not in PHASES or (data["enabled"] is not True and not (reviewed and data["enabled"] is False))):
         raise ModUpdateError("Invalid enabled update recovery journal.")
     target = _safe_path(packages.root, _relative_path(data["target"], "Update target"), "Update target")
     if target.parent != packages.root / "mods":
@@ -170,7 +182,7 @@ def _discard_provider(packages, journal):
         logging.getLogger(__name__).warning("Completed update provider retained for cleanup", exc_info=True)
 
 
-def install_enabled_release(current, candidate, stage, journal, packages, operation, preserved, *, guard, report):
+def install_enabled_release(current, candidate, stage, journal, packages, operation, preserved, *, guard, report, market_review=None, approved_tree=None):
     spec = candidate.launcher_api.enabled_update
     old_spec = current.api_descriptor.launcher_api.enabled_update if current.api_descriptor.launcher_api else None
     if (operation.backend not in {"native", "docker"}
@@ -186,7 +198,7 @@ def install_enabled_release(current, candidate, stage, journal, packages, operat
     with acquire_mod_lifecycle_lock(packages.root):
         guard()
         current = operation.current(current)
-        if not current.active:
+        if not current.active and market_review is None:
             raise ModUpdateError("The enabled update target changed activation before preparation.")
         for filename in preserved:
             old = _safe_path(current.path, _relative_path(filename, "Preserved file"), "Preserved file")
@@ -216,8 +228,14 @@ def install_enabled_release(current, candidate, stage, journal, packages, operat
             from .runtime.docker_mod_images import _registry as image_registry
             data["dockerImageBefore"] = image_registry(packages.root).get(current.id)
         image_spec = getattr(getattr(candidate,"docker",None),"image",None)
-        if operation.backend == "docker" and image_spec is not None:
+        if market_review is not None:
+            market.bind(packages, data, market_review, approved_tree, provider, stage, current)
+        if operation.backend == "docker" and image_spec is not None and current.active:
             data["dockerImageTransaction"] = data["update"]["transactionId"]
+        if market_review is not None:
+            from .mod_updates import _write_grant
+            guard()
+            _write_grant(journal, data)
         _save(journal, data, "prepared")
         if "dockerImageTransaction" in data:
             from .runtime.docker_mod_images import prepare_image_transaction
@@ -230,7 +248,8 @@ def install_enabled_release(current, candidate, stage, journal, packages, operat
         _package(packages, stage, data, previous=False)
         guard()
         _save(journal, data, "quiescing")
-        set_mod_active_locked(current, False)
+        if data["enabled"]:
+            set_mod_active_locked(current, False)
         _save(journal, data, "swapping")
         current.path.rename(journal.parent / "previous")
         stage.rename(current.path)
@@ -242,7 +261,8 @@ def install_enabled_release(current, candidate, stage, journal, packages, operat
         _package(packages, current.path, data, previous=False)
         guard()
         _save(journal, data, "enabling")
-        _activate(_installed(packages, current.path))
+        if data["enabled"]:
+            _activate(_installed(packages, current.path))
         _registry(packages, data, previous=False)
         _save(journal, data, "enabled")
         _finish_commit(packages, journal, data, operation, guard)
@@ -253,15 +273,21 @@ def install_enabled_release(current, candidate, stage, journal, packages, operat
 def _finish_commit(packages, journal, data, operation, guard):
     target = packages.root / data["target"]
     _package(packages, target, data, previous=False)
-    if not _installed(packages, target).active:
+    if _installed(packages, target).active != data["enabled"]:
         raise ModUpdateError("The committing enabled update is no longer enabled; recovery stopped.")
     _registry(packages, data, previous=False)
     # After this durable decision, even a lost helper acknowledgement must
     # finish commit, never restore the obsolete package/native payload.
+    if data.get("schemaVersion") == market.SCHEMA:
+        guard()
+        market.check_binding(packages.root, data)
     _save(journal, data, "committing")
     _call(packages, journal, data, operation, "commit_update", guard)
     if "dockerImageTransaction" in data:
         from .runtime.docker_mod_images import commit_image_transaction
+        if data.get("schemaVersion") == market.SCHEMA:
+            guard()
+            market.check_binding(packages.root, data)
         commit_image_transaction(packages.root,data["dockerImageTransaction"],data["modId"])
     _save(journal, data, "complete")
 
@@ -308,12 +334,16 @@ def recover_enabled_release(journal, data, operation, *, guard):
                     target.rename(failed)
                 backup.rename(target)
             _package(packages, target, data, previous=True)
-            if "dockerImageBefore" in data:
+            if "dockerImageBefore" in data and data["enabled"]:
+                guard()
                 from .runtime.docker_mod_images import restore_image_binding
                 provider_descriptor, _ = _provider(packages, journal, data, operation)
                 restore_image_binding(packages.root, provider_descriptor, data["dockerImageBefore"],
                                       transaction_id=data.get("dockerImageTransaction"))
-            _activate(_installed(packages, target))
+            if data["enabled"]:
+                _activate(_installed(packages, target))
+            elif _installed(packages, target).active:
+                raise ModUpdateError("Disabled Market package changed activation during recovery.")
             _registry(packages, data, previous=True)
             _save(journal, data, "rolled_back")
     _discard_provider(packages, journal)

@@ -130,7 +130,7 @@ def open_overview_copy(window):
 
 def _eligible_characters(window):
     return [(character.char_id, f"{character.name} ({account.username})")
-            for account in window._accounts if not account.banned
+            for account in window._picker_accounts()
             for character in account.characters if character.char_id > 0]
 
 

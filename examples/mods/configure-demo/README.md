@@ -2,7 +2,7 @@
 
 This package demonstrates a real Configure form. It saves a preference and has no gameplay code or helper.
 
-1. Use **Mods â†’ Add Folder** and select this folder in a disposable EveJS installation.
+1. Use **Mods → Add Folder** and select this folder in a disposable EveJS installation.
 2. Click **Configure** beside **Scan Settings Demo**.
 3. Change **Scan interval (seconds)** from **10** to **20**, then click **Save**.
 4. The imported package's `preferences.json` now contains `"scanInterval": 20`.

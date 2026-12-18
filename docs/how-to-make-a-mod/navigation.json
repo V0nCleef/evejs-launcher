@@ -472,6 +472,10 @@
     "docs/how-to-make-a-mod/images/shared-mods-neocom.png",
     "docs/how-to-make-a-mod/images/dependency-sort-preview.png",
     "docs/how-to-make-a-mod/images/configure-layout-wide.png",
-    "docs/how-to-make-a-mod/images/configure-layout-narrow.png"
+    "docs/how-to-make-a-mod/images/configure-layout-narrow.png",
+    "docs/how-to-make-a-mod/images/login-example.png",
+    "docs/how-to-make-a-mod/images/menu-example.png",
+    "docs/how-to-make-a-mod/images/package-manifest.png",
+    "docs/how-to-make-a-mod/images/package-loader.png"
   ]
 }

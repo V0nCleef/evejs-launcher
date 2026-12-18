@@ -8,7 +8,7 @@ Sections
 * Audio & Voice  — ambience, local shipboard voice, events, accessibility
 * UI             — reduced-motion preference
 * Hidden Characters— list of hidden character names with a "Show Selected" action
-* Danger Zone    — delete all local launcher data
+* Storage        — data locations and uninstall review
 
 Values load from / save to :mod:`src.config`.
 """
@@ -17,7 +17,6 @@ from __future__ import annotations
 from collections.abc import Callable
 import logging
 import os
-import shutil
 from datetime import datetime
 from pathlib import Path
 
@@ -591,28 +590,11 @@ class SettingsPage(QWidget):
 
         root.addWidget(hidden_box)
 
-        # ── Danger Zone ──────────────────────────────────────────────────────
-        danger_box = QGroupBox("Danger Zone")
-        danger_box.setStyleSheet(
-            f"QGroupBox {{ border: 1px solid {COLORS['red']}; }}"
-        )
-        danger_layout = QVBoxLayout(danger_box)
-        danger_layout.setSpacing(8)
-
-        danger_label = QLabel(
-            "Deleting all local data removes launcher settings, caches, and logs."
-        )
-        danger_label.setProperty("class", "secondary")
-        danger_label.setWordWrap(True)
-        danger_layout.addWidget(danger_label)
-
-        delete_btn = QPushButton("Delete All Local Data")
-        delete_btn.setProperty("class", "danger")
-        delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        delete_btn.clicked.connect(self._delete_all_local_data)
-        danger_layout.addWidget(delete_btn, alignment=Qt.AlignmentFlag.AlignLeft)
-
-        root.addWidget(danger_box)
+        from ..widgets.data_review import DataReview
+        self.data_review = DataReview(self)
+        from ..widgets.retirement_channel import attach
+        attach(self.data_review)
+        root.addWidget(self.data_review)
 
         # ── Save / Cancel ────────────────────────────────────────────────────
         buttons = QHBoxLayout()
@@ -1790,6 +1772,8 @@ class SettingsPage(QWidget):
             self._sync_save_enabled()
             return
         self._lifecycle_busy = busy
+        if busy:
+            self.data_review.reset()
         cancelled_save = bool(
             busy
             and self._pending_docker_request is not None
@@ -2023,32 +2007,3 @@ class SettingsPage(QWidget):
             except (OSError, ValueError):
                 return
             self.client_path_edit.setText(settings["client_path"])
-
-    # ── Danger zone ──────────────────────────────────────────────────────────
-    def _delete_all_local_data(self) -> None:
-        confirm = QMessageBox.warning(
-            self,
-            "Delete All Local Data",
-            "This will permanently delete launcher settings, caches, and logs.\n\n"
-            "Are you sure?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if confirm != QMessageBox.StandardButton.Yes:
-            return
-
-        data_dir = Path(config.CONFIG_DIR)
-        try:
-            if data_dir.exists():
-                shutil.rmtree(data_dir, ignore_errors=True)
-            QMessageBox.information(
-                self,
-                "Deleted",
-                "Local launcher data has been deleted.\n"
-                "The application will now use default settings.",
-            )
-            self.load_settings()
-        except OSError as exc:
-            QMessageBox.critical(
-                self, "Error", f"Failed to delete local data:\n{exc}"
-            )

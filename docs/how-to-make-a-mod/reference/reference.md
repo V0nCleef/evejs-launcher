@@ -15,3 +15,5 @@ Use these pages when you need exact fields, limits or older contracts. The illus
 | Complete source packages | [Working examples](examples.md) |
 | Existing loader and schema-2 contracts | [Legacy integration](legacy.md) |
 | Older Setup/uninstall contracts | [Legacy removal](legacy-removal.md) |
+| In-place updates and Native startup | [EveJS upgrades](evejs-upgrades.md) |
+| Container helper, image, delivery and ordering | [Portable Docker](portable-docker.md) |

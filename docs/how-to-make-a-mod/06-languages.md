@@ -14,37 +14,19 @@ An English player sees **Quality**. A Dutch player sees **Kwaliteit**. Both edit
 
 [Open full-size image](images/language-nl.png)
 
-## What you add
+Replace the choice field’s `label` with the map below. A locale map needs `en` as its fallback. You can also translate `description`, `group` and each `choices[].label`. The launcher displays a plain string as supplied.
 
-Replace a field’s plain field name with a language map. Always include `en` as the fallback. This is a fragment inside a field:
-
-![Demo screenshot — open to enlarge](images/language-nl.png)
-
-[Open full-size image](images/language-nl.png)
-
-You can translate `description`, group heading and choice labels the same way. Keep permanent mod identifier, saved setting name, file paths, enum names and stored values unchanged. For example, the stored value `"high"` stays `"high"` in every language.
+Keep `id`, `file`, `path`, `key` and the stored `value` unchanged. The displayed choice can change from High to Hoog while the file still contains `"high"`.
 
 ![Demo screenshot — open to enlarge](images/language-value.png)
 
 [Open full-size image](images/language-value.png)
-
-The launcher does not automatically translate text written by your mod. Supply the translations you want to offer. English-only text is valid.
-
-![Demo screenshot — open to enlarge](images/language-en.png)
-
-[Open full-size image](images/language-en.png)
 
 ## Check it
 
 Change the launcher language, reopen Configure, and check the labels. Change a value and confirm the saved keys are unchanged. The language selector in this guide changes only the guide; it does not change the launcher’s language or your mod settings.
 
-![Demo screenshot — open to enlarge](images/language-nl.png)
-
-[Open full-size image](images/language-nl.png)
-
-![Demo screenshot — open to enlarge](images/language-value.png)
-
-[Open full-size image](images/language-value.png)
+[4. Choose form controls](04-controls.md)
 
 ---
 

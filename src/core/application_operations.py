@@ -15,7 +15,7 @@ MUTATION_FIELDS = {
     "character_delete": ("_character_deletion_thread", "_character_deletion_request"),
     "character_rename": ("_character_rename_thread",),
     "overview": ("_overview_patch_thread",),
-    "client_launch": ("_client_launch_thread", "_client_launch_request", "_launch_queue"),
+    "client_launch": ("_client_gate", "_client_launch_thread", "_client_launch_request", "_launch_queue"),
     "docker": ("_docker_preflight_thread", "_docker_tool_request"),
     "market_preflight": ("_market_preflight_thread", "_market_preflight_request"),
     "mod_operation": ("_mod_operation_thread", "_mod_operation_request"),

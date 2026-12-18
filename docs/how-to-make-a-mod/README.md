@@ -1,19 +1,23 @@
-# How to make a mod
+# Build an EveJS mod
 
-Build an EveJS mod with launcher support, one feature at a time. This is the same illustrated guide available through **Mods → Make a mod** in the launcher.
+[Start here](00-start-here.md) or open **Mods → Make a mod** in the launcher.
+For your first run, export the examples from [chapter 15](15-example-files.md),
+unpack the ZIP outside the server's mods folder and import `examples/mods/hello-loader`
+into a disposable installation. Check the Game log with the loader enabled, then
+disable it and repeat. Keep your played saves out of the test.
 
-Start with the overview, then choose the features your mod needs. The numbered files below follow the launcher’s sidebar order.
+## Chapters
 
-- [00. Start here](00-start-here.md)
-- [01. Make your first package](01-first-mod.md)
-- [02. Enable and restart](02-activation.md)
-- [03. Add a Configure button](03-configure.md)
-- [04. Choose form controls](04-controls.md)
-- [05. Separate settings by profile](05-profiles.md)
-- [06. Translate setting labels](06-languages.md)
-- [07. Offer mod updates](07-mod-updates.md)
-- [08. Add a helper when needed](08-helper-intro.md)
-- [09. Remove and recover](09-removal.md)
+- [1. Make your first package](01-first-mod.md)
+- [2. Enable and restart](02-activation.md)
+- [3. Add a Configure button](03-configure.md)
+- [3a. Design Configure forms](03a-configure-forms.md)
+- [4. Choose form controls](04-controls.md)
+- [5. Separate settings by profile](05-profiles.md)
+- [6. Translate setting labels](06-languages.md)
+- [7. Offer mod updates](07-mod-updates.md)
+- [8. Add a helper when needed](08-helper-intro.md)
+- [9. Remove and recover](09-removal.md)
 - [10. Dependencies and load order](10-dependencies.md)
 - [11. Integrate server source files](11-source-integration.md)
 - [12. Support client file mods](12-client-files.md)
@@ -22,7 +26,15 @@ Start with the overview, then choose the features your mod needs. The numbered f
 - [15. Example files](15-example-files.md)
 - [16. Add an in-game settings window](16-ingame-settings.md)
 - [17. Share an in-game Mods menu](17-shared-menu.md)
+- [18. Keep mods working through EveJS updates](18-evejs-upgrades.md)
+- [19. Portable Docker mods and safe ordering](19-portable-docker.md)
 
-Each feature page explains what players see, includes screenshots, and puts code examples below a dividing line. The launcher version adds translations, text zoom, example-file export, and a **Hand off to your AI** button.
+## Using the guide
 
-The [`reference`](reference/) folder contains the detailed technical contracts for developers and AI tools. You can follow the numbered guide without reading it.
+Choose the guide language independently of the launcher. Open screenshots for a
+closer look. Code samples at the end of each chapter keep their original field names.
+**Hand off to your AI** copies the current chapter and supporting material to your
+clipboard. Review the text before sharing it.
+
+The [technical reference](reference/) covers the exact contracts for package authors.
+Test every runtime you declare. Connect-only Docker cannot change installed mods.

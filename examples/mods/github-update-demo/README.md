@@ -14,7 +14,7 @@ This complete schema-3 loader template demonstrates optional GitHub update metad
 4. Attach `YourMod-1.0.0.update.json` alongside the ZIP. Its schema-1 required fields are `id`, `version` and `asset`, matching the package manifest and ZIP filename. Include `evejsVersions` when the manifest restricts supported EveJS versions; omit it when unrestricted. See the [sidecar contract](../../../docs/how-to-make-a-mod/reference/updates.md#declare-supported-evejs-versions). Publish real releases only when ready. Include user-facing changes in the GitHub release body; the launcher displays that text in its update dialog.
 5. A later actual release, for example `v1.0.1`, needs manifest version `1.0.1`, `YourMod-1.0.1.zip` and `YourMod-1.0.1.update.json`. Keep the package ID, kind and update source unchanged. Keep any supported-EveJS-version list consistent between the manifest and sidecar.
 
-An update never installs merely because a check finds it. The gold **Update available** button appears for a release compatible with the selected EveJS installation; the user reads the notes and chooses **Update mod**. This loader requires the Native server to be stopped for replacement. Docker server-package updates currently use the manual workflow.
+An update never installs merely because a check finds it. Review **Update available** before choosing **Update mod**. An unlisted EveJS version can still receive an offer. Check the author's test matrix. Stop the Native server or the entire local Managed Docker project before replacing this plain loader. Connect-only mode cannot apply it.
 
 ## Generate the release metadata
 

@@ -1,6 +1,33 @@
-# EveJS Launcher V1
+# EveJS Launcher
 
 ## Changelog
+
+## v2.0.0 — Faction themes, Lyra and a new Home
+
+- Choose a faction on first launch and change it later under Appearance. Each Home scene plays once and holds its final frame.
+- Use Quick Launch, recent activity and service controls together on Home.
+- The tour opens on your first visit to 2.0. Skip it at any time. It stays off on later starts by default. Press F1 to reopen it or jump to a lesson in the Tour log.
+- Press Ctrl+K to find a tool, installed mod, save action or Settings section. Choosing a tool opens its entry for review.
+- Use Sound & Lyra to adjust the music, interface sounds and voice separately. Drag Lyra to move her, right-click for shortcuts or hold right-click for settings.
+- Open the full 23-lesson guide with F1. The tour log scrolls and shows up to seven lessons at once. Saves has its own first-visit tour.
+- Character Manager now distinguishes case-sensitive logins when listing visible pilots.
+- See data locations under Maintenance and use the updated illustrated mod guide under Mods.
+- The launcher checks Game and Proxy before queuing clients. A shared endpoint failure stops the remaining launch attempts.
+
+### Experimental save tools
+
+Playthrough Manager, Character Manager and Rebuild Market are included. They’ve passed focused checks, but we haven’t tested every combination of setups, saves and EveJS versions. **Back up your save and Market before using them.** Keep client settings and mod data separately.
+
+- Create a playthrough from an installed version or add an existing one. Rebuilding a Market can erase orders and price history.
+- Review transfers between compatible playthroughs, store pilots in the Hangar, or make copies and templates. Pilot transfers support eligible saves on EveJS 261126.2 and 261130.2.
+- Export a ZIP per eligible pilot. Import trusted files into the Hangar first. Check each destination before confirming.
+- Copy supported pilot settings and review account-wide effects before pasting.
+
+### Installing the update
+
+Back up your playthrough before upgrading. Keep the whole launcher folder together. Windows uses the existing V1 filename for automatic updates. Update installed mods separately from the Mods page.
+
+I’ll keep refining these features as people start using them, so some details may change. If something goes wrong, please tell me what you tried, your EveJS version and whether you’re using Native or Docker on Windows or Linux.
 
 ## v1.0.113 - 2026-12-11
 - **Open Linux Setup** now downloads the verified v1.23 wizard for EveJS 261130.2. The launcher checks the Linux system certificate bundle when its built-in certificate search misses the issuer.
@@ -752,7 +779,7 @@ manual acceptance. This is not a publication or blanket compatibility claim.
 ### Added
 - **Deep Signal interface** — Home, Characters, Mods, Tools, Settings, the setup wizard, and the updater now share one glass-panel operations-console design with responsive layouts, clearer hierarchy, and semantic service states.
 - **LYRA Balanced Lift voice** — a bundled fixed catalog announces important service and client operations, with independent voice controls, a Settings preview, captions, bounded startup retries, and no runtime voice synthesis.
-- **Living Universe audio** — the original Celestial Transit soundtrack and Deep Signal ambience add an optional soundscape without UI click sounds. Music and LYRA voice can be controlled independently.
+- **Launcher audio** — the original Celestial Transit soundtrack and Deep Signal ambience add an optional soundscape without UI click sounds. Music and LYRA voice can be controlled independently.
 - **Managed Docker character creation** — compatible launcher-controlled EveJS v0.12.5 Compose projects can create a new account and character from the Characters page. Connect-only remains read-only, and character/account deletion remains Native-only.
 
 ### Changed

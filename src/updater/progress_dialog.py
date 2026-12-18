@@ -517,7 +517,10 @@ class UpdateProgressDialog(UpdateDragWindow):
             widget.setProperty("state", "error")
             self._refresh_widget(widget)
         self._set_active_phase(self._active_phase_index, failed=True)
-        self._close_button.setVisible(True)
+        if hasattr(self, "_window_header"):
+            self._window_header.refresh()
+        else:
+            self._close_button.setVisible(True)
 
     def set_handoff_mode(self) -> None:
         """Identify the standalone updater without altering worker behavior."""
@@ -529,6 +532,10 @@ class UpdateProgressDialog(UpdateDragWindow):
     def allow_close(self) -> None:
         """Permit programmatic shutdown after a successful handoff."""
         self._allow_close = True
+
+    def reject(self):
+        if self._allow_close:
+            super().reject()
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if self._allow_close:
@@ -564,6 +571,8 @@ class UpdateProgressDialog(UpdateDragWindow):
                 state = "pending"
             frame.setProperty("phaseState", state)
             self._refresh_widget(frame)
+            for label in frame.findChildren(QLabel):
+                self._refresh_widget(label)
 
     @staticmethod
     def _refresh_widget(widget: QWidget) -> None:

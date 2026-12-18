@@ -877,6 +877,27 @@ class ModCoordinator(QObject):
         try:
             if self._page is not None:
                 self._context(mod, include_client=False)
+            from src.core.profiles import account_profiles_root
+
+            def selection():
+                cfg = self.window._cfg
+                fields = ("evejs_root", "active_installation_profile", "installation_kind",
+                          "runtime_backend", "client_path", "client_settings_mode", "docker_control_policy",
+                          "docker_project_name", "docker_compose_file")
+                from copy import deepcopy
+                return (tuple(cfg.get(k) for k in fields), cfg.get("shared_settings_folder"),
+                        deepcopy(cfg.get("shared_settings_source")),
+                        getattr(self.window, "_monitor_generation", 0),
+                        self.window._current_observed_docker_target_identity()
+                        if cfg.get("runtime_backend") == "docker_compose" else None)
+
+            captured = selection()
+            cfg = self.window._cfg
+            selected = cfg.get("active_installation_profile", "default")
+            world = next((entry["name"] for entry in cfg.get("installation_profiles", ())
+                          if entry.get("id") == selected and entry.get("name")),
+                         Path(cfg.get("evejs_root", "")).name or selected)
+            stale = translate_ui_phrase("The selected EveJS installation changed. Refresh Mods and try again.")
             schema = parse_settings_schema(mod.settings_schema)
             scopes = sorted({field.scope for field in schema.fields})
             scope = scopes[0]
@@ -890,15 +911,30 @@ class ModCoordinator(QObject):
             profile_root = settings_root = settings_anchor = None
             scope_label = translate_ui_phrase("Global settings")
             if scope == "profile":
-                names = sorted({account.username for account in getattr(self.window, "_accounts", ()) if account.username})
+                def roster():
+                    return {a.username: getattr(a, "account_id", None)
+                            for a in getattr(self.window, "_accounts", ()) if a.username}
+
+                accounts = roster()
+                names = sorted(a.username for a in self.window._picker_accounts() if a.username)
                 if not names:
                     raise RuntimeError("No profiles are available for this EveJS installation.")
                 username, accepted = QInputDialog.getItem(self.window, "Mod Settings", "Choose a profile", names, 0, False)
                 if not accepted:
                     return
                 profiles_root = client_profiles_root(self.window._cfg, PROFILES_ROOT)
-                profile_root = profiles_root / username
-                if profile_root.parent != profiles_root:
+                def account_folder():
+                    rows = roster()
+                    # Keep all accounts for path ambiguity checks, including hidden ones.
+                    if (username not in rows or username not in accounts or rows[username] != accounts[username]
+                            or username not in {a.username for a in self.window._picker_accounts()}):
+                        raise RuntimeError(stale)
+                    return account_profiles_root(profiles_root, username, rows)
+
+                account_root = account_folder()
+                profile_root = account_root / username
+                if (profile_root.parent != account_root or username in (".", "..") or not username
+                        or profile_root.name != username):
                     raise RuntimeError("The selected profile path is invalid.")
                 if any(file.base == "profile_settings" for file in schema.files):
                     if self.window._cfg.get("client_settings_mode", "separate") == "shared":
@@ -930,11 +966,25 @@ class ModCoordinator(QObject):
                         settings_anchor = Path(os.environ["LOCALAPPDATA"])
                 scope_label = format_ui_phrase("Profile: {profile}", profile=username)
             cfg = self.window._cfg
+            def current_target():
+                try:
+                    return (captured == selection()
+                            and (self._page is None or self._page._can_mutate())
+                            and (scope != "profile" or account_folder() == account_root))
+                except (OSError, ValueError, RuntimeError, AttributeError):
+                    return False
+
+            if not current_target():
+                raise RuntimeError(stale)
+            # The structural profile anchor may not exist before first login.
+            # Preview from the existing launcher directory without creating it.
+            preview = profile_root is not None and not profile_root.parent.parent.exists()
             client_settings = any(file.base not in {"mod", "evejs"} for file in schema.files)
             context = ModSettingsContext(
                 Path(cfg["evejs_root"]), mod.path,
                 Path(cfg["client_path"]) if client_settings and cfg.get("client_path") else None,
                 profile_identity(profile_root) if profile_root is not None else "", profile_root, settings_root,
+                profile_storage_root=PROFILES_ROOT.parent if preview else None,
                 profile_settings_storage_root=settings_anchor,
             )
             if mod.evejs_root is not None and context.evejs_root != mod.evejs_root.resolve():
@@ -949,6 +999,9 @@ class ModCoordinator(QObject):
             if not result.success:
                 QMessageBox.warning(self.window, "Mod Settings", result.error)
                 return
+            if not current_target():
+                QMessageBox.warning(self.window, "Mod Settings", stale)
+                return
             session = result.value
             dialog = ModSettingsDialog(
                 mod.name, session.fields, session.values, scope_label=scope_label, parent=self.window,
@@ -957,30 +1010,63 @@ class ModCoordinator(QObject):
             self._dialog = dialog
 
             def save(values):
+                if not current_target():
+                    dialog.show_error(stale)
+                    return
                 current = dialog.property("settingsSession")
                 dialog.set_saving(True)
+                keep_existing = False
 
                 def saved(outcome):
+                    nonlocal keep_existing
                     if outcome.success and isinstance(outcome.value, ConfigurationReview):
+                        if not current_target():
+                            dialog.show_error(stale)
+                            return
                         review = outcome.value
                         chooser = ModConflictDialog(review, dialog)
                         chooser.exec()
                         plan = chooser.selected_plan
+                        keep_existing = plan is review.preserve
                         chooser.deleteLater()
                         if plan is None:
                             dialog.set_saving(False)
                         else:
                             def apply_choice():
+                                if self._dialog is not dialog or not current_target():
+                                    dialog.show_error(stale)
+                                    return
                                 if not self.run(lambda: current.apply_review(review, plan), saved):
                                     dialog.show_error(translate_ui_phrase("Wait for the active operation to finish before changing mods."))
                             QTimer.singleShot(0, apply_choice)
                     elif outcome.success:
                         dialog.setProperty("settingsSession", outcome.value)
                         dialog.mark_saved(outcome.value.values)
+                        # The worker only used its frozen session. A roster arrival
+                        # can change where the next login reads its preferences.
+                        if scope == "profile" and not current_target():
+                            template = ('Kept existing settings for {account} in {world}. The selection changed. Reopen settings to continue.'
+                                        if keep_existing else
+                                        'Saved settings for {account} in {world}. The selection changed. Reopen settings to continue.')
+                            dialog.status_label.setTextFormat(Qt.TextFormat.PlainText)
+                            dialog.status_label.setText(format_ui_phrase(
+                                template, account=username, world=world))
                     else:
                         dialog.show_error(outcome.error)
 
                 def save_or_review():
+                    nonlocal current
+                    if preview and current.context is context and current._changed_fields(values):
+                        # Write only under the normal anchor used by client preparation.
+                        # Retain the original declaration and observed values for conflict checks.
+                        from dataclasses import replace
+                        from src.core.mod_contributions import _bounded_path
+                        current._check_declaration()
+                        anchor = profile_root.parent.parent
+                        _bounded_path(anchor / ".scope", context.profile_storage_root, create_parents=True)
+                        bound = replace(context, profile_storage_root=anchor)
+                        current = replace(current, context=bound, targets={
+                            f.id: bound.target(f) for f in schema.files if f.id in current.targets})
                     try:
                         return current.save(values)
                     except ContributionConflict:

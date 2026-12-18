@@ -107,11 +107,27 @@ class ModUpdateWarningDialog(QDialog):
             self.resize(min(700, available.width() - 40), min(610, available.height() - 60))
 
     def require_host_approval(self, review):
-        contract = review.offer.managed_host
+        image = getattr(review.offer, "managed_market", None)
+        from src.core.managed_host_change import PROTOCOL_V2
+        if bool(image) == bool(review.offer.managed_host):
+            raise ValueError("A single reviewed update is required.")
+        contract = image or review.offer.managed_host
+        if not image and contract.protocol == PROTOCOL_V2:
+            old, new = dict(contract.previous_files), dict(contract.helper_files)
+            count = sum(old.get(k) != new.get(k) for k in old.keys() | new.keys())
+            notice = QLabel(tr('The helper or its inputs changed. Both versions may run on this computer during update or rollback.') + '\n' +
+                            tr('Added, changed or removed inputs') + f': {count}\n' +
+                            tr('Helper SHA-256 before and after') + ':\n' +
+                            old[contract.entry] + '\n' + new[contract.entry])
+            notice.setTextFormat(Qt.TextFormat.PlainText)
+            notice.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            notice.setWordWrap(True)
+            self.detail_layout.addWidget(notice)
+        location = tr('Market server helper') if image else tr('Host helper')
         details = QLabel(f"{tr('Installation')}: {review.target}\n"
                          f"{tr('EVE client directory')}: {review.client_path}\n"
                          f"{tr('Managed Docker project identity')}: {review.docker}\n"
-                         f"{tr('Host helper')}: {contract.entry} (Node)\n"
+                         f"{location}: {contract.entry} (Node)\n"
                          f"{tr('Release ZIP SHA-256')}: {contract.archive}\n"
                          f"{tr('Installed package fingerprint')}: {contract.original}")
         details.setTextFormat(Qt.TextFormat.PlainText)
@@ -119,6 +135,9 @@ class ModUpdateWarningDialog(QDialog):
         details.setWordWrap(True)
         self.detail_layout.addWidget(details)
         self.host_consent = QCheckBox(tr("Allow this author's helper to run on this computer for this update and rollback."))
+        if image:
+            self.host_consent.setText(tr("Allow the container helper to update and restore this Market image binding.")
+                if review.enabled else tr("Replace the disabled Market package and keep it disabled."))
         self.host_consent.setChecked(False)
         self.detail_layout.addWidget(self.host_consent)
         self.confirm_btn.setEnabled(False)

@@ -219,6 +219,15 @@ class DockerExportDataSource:
         except OSError:
             release = None
         if release in SHARED_GAME_STORE_RELEASES:
+            from .. import pilot_skills
+            if pilot_skills.wanted(requested_id):
+                def checked(payload):
+                    try:
+                        return pilot_skills.projected(payload, requested_id, _map_display_values)
+                    except (TypeError, ValueError, OverflowError) as error:
+                        raise DataSourceError("malformed_export", "Invalid pilot details.") from error
+                with pilot_skills.shared_display(requested_id):
+                    return self._load_export(requested_id, checked, display=True).get(requested_id)
             display = self._load_export(requested_id, _map_display_values, display=True)
             return display.get(requested_id)
         value = self._load_export(
@@ -345,7 +354,11 @@ class DockerExportDataSource:
                 display or char_id is not None or roster_script not in (ROSTER_SCRIPT, ROSTER_IDENTITIES_SCRIPT)
             ):
                 raise ValueError("Invalid Docker roster query.")
-            command = (*prefix, "-e", "NODE_OPTIONS=", "server", "node", "-e", roster_script or DISPLAY_SCRIPT)
+            from .. import pilot_skills
+            script = roster_script or DISPLAY_SCRIPT
+            if display and pilot_skills.for_display(char_id):
+                script = pilot_skills.display_script(DISPLAY_SCRIPT)
+            command = (*prefix, "-e", "NODE_OPTIONS=", "server", "node", "-e", script)
             return command if char_id is None else (*command, str(char_id))
         command = (
             *prefix,

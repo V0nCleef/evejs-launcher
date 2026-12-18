@@ -28,7 +28,7 @@ def launcher_window_flags() -> Qt.WindowType:
     capabilities it expects from an ordinary top-level application window.
     """
     if IS_LINUX:
-        return Qt.WindowType.Window
+        return Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint
     return (
         Qt.WindowType.Window
         | Qt.WindowType.FramelessWindowHint

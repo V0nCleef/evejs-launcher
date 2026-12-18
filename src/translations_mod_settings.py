@@ -4,6 +4,24 @@ from __future__ import annotations
 # Each row follows LANGUAGE_CODES. Named fields are formatted after translation.
 LANGUAGE_CODES = ("zh_CN", "ja", "ko", "fr", "de", "nl", "ru")
 _PHRASES: dict[str, tuple[str, ...]] = {
+    "Saved settings for {account} in {world}. The selection changed. Reopen settings to continue.": (
+        "已保存「{world}」中账号 {account} 的设置。所选内容已更改，请重新打开设置以继续。",
+        "「{world}」のアカウント {account} の設定を保存しました。選択が変わりました。設定を開き直してください。",
+        "「{world}」의 {account} 계정 설정을 저장했습니다. 선택이 변경되었습니다. 계속하려면 설정을 다시 여세요.",
+        "Paramètres enregistrés pour {account} dans « {world} ». La sélection a changé. Rouvrez les paramètres pour continuer.",
+        "Einstellungen für {account} in „{world}“ gespeichert. Die Auswahl hat sich geändert. Öffne die Einstellungen erneut.",
+        "Instellingen voor {account} in ‘{world}’ opgeslagen. De selectie is gewijzigd. Open de instellingen opnieuw om verder te gaan.",
+        "Настройки для {account} в игре «{world}» сохранены. Выбор изменился. Откройте настройки заново.",
+    ),
+    "Kept existing settings for {account} in {world}. The selection changed. Reopen settings to continue.": (
+        "已保留「{world}」中账号 {account} 的原有设置。所选内容已更改，请重新打开设置以继续。",
+        "「{world}」のアカウント {account} の設定は元のままです。選択が変わりました。設定を開き直してください。",
+        "「{world}」의 {account} 계정 설정을 그대로 유지했습니다. 선택이 변경되었습니다. 계속하려면 설정을 다시 여세요.",
+        "Paramètres existants conservés pour {account} dans « {world} ». La sélection a changé. Rouvrez les paramètres pour continuer.",
+        "Bisherige Einstellungen für {account} in „{world}“ beibehalten. Die Auswahl hat sich geändert. Öffne die Einstellungen erneut.",
+        "Bestaande instellingen voor {account} in ‘{world}’ behouden. De selectie is gewijzigd. Open de instellingen opnieuw om verder te gaan.",
+        "Прежние настройки для {account} в игре «{world}» оставлены без изменений. Выбор изменился. Откройте настройки заново.",
+    ),
     "This installer cannot preserve overlapping edits automatically. Nothing was removed. Ask the mod author for a compatible removal method, then retry.": (
         "此安装程序无法自动保留重叠的修改。未移除任何内容。请向模组作者咨询兼容的移除方法后重试。",
         "このインストーラーは重複する変更を自動的に保持できません。何も削除されていません。MOD作者に対応する削除方法を確認してから再試行してください。",

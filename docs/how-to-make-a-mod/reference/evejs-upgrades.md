@@ -3,9 +3,9 @@
 [Guide home](../00-start-here.md) | [Helper API](helpers.md) | [Manifest](manifest.md)
 
 These contracts are available to every mod author. No ID, repository or author
-registration is required. The automatic preparation action currently covers
-**Windows Native loader mods and JSON-activated source integrations**. Docker
-does not run this action. Existing mods keep their behavior unless they opt in.
+registration is required. Native startup preparation covers loaders and JSON-activated source integrations.
+[Managed Docker](portable-docker.md) has its own server-helper route. A Native
+declaration alone does not enroll a Docker container. Test both separately.
 
 ## Preserve packages and settings
 
@@ -14,7 +14,7 @@ Store durable server state under the resolved EveJS data root, normally
 updater already preserves `_local`; a shared database needs its own consistent
 backup and migration strategy. Never place user state in release-owned source.
 
-For a valid installed mod, including a disabled one, the launcher's Native Mods
+For installations with the supported updater policy and a valid installed mod, including a disabled one, the launcher's Native Mods
 refresh prepares `tools/Updater/update-policy.json` to preserve `mods/`. Files
 declared in your existing `settings.files` with `base: "evejs"` are also added
 to `keepMine`. Those declarations use exact JSON/INI/YAML paths under `config/`,

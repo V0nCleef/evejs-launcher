@@ -164,7 +164,7 @@ function assertSchema(connection, { legacyNames, schema }) {
 
 function readStore(Sqlite, file, inspect) {
   ordinary(file);
-  const connection = new Sqlite(file, { readonly: true, fileMustExist: true, timeout: 1500 });
+  const connection = new Sqlite(path.toNamespacedPath(file), { readonly: true, fileMustExist: true, timeout: 1500 });
   try {
     return inspect(connection);
   } finally {
@@ -199,7 +199,7 @@ function reviewTransfer(root, file, market, freshMarket) {
     }
     ordinary(market);
     try {
-      require(path.join(root, gameStore, "shared-schema/verifyPairedMarket")).verifyPairedMarket(connection, market);
+      require(path.join(root, gameStore, "shared-schema/verifyPairedMarket")).verifyPairedMarket(connection, path.toNamespacedPath(market));
     } catch (_) {
       throw problem("MARKET_PAIR", "The market database does not match the game save's orders, escrow, or event progress.");
     }

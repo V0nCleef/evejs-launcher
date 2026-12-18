@@ -23,3 +23,5 @@ These are small working examples you can inspect or adapt. They are demonstratio
 ![Demo screenshot — open to enlarge](images/loader-imported.png)
 
 [Open full-size image](images/loader-imported.png)
+
+Use `examples/shared-menu` for a standalone menu entry. The files under `examples/ingame-settings` need your own service and login integration. For updates, start with `examples/tools/build_mod_update_metadata.py`. Only a reviewed Managed Docker host helper needs `build_managed_update.py`.

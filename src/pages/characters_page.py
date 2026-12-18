@@ -344,7 +344,7 @@ class CharactersPage(QWidget):
         self.launch_group_button.setStyleSheet(
             f"QPushButton {{ background-color: rgba(105, 72, 0, 232); "
             f"color: #FFE39A; border: 1px solid {C['gold']}; border-radius: 4px; "
-            "padding: 0 14px; font-size: 13px; font-weight: 700; }}"
+            "padding: 0 14px; font-size: 13px; font-weight: 700; }"
             f"QPushButton:hover:enabled {{ background-color: {C['gold']}; "
             f"color: {C['void_black']}; }}"
             "QPushButton:focus { border: 2px solid #FFF2C3; }"
@@ -568,10 +568,16 @@ class CharactersPage(QWidget):
                 card = self._cards.pop(key)
                 self._portrait_tokens.pop(key, None)
                 self._portrait_failure_codes.pop(key, None)
+                # deleteLater alone leaves a clickable widget in this event turn.
+                card.blockSignals(True)
+                card.setEnabled(False)
+                card.hide()
+                card.set_portrait(None)
                 self._grid.removeWidget(card)
                 card.deleteLater()
                 if self._selected_key == key:
                     self._selected_key = None
+                    self.detail_panel.set_portrait(None)
 
         # Add or update cards.
         for username, char in desired:

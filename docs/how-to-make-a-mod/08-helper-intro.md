@@ -18,19 +18,17 @@ The player uses the normal mod or launch action. The launcher runs the declared 
 
 [Open full-size image](images/helper-launch.png)
 
-The example below declares only `prepare_profile`. It belongs in an existing schema-3 manifest.
-
-![Demo screenshot — open to enlarge](images/helper-request.png)
-
-[Open full-size image](images/helper-request.png)
-
 ## Use a complete working example
 
 Get `profile-options` from [15. Example files](15-example-files.md). This example turns a saved preference into a setting used when a profile starts. The helper receives the chosen values and sends back its proposed changes. The launcher checks those changes before saving them.
 
+In the schema-3 manifest, declare the API v1 helper and only the actions it implements. For `prepare_profile`, read the JSON at `--request`. Check the action and protocol, then read the typed values in `settings.profile`.
+
 ![Demo screenshot — open to enlarge](images/helper-request.png)
 
 [Open full-size image](images/helper-request.png)
+
+Write the complete JSON reply to `--result`. Echo `evejs_launcher_mod_v1` and the original `requestId`. See `examples/mods/profile-options/helper.js` for success and failure replies. Standard output alone cannot complete the request.
 
 ![Demo screenshot — open to enlarge](images/helper-reply.png)
 
@@ -47,6 +45,8 @@ Test success, failure and cancellation in a disposable setup.
 ![Demo screenshot — open to enlarge](images/helper-failure.png)
 
 [Open full-size image](images/helper-failure.png)
+
+[5. Separate settings by profile](05-profiles.md) · [13. React to client start and exit](13-client-events.md) · [18. Keep mods working through EveJS updates](18-evejs-upgrades.md) · [19. Portable Docker mods and safe ordering](19-portable-docker.md)
 
 ---
 

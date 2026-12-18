@@ -10,13 +10,21 @@ The Launcher supplies one generic **Mods** icon in the native Neocom and a separ
 
 [Open full-size image](images/shared-mods-neocom.png)
 
+*Earlier in-game Neocom capture. Confirm the icon on your own client build.*
+
 ## Opt in and register
 
 Use manifest schema 3, a loader with `loader_rename`, `game_server` restart, and `clientMenu` below. Its entrypoint is a relative UTF-8 Python 2.7 file, at most 128 KiB. Metadata never evaluates an opener expression. The Launcher delivers this trusted mod script from the selected profile's frozen enabled selection through the server login payload, in Native and Managed Docker. It does not modify `code.ccp` or search for more mods later.
 
-When a menu would exceed the 256 KiB login initializer limit, the Launcher compresses the framework and selected entrypoints together. The bundle can use up to 1 MiB unpacked and must still fit the initializer after compression and encoding. The number of entries that fit depends on their size and content. Keep menu scripts focused on the window and its callbacks. Large embedded datasets and assets use up the shared budget.
+Keep the encoded initializer within 256 KiB. If it is larger, the launcher attempts compression with a 1 MiB unpacked bundle limit. Test all selected entries together. Supply up to 32 labels including `en`, each 1–100 characters. Keep assets outside the script.
 
 The API exists before entrypoints run. The framework waits for a character, then executes each entrypoint in its own namespace. Your script registers its manifest ID, localized labels and a real opener callback. IDs normalize to lowercase. Supply `en` as fallback; the client language chooses the label. Registration does not open the window. The complete example below creates a native mod window; its opener calls `ModWindow.Open()`.
+
+![Bundled menu.py source. Register the opener once and close its handle during cleanup.](images/menu-example.png)
+
+[Open full-size image](images/menu-example.png)
+
+*Bundled menu.py source. Register the opener once and close its handle during cleanup.*
 
 ## Update and cleanup
 
@@ -26,7 +34,7 @@ An optional `cleanup()` runs on logout, character change and bootstrap replaceme
 
 ## Compatibility and checking
 
-Requires **Launcher 1.0.69 or newer, menu API 1**, EVE **build 3396210 / Python 2.7** and the reviewed EveJS **0.12.9** login builder. Other EveJS versions keep their existing launch paths when no mod opts in; their shared-menu delivery is not yet verified. Connect-only Docker cannot deploy a preload on a remote server. The Native Neocom button was checked in-game. Managed Docker delivery has offline launch-plan checks; verify it in your own environment.
+Use menu API 1 (introduced in Launcher 1.0.69). Test the login interface and Python 2.7 UI on each server/client pair you support. Connect-only Docker cannot deploy the preload. After changing a mod or its entrypoint, reapply the Managed Docker configuration if needed, restart Game and reconnect.
 
 Use the complete example and its AI handoff. Check one test mod without AutoMining, two entries sharing one icon, opening, relogin, duplicate registration, disable/restart, ordinary-player Neocom and elevated Insider. Save the example files as ZIP or copy this page's handoff.
 

@@ -14,13 +14,14 @@ import threading
 import time
 import uuid
 
-MODES = ('immediate', 'normal', 'profiles', 'updater', 'wizard', 'roster', 'ownership')
+MODES = ('immediate', 'normal', 'profiles', 'updater', 'wizard', 'roster', 'ownership', 'films-native', 'films-docker')
 
 
 class HeadlessCheck:
     def __init__(self, root: Path, mode: str):
         self.root = root
         self.mode = mode
+        self.films_only = mode in ('films-native', 'films-docker')
         self.state = None
         self.started = time.monotonic()
         self.result = {'protocol': 'evejs_headless_check_v1', 'mode': mode,
@@ -60,6 +61,15 @@ class HeadlessCheck:
                'auto_start_market': False, 'update_auto_check': False, 'update_check_interval_hours': 0,
                'audio_master_muted': True, 'audio_music_enabled': False, 'audio_voice_enabled': False,
                'animations_enabled': False, 'language': 'en'}
+        if self.films_only:
+            cfg.update(runtime_backend='docker_compose' if self.mode == 'films-docker' else 'native',
+                       docker_control_policy='connect_only', audio_sound_effects_enabled=False,
+                       close_behavior='exit')
+            def local_only(event, args):
+                if event in ('socket.connect', 'socket.bind', 'socket.getaddrinfo', 'subprocess.Popen',
+                             'os.system', 'os.startfile'):
+                    self.fail('unexpected_runtime_access')
+            sys.addaudithook(local_only)
         from .host import config_directory
         folder = config_directory()
         folder.mkdir(parents=True)
@@ -70,7 +80,7 @@ class HeadlessCheck:
         self._write()
         self._saved_excepthook = sys.excepthook
         sys.excepthook = lambda kind, value, trace: self.fail(kind.__name__)
-        self.watchdog = threading.Timer(35, lambda: self.fail('deadline_exceeded', code=124))
+        self.watchdog = threading.Timer(110 if self.films_only else 35, lambda: self.fail('deadline_exceeded', code=124))
         self.watchdog.daemon = True
         self.watchdog.start()
         if self.mode == 'updater':
@@ -109,7 +119,9 @@ class HeadlessCheck:
         self.result.update(platform=app.platformName(), frozen=bool(getattr(sys, 'frozen', False)),
                            mainWindowConstructed=True, mainWindowShownOffscreen=window.isVisible())
         self.shown = time.monotonic()
-        if self.mode == 'ownership':
+        if self.films_only:
+            QTimer.singleShot(0, self._films)
+        elif self.mode == 'ownership':
             QTimer.singleShot(0, self._ownership_start)
         elif self.mode == 'roster':
             QTimer.singleShot(0, self._roster)
@@ -119,6 +131,76 @@ class HeadlessCheck:
             QTimer.singleShot(0, self._start_updater)
         else:
             QTimer.singleShot(1200 if self.mode == 'normal' else 0, self._close)
+
+    def _films(self):
+        from PyQt6.QtCore import QTimer
+        w = self.window
+        if (not w._runtime_startup_deferred or w._docker_mode() != (self.mode == 'films-docker')
+                or w.lyra.enabled or not w.deck.isVisible() or not w._installation_bar.selector.isVisible()):
+            self.fail('film_profile')
+        self.result.update(films=[], deferredRuntime=True, muted=True, directHome=True)
+        self._targets = iter((('Amarr', 'Punisher'), ('Caldari', 'Kestrel'),
+                              ('Gallente', 'Incursus'), ('Minmatar', 'Rifter')))
+        w.activateWindow()
+        w.motion_change(False)
+        QTimer.singleShot(0, self._next_film)
+
+    def _next_film(self):
+        from PyQt6.QtCore import QTimer
+        w = self.window
+        target = next(self._targets, None)
+        if target is None:
+            w.motion_change(True)
+            QTimer.singleShot(150, self._check_still)
+            return
+        self._race, self._hull = target
+        w.set_empire(self._race)
+        self._shot = 0
+        self._cuts = []
+        self._film_start = time.monotonic()
+        QTimer.singleShot(35, self._observe_film)
+
+    def _observe_film(self):
+        import hashlib
+        from PyQt6.QtCore import QTimer
+        import home_film
+        w = self.window
+        f = w.deck.film
+        if time.monotonic()-self._film_start > 22 or f.failed:
+            self.fail('film_timeout_' + self._hull)
+        if (f.name == self._hull and f.race == self._race and f.frame and f.painted and
+                f.visible() and f.player and f.player.isPlaying() and f.current.us > 200000):
+            video = Path(f.player.source().toLocalFile())
+            if (not f.player.source().isLocalFile() or video != home_film.ROOT/(self._hull+'.mp4')
+                    or video.resolve(strict=True) != video or f.player.audioOutput() is not None
+                    or f.player.hasAudio() or f.player.audioTracks() or f.player.duration() != 60000
+                    or len(f.timeline) != 8 or f.player.videoSink() != f.sink):
+                self.fail('wrong_film_stream')
+            if getattr(sys, 'frozen', False) and not video.is_relative_to(Path(sys._MEIPASS)):
+                self.fail('non_embedded_media')
+            if f.frame[1] == f.timeline[self._shot]:
+                if w.deck.grab().isNull():
+                    self.fail('film_not_painted')
+                self._cuts.append(f.current.us)
+                self._shot += 1
+                if self._shot == len(f.timeline):
+                    with video.open('rb') as stream:
+                        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+                    self.result['films'].append(dict(faction=self._race, title=self._hull,
+                        sha256=digest, decodedUs=self._cuts, videoOnly=True))
+                    self._write()
+                    QTimer.singleShot(0, self._next_film)
+                    return
+                f.player.setPosition(round(1000*f.timeline[self._shot].start/24)+150)
+        QTimer.singleShot(35, self._observe_film)
+
+    def _check_still(self):
+        f = self.window.deck.film
+        if f.motion.animated or f.playing or f.player.isPlaying() or f.poster is None:
+            self.fail('film_motion')
+        self.result['reducedMotion'] = True
+        self.window._tray_controller._force_exit = True
+        self._close()
 
     def _seed_ownership(self):
         from .local_mod_packages import LocalModPackages
@@ -360,6 +442,11 @@ class HeadlessCheck:
         running = [thread.objectName() or type(thread).__name__ for thread in self.window.findChildren(QThread) if thread.isRunning()]
         if self.watchdog.is_alive():
             running.append('diagnostic-watchdog')
+        if self.films_only:
+            film = self.window.deck.film
+            self.result['filmReleased'] = film.disposed and film.current is None and film.next_clip is None
+            if not self.result['filmReleased']:
+                code = 1
         if code or running or self.window.isVisible() or not self.result.get('closeRequested'):
             self.result.update(status='failed', exitCode=code, runningThreads=running)
             self._write()

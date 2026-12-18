@@ -387,6 +387,80 @@ def _migrate_audio_settings(migrated: dict) -> None:
     )
 
 
+def _compatible_profiles(raw):
+    """Treat explicit foreign installation records as unavailable in this launcher.
+
+    An old preference by itself is not evidence that registered stock worlds
+    are incompatible. Never consult unsupported folders during normalization.
+    """
+    def supported(settings):
+        return isinstance(settings, dict) and settings.get("installation_kind", "evejs") == "evejs"
+
+    entries = raw.get("installation_profiles")
+    if entries is None and supported(raw):
+        return raw, False
+    if isinstance(entries, list) and not any(
+        isinstance(row, dict) and isinstance(row.get("settings"), dict)
+        and not supported(row["settings"]) for row in entries
+    ) and (entries or supported(raw)):
+        return raw, False
+    if not isinstance(entries, list) and supported(raw):
+        return raw, False
+
+    safe = _default_config()
+    safe.update(auto_login_enabled=False, auto_start_server=False, auto_start_market=False)
+    if not isinstance(entries, list) or not 1 <= len(entries) <= 64:
+        return safe, True
+    keep = [row for row in entries if isinstance(row, dict) and supported(row.get("settings"))]
+    if not keep:
+        return safe, True
+    active = raw.get("active_installation_profile", "default")
+    try:
+        fallback = not any(row["id"] == active for row in keep)
+        view = dict(raw, installation_profiles=keep,
+                    active_installation_profile=keep[0]["id"] if fallback else active)
+        view.pop("installation_kind", None)
+        if not any(row["id"] == view.get("startup_installation_profile") for row in keep):
+            view.pop("startup_installation_profile", None)
+        view = ensure_profiles(view)
+    except (InstallationProfileError, KeyError):
+        return safe, True
+    if fallback:
+        # Never launch a replacement world merely because a different world
+        # had been selected by a configuration copied from elsewhere.
+        view.update(auto_login_enabled=False, auto_start_server=False, auto_start_market=False)
+        view = sync_active_profile(view)
+    return view, True
+
+
+def _preserve_before_filtering():
+    """Never replace a mixed registry without a byte-exact adjacent recovery copy."""
+    if not CONFIG_FILE.is_file():
+        return
+    original = CONFIG_FILE.read_bytes()
+    try:
+        old = json.loads(original.decode("utf-8-sig"))
+    except (UnicodeError, ValueError):
+        return
+    if not isinstance(old, dict) or not _compatible_profiles(old)[1]:
+        return
+    backup = CONFIG_FILE.with_name(CONFIG_FILE.name + ".before-unsupported-profiles")
+    try:
+        with backup.open("xb") as stream:
+            stream.write(original)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except FileExistsError:
+        pass
+    import stat
+    info = backup.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or getattr(info, "st_file_attributes", 0) & 0x400
+            or backup.resolve(strict=True) != backup or backup.read_bytes() != original
+            or CONFIG_FILE.read_bytes() != original):
+        raise InstallationProfileError("The original installation registry could not be preserved.")
+
+
 def load() -> dict:
     """Load config, merging with defaults."""
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
@@ -408,6 +482,9 @@ def load() -> dict:
                 log.exception("Invalid configuration could not be backed up: %s", CONFIG_FILE)
             return _default_config()
 
+        raw, protected = _compatible_profiles(raw)
+        if protected:
+            log.warning("Skipped incompatible installations. The original registry is preserved.")
         stored = _migrate(raw)
         repaired = [
             key for key in DEFAULT_CONFIG
@@ -430,13 +507,16 @@ def load() -> dict:
             log.exception("Installation profile registry is invalid; original config preserved")
             cfg["installation_profile_error"] = "The installation registry is invalid. Restore the configuration backup before changing profiles."
         return cfg
-    return ensure_profiles(_default_config())
+    from .core.installation_profiles import fresh_launch_settings
+    return ensure_profiles({**_default_config(), **fresh_launch_settings()})
 
 
 def save(cfg: dict) -> None:
     """Atomically save config using a temporary file beside the destination."""
     caller_cfg = cfg
+    cfg, _ = _compatible_profiles(cfg)
     cfg = sync_active_profile(cfg)
+    _preserve_before_filtering()
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     if CONFIG_FILE.is_file():
         try:

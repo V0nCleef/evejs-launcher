@@ -195,12 +195,14 @@ def main() -> int:
     _prefer_portal_file_dialogs()
     app = QApplication([sys.argv[0]] if handoff is not None or linux_startup is not None or headless is not None or runtime_check is not None else sys.argv)
     app.setApplicationName(APP_NAME)
+    from evejs_brand import install
+    install(app)
     app.setOrganizationName("NousResearch")
 
     instance_context = nullcontext()
     if handoff is None and headless is None and runtime_check is None:
         from src.config import CONFIG_DIR
-        from src.ui.launcher_instance import LauncherInstance
+        from orbit_app import connected_instance as LauncherInstance
 
         instance_context = LauncherInstance(CONFIG_DIR, activate_existing=linux_startup is None)
     with instance_context as instance:
@@ -238,11 +240,24 @@ def _run_ui(app, handoff, linux_startup, headless, runtime_check, instance) -> i
         from src.updater.handoff import UpdateHandoffWindow
 
         window = UpdateHandoffWindow(handoff, get_current_version())
+        from PyQt6.QtCore import Qt as OrbitQt
+        window.setAttribute(OrbitQt.WidgetAttribute.WA_ShowWithoutActivating)
+        try:
+            from update_surface import decorate
+            decorate(window,cfg)
+        except Exception:
+            # Art must never prevent the trusted handoff from running.
+            setup_logger(__name__).exception("Update artwork unavailable")
         window.show()
         return app.exec()
 
+    from src.ui.world_dialog import startup as check_pilot_recovery
+    if not check_pilot_recovery(None,cfg):
+        return 1
+
     # ── First-run setup wizard ────────────────────────────────────────
-    if not cfg.get("evejs_root") and linux_startup is None:
+    fresh_setup = not cfg.get("evejs_root") and linux_startup is None
+    if fresh_setup and headless is not None:
         from src.wizard import SetupWizard
         wizard = SetupWizard()
         if headless is not None:
@@ -259,9 +274,10 @@ def _run_ui(app, handoff, linux_startup, headless, runtime_check, instance) -> i
 
     # Lazy import so any failure inside MainWindow still surfaces through
     # the fatal handler below with a full traceback.
-    from src.app import MainWindow
+    from orbit_app import make_window as MainWindow
 
-    window = MainWindow(**({"defer_runtime_startup": True} if linux_startup is not None else {}))
+    films_only = headless is not None and headless.films_only
+    window = MainWindow(orbit_first_setup=fresh_setup and headless is None, **({"defer_runtime_startup": True} if linux_startup is not None or films_only else {}))
     from src.core.runtime_handoff import resume_runtime_handoff, ResumeResult
 
     def recover_runtime():
@@ -275,7 +291,7 @@ def _run_ui(app, handoff, linux_startup, headless, runtime_check, instance) -> i
             window._refresh_characters()
         return recovered
 
-    recovered = recover_runtime() if linux_startup is None else ResumeResult()
+    recovered = recover_runtime() if linux_startup is None and not films_only else ResumeResult()
     window.show()
     if linux_startup is not None:
         window._set_operation_controls_busy(True)

@@ -2,17 +2,7 @@
 
 [Start here](00-start-here.md)
 
-## What the player sees
-
-A named row in **Mods**, with an on/off switch. This first example writes a message to the server console when loaded. It does not add gameplay.
-
-![Demo screenshot — open to enlarge](images/loader-imported.png)
-
-[Open full-size image](images/loader-imported.png)
-
-## What you add
-
-Create these two files in a folder named `hello-loader`. Start with the loader disabled. The manifest is a small instruction file: it tells the launcher the mod’s name and which buttons it can offer. The loader is the mod code that EveJS runs when the mod is enabled.
+From [Example files](15-example-files.md), extract `examples/mods/hello-loader` outside the server’s mods folder. Or create the two files below in a new `hello-loader` folder. Check the real extensions, especially `loader.js.disabled`.
 
 ![Demo screenshot — open to enlarge](images/package-files.png)
 
@@ -20,36 +10,27 @@ Create these two files in a folder named `hello-loader`. Start with the loader d
 
 ## Try it in the launcher
 
-
-1. Open **Mods → Add Folder** and select `hello-loader`. You can also ZIP the folder and use **Add ZIP**.
+Open **Mods → Add Folder** and select `hello-loader`. You can also ZIP the folder and use **Add ZIP**.
 
 ![Demo screenshot — open to enlarge](images/import-folder.png)
 
 [Open full-size image](images/import-folder.png)
 
-2. After selecting the folder, check that the mod appears disabled in the list.
+Find **Hello Loader Example** in the list. It starts disabled. A copied installation may ask you to register its recorded mods before importing. Confirm the destination first. [Enable and test it](02-activation.md).
 
 ![Demo screenshot — open to enlarge](images/loader-imported.png)
 
 [Open full-size image](images/loader-imported.png)
 
-3. Follow [Enable and restart](02-activation.md) to load it.
+For your own mod, choose a unique `id` and keep it across releases. `displayName` appears in the list. `supportedBackends` should name only the runtimes you have tested.
 
-![Demo screenshot — open to enlarge](images/loader-enabled.png)
+![Demo screenshot — open to enlarge](images/package-manifest.png)
 
-[Open full-size image](images/loader-enabled.png)
+[Open full-size image](images/package-manifest.png)
 
-Keep permanent mod identifier stable when you release a new version. name shown to players is the name players see. A folder copied manually may need **Adopt** before the launcher can manage it.
+![Demo screenshot — open to enlarge](images/package-loader.png)
 
-![Demo screenshot — open to enlarge](images/loader-imported.png)
-
-[Open full-size image](images/loader-imported.png)
-
-[15. Example files](15-example-files.md)
-
-![Demo screenshot — open to enlarge](images/package-files.png)
-
-[Open full-size image](images/package-files.png)
+[Open full-size image](images/package-loader.png)
 
 ---
 
@@ -65,8 +46,9 @@ hello-loader/
 {
   "schemaVersion": 3,
   "id": "hello-loader",
-  "displayName": "Hello Loader",
+  "displayName": "Hello Loader Example",
   "version": "1.0.0",
+  "description": "Logs one line when this example preload is selected.",
   "kind": "loader",
   "supportedBackends": [
     "native",
@@ -80,7 +62,9 @@ hello-loader/
 ```
 
 ```javascript
-// loader.js.disabled
 "use strict";
-console.log("[Hello Loader] Loaded by EveJS Launcher.");
+
+// This example has no gameplay hooks, timers, filesystem writes or DB access.
+// Node does not load this file while it remains a disabled loader.
+process.stdout.write("[hello-loader] Selected launcher preload is running.\n");
 ```

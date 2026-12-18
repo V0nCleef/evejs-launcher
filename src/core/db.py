@@ -147,6 +147,9 @@ class Account:
     banned: bool
     characters: list[Character] = field(default_factory=list)
     hidden: bool = False  # user has hidden this account in the launcher UI
+    # Preserve the separately recorded flag for the read-only pilot review.
+    # Leave existing role and launch semantics untouched.
+    hangar_privileged: bool = field(default=False, compare=False, repr=False)
 
 
 RosterPublisher = Callable[[list[Account]], bool]
@@ -244,6 +247,7 @@ def _read_accounts(
                 account_id=data.get("id", 0),
                 role=str(data.get("role", "0")),
                 banned=data.get("banned", False),
+                hangar_privileged=data.get("isGM", False) is not False,
             )
     except sqlite3.OperationalError as error:
         if is_roster_timeout(error):
@@ -323,6 +327,8 @@ def _get_character_detail_from_database(
         con.execute("BEGIN")
         for (blob,) in cur.execute("SELECT json FROM characters WHERE key = ?", (str(char_id),)):
             data = json.loads(blob)
+            from .pilot_skills import native
+            native(con, char_id, data, db_path.parent)
             balances = _wallet_balances(con, char_id)
             if str(char_id) in balances:
                 data["balance"] = balances[str(char_id)]

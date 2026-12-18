@@ -197,6 +197,10 @@ class SaveMigrationPage(QWidget):
             "", self,
         )
         layout.addWidget(self.page_header)
+        from ..ui.save_guide import launch_button
+        self.save_guide_button = launch_button(self)
+        self.page_header.add_action(self.save_guide_button)
+        self.save_guide_scroll = scroll
 
         self.sections = QTabWidget()
         self.sections.setDocumentMode(True)
@@ -217,6 +221,10 @@ class SaveMigrationPage(QWidget):
         self.sections.addTab(transfer_panel, "Copy or Move")
         self._build_transfer(transfer_layout)
         transfer_layout.addStretch()
+        from ..widgets.pilot_hangar import PilotHangar
+        self.pilot_hangar = PilotHangar(self)
+        self.sections.addTab(self.pilot_hangar, "")
+        self.sections.currentChanged.connect(self.pilot_hangar.fit_page)
         self.sections.setCurrentIndex(0)
         self._section_reveal = PageReveal(self.sections)
         self.sections.currentChanged.connect(
@@ -333,6 +341,7 @@ class SaveMigrationPage(QWidget):
         retranslate_widget_tree(self, current_language())
         for index, phrase in enumerate(("Back Up Save", "Restore from File", "Copy or Move")):
             self.sections.setTabText(index, translate_ui_phrase(phrase))
+        self.pilot_hangar.translate()
 
     def _set_status(self, source):
         self._status_source = source
@@ -347,6 +356,7 @@ class SaveMigrationPage(QWidget):
             return
         previous = (self.source.currentData(), self.target.currentData())
         entries = [entry for entry in profiles if entry["settings"].get("evejs_root")]
+        self.pilot_hangar.set_worlds(entries, active)
         first = self.source.currentData(Qt.ItemDataRole.UserRole + 1) or active
         second = self.target.currentData(Qt.ItemDataRole.UserRole + 1)
         keys = [entry["id"] for entry in entries]

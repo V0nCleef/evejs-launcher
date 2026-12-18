@@ -183,7 +183,7 @@ class LauncherTray(QObject):
             return
         self.restore()
         self._force_exit = True
-        self.window.close()
+        return self.window.close()
 
     def _ask_behavior(self):
         box = QMessageBox(self.window)

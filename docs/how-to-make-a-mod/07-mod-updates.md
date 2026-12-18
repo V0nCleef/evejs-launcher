@@ -2,37 +2,25 @@
 
 [Start here](00-start-here.md)
 
-## What the player sees
+Use **Mods → Check mod updates** to check for newer versions. Select an offer to review its notes. A listed update can still have unconfirmed EveJS support. Cancel to leave the package untouched.
 
-When a compatible newer release exists, Mods shows an update button and a gold count badge. The player can read the release notes and choose whether to install it. Checking for updates does not install anything.
-
-## What you add
-
-Add `updates` to the existing schema-3 manifest. Replace this example repository and filename with your own:
-
-![A demo mod with a gold Update v1.2.3 button](images/update-available.png)
+![Demo screenshot — open to enlarge](images/update-available.png)
 
 [Open full-size image](images/update-available.png)
-
-*Actual launcher widgets, fictional update. The gold **Update v1.2.3** button belongs to this mod. Clicking it opens the review before installation. The Configure button beside it changes settings; the switch controls activation.*
-
-## Publish the new version
-
-The update button needs two downloadable files on your GitHub release: your mod ZIP and a small information file ending in `.update.json`. That second file tells the launcher which mod and version it is downloading and lets it check the ZIP. The included packaging program creates it from the ZIP; the next chapter explains how.
-
-![Demo screenshot — open to enlarge](images/release-files.png)
-
-[Open full-size image](images/release-files.png)
-
-Follow [14. Publish a mod update](14-publish-update.md). It explains both files and the check before you publish.
-
-## Try it
 
 ![Demo screenshot — open to enlarge](images/update-review.png)
 
 [Open full-size image](images/update-review.png)
 
-Open the offered update, read the version and release notes, then choose Cancel. Nothing should be installed. After installing a real update in a test copy, check that your saved preferences remain.
+Add `updates` to your schema-3 manifest before distributing the first version. Use a public GitHub repository. The asset name needs exactly one `{version}`. With the example below, tag `v1.2.3` needs `YourMod-1.2.3.zip` and `YourMod-1.2.3.update.json` on the same release.
+
+![Demo screenshot — open to enlarge](images/release-files.png)
+
+[Open full-size image](images/release-files.png)
+
+Keep the source and `preserveFiles` list stable. Existing `mod` settings files are included automatically. List additional relative configuration paths only. Test a non-default value and the enabled state before and after the update with clients and test services stopped.
+
+[14. Publish a mod update](14-publish-update.md) · [18. Keep mods working through EveJS updates](18-evejs-upgrades.md)
 
 ## Managed Docker updates with a host helper
 
@@ -42,9 +30,11 @@ Keep the schema-3 declarations identical across versions except for version. Dec
 
 Publish the ZIP, ordinary .update.json and .managed-update.json together on the same GitHub release. The latter binds protocol, mod ID, installed and offered versions, original tree fingerprint, ZIP SHA-256, helper entry and every host input digest. Supply each dependency to the generator. Inspect the result. The player reviews the source, target and hashes and explicitly authorizes this transition.
 
-On each host OS, enable the old ZIP in a disposable local project, stop services and close clients. Use Mods → Check for updates → Update. Verify the reloaded version, data and settings. Repeat with a controlled verification failure and confirm the original is enabled after restart. Cleanup must touch only owned effects. Recovery must tolerate repeated calls. A changed helper, changed installation or missing approval stops the operation.
-
 [Save example files as ZIP…](15-example-files.md) · `examples/mods/orbit-counter/` · `examples/tools/build_managed_update.py`
+
+For Docker server mods, a plain loader can update without this third file. A portable `docker` contract or an `enabledUpdate` provider follows a different path. Check the backend before promising an in-launcher update. Test rollback by forcing verification to fail in a disposable copy.
+
+[19. Portable Docker mods and safe ordering](19-portable-docker.md)
 
 ---
 

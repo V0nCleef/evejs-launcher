@@ -1,0 +1,120 @@
+{
+  "format": "48000 Hz mono WAV PCM16",
+  "sources": {
+    "leaf": {
+      "path": "rubberduck/metal_sheet_03.ogg",
+      "credit": "rubberduck",
+      "page": "https://opengameart.org/content/100-cc0-metal-and-wood-sfx",
+      "archive": "https://opengameart.org/sites/default/files/100-CC0-wood-metal-SFX.zip",
+      "archive_sha256": "be6eba63b03409ac0c77787a956b1503a7c186403d04aef9725c52644a4b7878",
+      "license": "CC0-1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sha256": "f7938996a1271dcd4e54e0b3fcbbbaa9960ec93dcc745dd4d0dbd7d300b0a9bc",
+      "frames": 27685,
+      "rate": 48000,
+      "channels": 2,
+      "subtype": "VORBIS"
+    },
+    "rim": {
+      "path": "rubberduck/metal_hit_02.ogg",
+      "credit": "rubberduck",
+      "page": "https://opengameart.org/content/100-cc0-metal-and-wood-sfx",
+      "archive": "https://opengameart.org/sites/default/files/100-CC0-wood-metal-SFX.zip",
+      "archive_sha256": "be6eba63b03409ac0c77787a956b1503a7c186403d04aef9725c52644a4b7878",
+      "license": "CC0-1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sha256": "9074c0828727bd00834cabcaaf5b8cbff2cfad7b45676b95d86c0919e444f8b1",
+      "frames": 20868,
+      "rate": 48000,
+      "channels": 2,
+      "subtype": "VORBIS"
+    },
+    "skin": {
+      "path": "frame-drum/HDrumS_HitMuted_v2_rr1_Sum.wav",
+      "author": "Versilian Studios LLC",
+      "commit": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+      "license": "CC0-1.0",
+      "project": "https://github.com/sgossner/VCSL",
+      "source": "https://raw.githubusercontent.com/sgossner/VCSL/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e/Membranophones/Struck%20Membranophones/Frame%20Drum/HDrumS_HitMuted_v2_rr1_Sum.wav",
+      "sha256": "e13d6fb8f9bd089f134957c8532aafaa789fba8fbfe8bf829d224e0fa3c9d29e",
+      "rate": 44100,
+      "frames": 45079,
+      "channels": 2
+    },
+    "bass": {
+      "path": "frame-drum/HDrumL_HitMuted_v2_rr1_Sum.wav",
+      "author": "Versilian Studios LLC",
+      "commit": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+      "license": "CC0-1.0",
+      "project": "https://github.com/sgossner/VCSL",
+      "source": "https://raw.githubusercontent.com/sgossner/VCSL/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e/Membranophones/Struck%20Membranophones/Frame%20Drum/HDrumL_HitMuted_v2_rr1_Sum.wav",
+      "sha256": "fb08d2a29537fb6da0852ad8318709b8cbc312633237ca969e6e8f95ab5ca075",
+      "rate": 44100,
+      "frames": 76321,
+      "channels": 2
+    },
+    "E": {
+      "path": "folk-harp/EWHarp_Normal_E3_v2_RR1.wav",
+      "author": "Versilian Studios LLC",
+      "commit": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+      "license": "CC0-1.0",
+      "project": "https://github.com/sgossner/VCSL",
+      "source": "https://raw.githubusercontent.com/sgossner/VCSL/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e/Chordophones/Composite%20Chordophones/Folk%20Harp/EWHarp_Normal_E3_v2_RR1.wav",
+      "sha256": "ed514f90376b971b75d7ff605e6b97a1767599d312ef60bf18e91f2d6c9b43c3",
+      "rate": 44100,
+      "frames": 294361,
+      "channels": 2
+    },
+    "air": {
+      "path": "folk-harp/EWHarp_Normal_A#3_v2_RR1.wav",
+      "author": "Versilian Studios LLC",
+      "commit": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+      "license": "CC0-1.0",
+      "project": "https://github.com/sgossner/VCSL",
+      "source": "https://raw.githubusercontent.com/sgossner/VCSL/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e/Chordophones/Composite%20Chordophones/Folk%20Harp/EWHarp_Normal_A%233_v2_RR1.wav",
+      "sha256": "2f10237e6926a8b4726046020abe14c80969d705fb0db66e83c6d0ac22d978f8",
+      "rate": 44100,
+      "frames": 172762,
+      "channels": 2
+    }
+  },
+  "clips": {
+    "hover1": {
+      "seconds": 0.398,
+      "peak_dbtp": -18.85,
+      "max_k_rms_80ms_dbfs": -27.6,
+      "sha256": "799d2ca7f6d6b2b1d9ed23023227b33ad57a85d5a9535e8a788f74ce8b60f7d4"
+    },
+    "ready": {
+      "seconds": 0.884,
+      "peak_dbtp": -16.1,
+      "max_k_rms_80ms_dbfs": -23.8,
+      "sha256": "708714adacad70d05b3110caf0aea301bf4828bb69bb2898471c4a6d92f2de98"
+    },
+    "hold": {
+      "seconds": 0.51,
+      "peak_dbtp": -14.45,
+      "max_k_rms_80ms_dbfs": -24.0,
+      "sha256": "9fa3eace711506e366efdc1dc07256ba599b9d449b4fd7a007156c79069af029"
+    },
+    "glide": {
+      "seconds": 0.992,
+      "peak_dbtp": -13.06,
+      "max_k_rms_80ms_dbfs": -22.5,
+      "sha256": "13e62690d9f4f56672fcf92c5ea8a7211f6455c3e3655e57fba3443a7533baa3"
+    },
+    "undock": {
+      "seconds": 0.82,
+      "peak_dbtp": -13.04,
+      "max_k_rms_80ms_dbfs": -22.9,
+      "sha256": "54eb783e534407adf2a0753bf2cd99a167e106f201a79f6984bc2b8d0c7e9b54"
+    },
+    "warp": {
+      "sha256": "7080e4b579af40bdb3236397255cc481d7e2aa3b181644a21171b372078f39ca",
+      "source": "5b3aeca50d72f4d7fe1da52485bb210e46ea045dc2dbea66419a98fe626cd028",
+      "seconds": 0.384,
+      "loudest50ms": -36,
+      "peak_dbfs": -30.62
+    }
+  }
+}

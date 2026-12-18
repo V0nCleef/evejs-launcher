@@ -2,23 +2,25 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 from pathlib import Path
 import shutil
-import socket
 import subprocess
 import sys
 import threading
-import time
 import urllib.parse
 import urllib.request
 
 _ENV = 'EVEJS_PRIVATE_LINUX_UPDATE_CHECK'
 _SCRIPT = '''const fs=require('fs'),http=require('http');
 const [role,ready]=process.argv.slice(2);
-const server=http.createServer((q,r)=>r.end('fixture'));
-server.listen(0,'127.0.0.1',()=>fs.writeFileSync(ready,JSON.stringify({pid:process.pid,port:server.address().port})));
+const server=http.createServer((q,r)=>r.end(role+':'+process.pid));
+server.listen(0,'127.0.0.1',()=>{
+  fs.writeFileSync(ready+'.tmp',JSON.stringify({pid:process.pid,port:server.address().port}));
+  fs.renameSync(ready+'.tmp',ready);
+});
 for(const sig of ['SIGINT','SIGTERM']) process.on(sig,()=>server.close(()=>process.exit(0)));
 setTimeout(()=>process.exit(124),150000).unref();
 '''
@@ -39,6 +41,7 @@ class LinuxUpdateCheck:
     def __init__(self, root, args):
         self.root, self.args = root, args
         self.children = []
+        self._terminal = threading.Lock()
 
     def _write(self):
         temporary = self.root / 'check.new'
@@ -63,7 +66,8 @@ class LinuxUpdateCheck:
             (self.root / 'world/server').mkdir(parents=True)
             (self.root / 'world/server/index.js').write_text('// synthetic update fixture\n')
             (self.root / 'fixture.js').write_text(_SCRIPT)
-            config = self.root / 'config/evejs-launcher'
+            from .host import config_directory
+            config = self.root / 'config' / config_directory().name
             config.mkdir(parents=True)
             (config / 'config.json').write_text(json.dumps({'evejs_root': str(self.root / 'world'),
                 'client_path': '', 'runtime_backend': 'native', 'auto_start_server': False,
@@ -99,13 +103,33 @@ class LinuxUpdateCheck:
                         if progress: progress(count, 0)
             linux_update._download = download
 
+    def _reap(self, *, abort):
+        """Only authenticated handles, never a PID or port read from disk."""
+        from .linux_supervisor import SupervisedServiceProcess
+        errors = []
+        for child in reversed(self.children):
+            try:
+                if abort and child.poll() is None:
+                    child.kill()
+                child.wait(timeout=2)
+                if isinstance(child, SupervisedServiceProcess):
+                    child.release()
+                    child.detach()
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                errors.append(type(exc).__name__)
+        return errors
+
     def fail(self, reason):
-        self.data.update(phase='failed', error=reason)
-        self._write()
-        for child in self.children:
-            if child.poll() is None:
-                child.kill()
-        os._exit(1)
+        if not self._terminal.acquire(blocking=False):
+            return
+        self.watchdog.cancel()
+        try:
+            errors = self._reap(abort=True)
+            self.data.update(phase='failed', error=reason, cleanupErrors=errors,
+                             stoppedOwnedProcesses=bool(self.children) and not errors)
+            self._write()
+        finally:
+            os._exit(1)
 
     def attach(self, window, app, recovered):
         from PyQt6.QtCore import QTimer
@@ -122,7 +146,8 @@ class LinuxUpdateCheck:
             if not node: self.fail('node_not_available')
             for role in ('game', 'market'):
                 process = start_supervised_service([node, str(self.root / 'fixture.js'), role, str(self.root / (role + '.json'))],
-                    cwd=self.root, env=external_process_environment(), log=self.root / (role + '.log'))
+                    cwd=self.root, env=external_process_environment(), log=self.root / (role + '.log'),
+                    retain_seconds=5)
                 setattr(self.window, '_server_proc' if role == 'game' else '_market_proc', process)
                 self.children.append(process)
             executable = self.root / 'wine64'
@@ -140,25 +165,65 @@ class LinuxUpdateCheck:
         if not all(path.is_file() for path in paths):
             QTimer.singleShot(100, self._origin)
             return
-        self.data.update(phase='awaiting_restart', originalLauncherPid=os.getpid(),
-                         expected={path.stem: json.loads(path.read_bytes()) for path in paths})
+        # Production probes use the configured ports. Only this diagnostic
+        # knows the kernel-assigned ports of its private HTTP stand-ins.
+        from src.workers.server_worker import ServiceProbe
+        from .application_operations import update_blocked
+        expected = {}
+        try:
+            for path, child in zip(paths, self.children, strict=True):
+                record = json.loads(path.read_bytes())
+                port = record['port']
+                if (type(record['pid']) is not int or child.pid != record['pid']
+                        or child.poll() is not None or type(port) is not int or not 0 < port < 65536):
+                    return self.fail('fixture_identity_changed')
+                # Direct loopback only. No proxy lookup or redirect following.
+                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=1)
+                try:
+                    conn.request('GET', '/')
+                    reply = conn.getresponse()
+                    if reply.status != 200 or reply.read(64) != f'{path.stem}:{child.pid}'.encode():
+                        return self.fail('fixture_response_changed')
+                finally:
+                    conn.close()
+                expected[path.stem] = record
+        except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
+            return self.fail('fixture_unavailable')
+        game, market = self.children[:2]
+        if game is not self.window._server_proc or market is not self.window._market_proc:
+            return self.fail('fixture_owner_changed')
+        self.window._on_service_probe(ServiceProbe(True, True, game_pid=game.pid, market_pid=market.pid))
+        if update_blocked(self.window):
+            QTimer.singleShot(200, self._origin)
+            return
+        self.data.update(phase='awaiting_restart', originalLauncherPid=os.getpid(), expected=expected)
         self._write()
         from src.updater.checker import get_current_version
+        from src.updater.linux_package import PACKAGE_NAME
+        from src.constants import GITHUB_REPO
         self.window._latest_version = get_current_version()
-        self.window._latest_download_url = ('https://github.com/V0nCleef/evejs-launcher/releases/download/v'
-            + get_current_version() + '/EveJS-Launcher-Linux-x86_64.tar.gz')
+        self.window._latest_download_url = (
+            f'https://github.com/{GITHUB_REPO}/releases/download/v{get_current_version()}/{PACKAGE_NAME}')
         self.window._begin_update_install()
 
     def _resumed(self):
         from PyQt6.QtCore import QTimer
+        from .host import cache_directory
+        running = self.window._tracker.running
+        # If only part of the transfer succeeded, clean up just those matching
+        # handles. Missing or changed identities never grant stop authority.
+        for role, recovered, child in (
+            ('game', self.recovered.game, self.window._server_proc),
+            ('market', self.recovered.market, self.window._market_proc),
+            ('client', self.recovered.clients == 1, running[0].process if len(running) == 1 else None),
+        ):
+            if recovered and child is not None and child.pid == self.data['expected'][role]['pid']:
+                self.children.append(child)
         if not (self.recovered.game and self.recovered.market and self.recovered.clients == 1):
-            self.fail('runtime_ownership_was_not_restored')
-        self.children = [self.window._server_proc, self.window._market_proc, *[client.process for client in self.window._tracker.running]]
-        actual = {'game': self.window._server_proc.pid, 'market': self.window._market_proc.pid,
-                  'client': self.window._tracker.running[0].pid}
-        if actual != {role: record['pid'] for role, record in self.data['expected'].items()}:
-            self.fail('runtime_pid_changed')
-        transactions = sorted((self.root / 'cache/evejs-launcher/updates').glob('transaction-*/result.json'))
+            return self.fail('runtime_ownership_was_not_restored')
+        if len(self.children) != 3:
+            return self.fail('runtime_pid_changed')
+        transactions = sorted((cache_directory() / 'updates').glob('transaction-*/result.json'))
         if len(transactions) != 1:
             self.fail('update_transaction_result_missing')
         outcome = json.loads(transactions[0].read_bytes())['state']
@@ -185,10 +250,14 @@ class LinuxUpdateCheck:
         if any(process.poll() is None for process in self.children):
             QTimer.singleShot(100, self._finish)
             return
+        if self._reap(abort=False):
+            return self.fail('fixture_cleanup_failed')
+        if not self._terminal.acquire(blocking=False):
+            return
+        self.watchdog.cancel()
         self.data.update(phase='passed', stoppedOwnedProcesses=True,
             gameExit=self.window._server_proc.poll(), marketExit=self.window._market_proc.poll(),
             clientExitStatusKnown=False)
         self._write()
         self.window._server_proc = self.window._market_proc = None
-        self.watchdog.cancel()
         self.window.close()

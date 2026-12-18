@@ -191,7 +191,8 @@ class StartupScriptsPanel(QWidget):
         divider = QFrame()
         divider.setProperty("class", "signalDivider")
         divider.setFixedHeight(1)
-        divider.setStyleSheet("background: #00bdd1;")
+        self.script_divider = divider
+        divider.setProperty("ownPalette", True)
         layout.addWidget(divider)
         header = QHBoxLayout()
         self.title_label = _label("STARTUP SCRIPTS", "modsManifestTitle")

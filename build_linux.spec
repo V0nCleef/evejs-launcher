@@ -4,9 +4,9 @@ import json
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_submodules
 from src.core.mod_guide import catalog_paths
-from decoder_build_support import decoder_build_inputs
 
-decoder_datas, decoder_binaries = decoder_build_inputs('linux')
+
+
 
 catalog = json.loads(Path('docs/how-to-make-a-mod/navigation.json').read_text(encoding='utf-8'))
 guide = [Path(path) for path in catalog_paths(catalog)]
@@ -24,8 +24,8 @@ datas += [
     ('assets/icons/navigation/*.svg', 'assets/icons/navigation'),
     ('assets/icons/navigation/sources.json', 'assets/icons/navigation'),
     ('assets/audio/music/celestial_transit.wav', 'assets/audio/music'),
-    ('assets/audio/voice/lyra/*.wav', 'assets/audio/voice/lyra'),
-    ('assets/audio/voice/lyra/manifest.json', 'assets/audio/voice/lyra'),
+    
+    
     ('assets/*.png', 'assets'), ('assets/*.ico', 'assets'),
     ('src/core/template_settings/*', 'src/core/template_settings'),
     ('src/core/helpers/*.py', 'src/core/helpers'),
@@ -34,6 +34,7 @@ datas += [
     ('src/core/client/shared_menu.py', 'src/core/client'),
     ('src/core/client/shared_menu_loader.cjs', 'src/core/client'),
     ('src/core/client/login_delivery.cjs', 'src/core/client'),
+    ('README.md', '.'),
     ('VERSION', '.'), ('CHANGELOG.md', '.'), ('LICENSE', '.'),
     ('THIRD_PARTY_NOTICES.md', '.'), ('licenses/*', 'licenses'),
 ]
@@ -41,7 +42,10 @@ excluded = ['src.core.platform_win', 'src.core.process_identity_win', 'winreg',
             'PyQt6.QtWebEngineCore', 'PyQt6.QtWebEngineWidgets', 'PyQt6.QtQuick', 'PyQt6.QtQml',
             'pytest', 'tkinter', 'unittest']
 hidden = [name for name in collect_submodules('src') if name not in excluded]
-a = Analysis(['main.py'], pathex=[], binaries=decoder_binaries, datas=datas + decoder_datas, hiddenimports=hidden,
+import orbit_assets
+datas += orbit_assets.DATA
+hidden += orbit_assets.MODULES
+a = Analysis(['main.py'], pathex=[], binaries=[], datas=datas, hiddenimports=hidden,
              excludes=excluded, noarchive=False)
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='evejs-launcher', debug=False,
