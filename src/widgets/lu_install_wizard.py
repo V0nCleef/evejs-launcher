@@ -10,8 +10,8 @@ from .lu_package_trust import confirm_package
 
 from PyQt6.QtCore import QEvent, QSize, QThread, QTimer, Qt, QUrl, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
-                            QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget, QWizard, QWizardPage)
+from PyQt6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
+                            QProgressBar, QPushButton, QRadioButton, QScrollArea, QVBoxLayout, QWidget, QWizard, QWizardPage)
 
 from src.widgets.localized_dialogs import LocalizedFileDialog as QFileDialog
 from src.widgets.client_copy_dialog import ArtifactCleanupThread
@@ -113,7 +113,7 @@ class _SetupActionThread(QThread):
     def __init__(self, action, target, code, parent):
         super().__init__(parent)
         self.action, self.target, self.code = action, target, code
-        self.inputs = parent.inputs
+        self.inputs = replace(parent.inputs, market_seed=parent.setup_page.market_seed())
         self.skip_firewall = parent.setup_page.skip_firewall.isChecked()
         self.trading = parent.setup_page.trading.isChecked()
 
@@ -516,6 +516,35 @@ class AuthorSetupPage(QWizardPage):
         self.trading.setChecked(True)
         self.trading.hide()
         layout.addWidget(self.trading)
+        self.seed_box = QWidget(self)
+        seed_layout = QVBoxLayout(self.seed_box)
+        seed_layout.setContentsMargins(0, 0, 0, 0)
+        seed_layout.addWidget(label("Market seed for this new world"))
+        self.seed_group = QButtonGroup(self.seed_box)
+        self.seed_buttons = {}
+        from src.core import lu_market_seed as seeds
+        entries = [(seeds.DEFAULT, "Living Universe Standard Market (recommended)",
+                    "The market Living Universe is tuned for. Included and checked in the release.")]
+        entries += [(key, value[0], value[1]) for key, value in seeds.PROFILES.items()]
+        for key, title, line_text in entries:
+            button = QRadioButton(translate_ui_phrase(title), self.seed_box)
+            button.setAccessibleName(title)
+            button.setToolTip(translate_ui_phrase(line_text))
+            self.seed_group.addButton(button)
+            self.seed_buttons[key] = button
+            seed_layout.addWidget(button)
+            hint = label(line_text)
+            seed_layout.addWidget(hint)
+            problem = seeds.host_problem(key)
+            if problem:
+                button.setEnabled(False)
+                hint.setText(line_text + " " + problem)
+        self.seed_buttons[seeds.DEFAULT].setChecked(True)
+        self.seed_note = label(seeds.NOTE)
+        seed_layout.addWidget(self.seed_note)
+        self.seed_buttons[seeds.DEFAULT].toggled.connect(self._seed_changed)
+        self._seed_changed()
+        layout.addWidget(self.seed_box)
         self.skip_firewall=QCheckBox('Skip optional firewall installation (can be reviewed later)')
         self.skip_firewall.setChecked(True)
         layout.addWidget(self.skip_firewall)
@@ -549,11 +578,25 @@ class AuthorSetupPage(QWizardPage):
             self.instructions.setText("Reuse the selected LU client. Setup installs server files and adds this world's local certificate to Windows and the client. A temporary client copy needs about 400 MiB. Close all EVE clients first.")
         self.skip_firewall.setVisible(self.owner.backend == "native" and not self.owner.inputs.reuse)
         self.log_button.setVisible(self.owner.backend == "native")
+        self.seed_box.setVisible(self.owner.backend == "linux_native")
         self.trading.setVisible(docker)
         self.trading.setEnabled(docker and not (self.owner.target / COMPOSE_NAME).exists())
         set_translatable_text(self.start_button, "Set up LU Docker" if docker else "Run LU Native setup")
         if self.owner.download:
             self.details.setText('Folder: ' + str(self.owner.target) + '\nLU commit: ' + self.owner.download.commit)
+
+    def market_seed(self):
+        from src.core import lu_market_seed as seeds
+        if self.owner.backend != "linux_native":
+            return seeds.DEFAULT
+        for key, button in self.seed_buttons.items():
+            if button.isChecked():
+                return key
+        return seeds.DEFAULT
+
+    def _seed_changed(self, *_):
+        from src.core import lu_market_seed as seeds
+        self.seed_note.setVisible(not self.seed_buttons[seeds.DEFAULT].isChecked())
 
     def isComplete(self):
         return not HELD and self.owner.setup_succeeded and not self.owner.busy
@@ -902,6 +945,7 @@ class LUInstallWizard(QWizard):
             return
         self.setup_succeeded = False
         self.setup_page.skip_firewall.setEnabled(False)
+        self.setup_page.seed_box.setEnabled(False)
         self.setup_page.start_button.setEnabled(False)
         self.setup_page.status.setText("Checking the download and Docker..." if self.backend == "docker" else
                                        "Checking the download and local service ports before opening setup...")
@@ -959,6 +1003,7 @@ class LUInstallWizard(QWizard):
             self.setup_page.start_button.setEnabled(True)
         if not self.busy:
             self.setup_page.skip_firewall.setEnabled(True)
+            self.setup_page.seed_box.setEnabled(True)
         self._page_changed(self.currentId())
         self.setup_page.completeChanged.emit()
 

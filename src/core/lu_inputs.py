@@ -26,6 +26,7 @@ class InstallationInputs:
     regular_evejs_clients: tuple[tuple[str, str], ...] = ()
     living_universe_clients: tuple[tuple[str, str, str], ...] = ()
     reuse: object = None
+    market_seed: str = 'lu-standard'
 
 
 @dataclass(frozen=True)

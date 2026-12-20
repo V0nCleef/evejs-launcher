@@ -10,6 +10,7 @@
 - Install Living Universe no longer pre-fills `~/Documents/EveJS-LU`: the server folder and the Create Living Universe client folder start empty, so you choose where they go.
 - Living Universe: stopping the servers (or the Market) now closes LU Monitor first. Before, LU Monitor kept the Market store open, its `-wal`/`-shm` files stayed behind and the next start was refused with "Cannot verify this Living Universe Game and Market pair".
 - Living Universe: when the start check finds such leftover store files it now names them and says to close LU Monitor; the check itself is unchanged.
+- Linux: Install Living Universe lets you choose the market seed. The default is still the LU Standard Market. Four EveJS seeds (v1 to v4) are available when Rust is installed; they are built with the same steps as Linux Setup, checked with the LU market doctor, and the Standard Market is put back if a step fails. They are not tuned for LU.
 
 ## v2.1.0 · EveJS Classic and Living Universe
 

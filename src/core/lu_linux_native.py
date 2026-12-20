@@ -25,6 +25,7 @@ STATIC = "evejs-linux-static-data.py"
 MARKET = "externalservices/market-server/target/release/market-server"
 STORE = "_local/gameStore"
 BOOK = "externalservices/market-server/data/generated/market.sqlite"
+DEFAULT_SEED = "lu-standard"
 
 
 def _require(ok, message):
@@ -276,7 +277,18 @@ def build_lu_market(i, env):
     return market_binary(i)
 
 
-def setup(root, inputs, progress):
+def _settle_market(root, i, env, choice, progress, apply=None):
+    """The default keeps the Standard Market check as it was. Another seed replaces the book, never the check."""
+    from .public_install import check_market, digest
+    expected = check_market(root)
+    if choice == DEFAULT_SEED:
+        _require(digest(root/BOOK) == expected, "The Standard Market has changed.")
+        return
+    from . import lu_market_seed
+    (apply or lu_market_seed.apply)(root, env, choice, progress, market_binary=market_binary(i), standard_sha256=expected)
+
+
+def setup(root, inputs, progress, market_seed=None):
     if os.path.lexists(root / RECEIPT):
         validate_binding(root)
     from .linux_client import client_launch_lock
@@ -287,12 +299,15 @@ def setup(root, inputs, progress):
     with _setup_lock(root), acquire_mod_lifecycle_lease(root), client_launch_lock(timeout_seconds=1):
         assert_maintenance_stopped(LinuxMaintenanceRequest(LinuxMaintenanceAction.UPDATE, root))
         donor = _donor(inputs)
-        return _prepare(root, donor, progress)
+        return _prepare(root, donor, progress, market_seed or getattr(inputs, "market_seed", DEFAULT_SEED))
 
 
-def _prepare(root, donor, progress):
+def _prepare(root, donor, progress, market_seed=DEFAULT_SEED):
     if os.path.lexists(root / RECEIPT):
         validate_binding(root)
+    from . import lu_market_seed
+    _require(market_seed == DEFAULT_SEED or market_seed in lu_market_seed.PROFILES, "Select a supported Market seed.")
+    lu_market_seed.require_ready(root, market_seed, donor.server_environment().get("PATH"))
     from .lu_docker import _prepare_proton_ca, DockerClient
     from .linux_client import require_client_trust, require_client_patches
     from .native_config_preflight import validate_native_server_config
@@ -344,8 +359,7 @@ def _prepare(root, donor, progress):
     _run([node, "server/src/gameStore/startupSharedStore.js", root/STORE/"gamestore.sqlite"], root, env)
     _run([node, "tools/moon-data/generate-moon-composition-pack.js", "--if-missing",
           "--out", root/STORE/"moon-compositions.json"], root, dict(env, EVEJS_GAMESTORE_DATA_DIR=str(root/STORE/"data")))
-    from .public_install import check_market, digest
-    _require(digest(root/BOOK) == check_market(root), "The Standard Market has changed.")
+    _settle_market(root, i, env, market_seed, progress)
     for path in (BOOK, STORE + "/gamestore.sqlite"):
         _require(inspect_path(root, path).stat().st_size > 0, "LU setup did not initialize both databases.")
     # Keep secrets out of the installation during dependency/build steps.
