@@ -225,6 +225,16 @@ _LINK_TEXT = {
         "ja": "設定済みの Linux 環境と .evejs-linux.conf を確認し、フォルダーを選び直してください。",
         "ko": "설정된 Linux 설치 폴더와 .evejs-linux.conf 파일을 확인한 후 폴더를 다시 선택하세요."
     },
+    "luRecord": {
+        "en": "This Living Universe folder has no matching setup record from the launcher or the LU installer, so the launcher cannot verify it and will not link it. Your files were not changed. Use Install Living Universe to set up a world the launcher can verify.",
+        "de": "Dieser Living Universe-Ordner hat keinen passenden Einrichtungsnachweis des Launchers oder des LU-Installers. Der Launcher kann ihn daher nicht prüfen und verknüpft ihn nicht. Deine Dateien wurden nicht geändert. Richte mit „Living Universe installieren“ eine Welt ein, die der Launcher prüfen kann.",
+        "nl": "Deze Living Universe-map heeft geen passend installatiebewijs van de launcher of de LU-installer. De launcher kan de map daarom niet controleren en koppelt haar niet. Je bestanden zijn niet gewijzigd. Gebruik Living Universe installeren om een wereld te maken die de launcher kan controleren.",
+        "fr": "Ce dossier Living Universe n’a aucun enregistrement d’installation correspondant du launcher ou de l’installateur LU. Le launcher ne peut donc pas le vérifier et ne le liera pas. Vos fichiers n’ont pas été modifiés. Utilisez Installer Living Universe pour créer un monde que le launcher peut vérifier.",
+        "ru": "В этой папке Living Universe нет подходящей записи об установке от лаунчера или установщика LU, поэтому лаунчер не может её проверить и не подключит её. Ваши файлы не изменены. Используйте «Установить Living Universe», чтобы создать мир, который лаунчер сможет проверить.",
+        "zh_CN": "此 Living Universe 文件夹没有来自启动器或 LU 安装程序的匹配安装记录，因此启动器无法验证，也不会链接它。你的文件未被更改。请使用“安装 Living Universe”创建一个启动器可以验证的世界。",
+        "ja": "この Living Universe フォルダーには、ランチャーまたは LU インストーラーによる一致するセットアップ記録がありません。そのためランチャーは検証できず、リンクしません。ファイルは変更されていません。「Living Universe をインストール」で、ランチャーが検証できるワールドを作成してください。",
+        "ko": "이 Living Universe 폴더에는 런처나 LU 설치 프로그램이 남긴 일치하는 설치 기록이 없어 런처가 확인할 수 없으며 연결하지 않습니다. 파일은 변경되지 않았습니다. Living Universe 설치를 사용해 런처가 확인할 수 있는 월드를 만드세요."
+    },
     "pair": {
         "en": "Game and Market could not be verified together. Keep both stores and all companion files. Choose a complete Native world.",
         "de": "Game und Market konnten nicht gemeinsam geprüft werden. Bewahre beide Datenbanken mit allen Begleitdateien auf und wähle eine vollständige Native-Welt.",
@@ -364,6 +374,13 @@ class LinkLine(str):
         return LinkLine(self.key, **self.values)
 
 
+# Only the refusal for a folder WITHOUT a record. A folder with a record that fails
+# later (recovery, other build, missing files) keeps the general Linux text.
+_LU_RECORD_REFUSALS = (
+    "This release needs a verified Living Universe Linux setup.",
+)
+
+
 def link_feedback(error, fallback="invalid"):
     """Translate only known launcher diagnostics. Never display arbitrary exception data."""
     if isinstance(error, ValueError) and len(error.args) == 1:
@@ -377,6 +394,11 @@ def link_feedback(error, fallback="invalid"):
                 return LinkLine("linuxClient")
             if item == 'At most 64 installation profiles are supported.':
                 return LinkLine("limit")
+            # LinuxInstallation.load refuses an LU folder without the launcher's
+            # LU Native record or the LU installer's record. Name that cause
+            # instead of pointing at .evejs-linux.conf.
+            if any(refusal in item for refusal in _LU_RECORD_REFUSALS):
+                return LinkLine("luRecord")
     return LinkLine(fallback)
 
 

@@ -2,6 +2,15 @@
 
 ## Changelog
 
+## 2.1.2 LU fixes (Source only, version number not bumped)
+
+- Linux: Create Living Universe client no longer stops at Copy verification. The system `openssl` now runs without the launcher's bundled OpenSSL libraries, which made it exit before it started.
+- Linux: when a client copy step fails, the message names the step (OpenSSL certificate or Linux Setup network patches) and the helper's last error line.
+- Linux: Use existing LU setup now says when a Living Universe folder has no setup record from the launcher or the LU installer, instead of pointing at `.evejs-linux.conf`. Such folders are still refused.
+- Install Living Universe no longer pre-fills `~/Documents/EveJS-LU`: the server folder and the Create Living Universe client folder start empty, so you choose where they go.
+- Living Universe: stopping the servers (or the Market) now closes LU Monitor first. Before, LU Monitor kept the Market store open, its `-wal`/`-shm` files stayed behind and the next start was refused with "Cannot verify this Living Universe Game and Market pair".
+- Living Universe: when the start check finds such leftover store files it now names them and says to close LU Monitor; the check itself is unchanged.
+
 ## v2.1.0 · EveJS Classic and Living Universe
 
 - Choose EveJS Classic or Living Universe and keep existing Classic playthroughs.

@@ -20,9 +20,16 @@ _OTHER = frozenset({"full_universe", "jita_only", "new_caldari_only", "jita_new_
       ("iron_man","npc_only","all_station","player_only","market_scope","market_scope_with_npc"))})
 _MISSING = ("Cannot verify this Living Universe Game and Market pair. Keep both stores and all their "
             "companion files. Check the selected installation while both services are stopped.")
+_OPEN = ("Cannot start this Living Universe world yet: {store} was not closed cleanly ({files} still in use "
+         "or not empty). Close LU Monitor and any other program that reads this world, stop both services, "
+         "then try again. Do not delete or move these files: they can hold saved changes.")
 _HOLD = ("This Living Universe world may still run first-start market cleanup. "
          "V3 stock could be lost. Game start is paused. Keep this world and its Market together.")
 _TABLES = ("npc_runtime_scopes","npc_runtime_scope_contents","npc_state_documents","npc_state_values")
+
+
+class _StoreOpen(ValueError):
+    """Same refusal as _MISSING, with the leftover companion files named for the player."""
 
 
 def _need(ok):
@@ -59,12 +66,20 @@ def _header(path):
 
 def _closed(path):
     before = _header(path)
+    still_open = []
     for ext in ("-wal","-shm","-journal"):
         side = path.with_name(path.name+ext)
         try:
-            _need(_identity(side)[2]==0)
+            if _identity(side)[2]:
+                still_open.append(ext)
         except FileNotFoundError:
             pass
+    if still_open:
+        # Same refusal, but say which companion files keep it from starting.
+        shown = path.name.isprintable() and len(path.name) <= 80
+        store = path.name if shown else "the Market store"
+        raise _StoreOpen(_OPEN.format(store=store, files=", ".join(
+            (path.name if shown else "its ") + ext for ext in still_open)))
     return before
 
 
@@ -241,6 +256,8 @@ def _guard(operation):
     try:
         return operation()
     except (OSError,ValueError,TypeError,AttributeError,RecursionError,OverflowError,sqlite3.Error) as error:
+        if type(error) is _StoreOpen:
+            raise ValueError(error.args[0]) from None
         raise ValueError(_HOLD if error.args==(_HOLD,) else _MISSING) from None
 
 

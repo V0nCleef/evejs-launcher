@@ -224,7 +224,8 @@ class DestinationPage(QWizardPage):
             self.client_picker.addItem(f"Reuse LU client  ·  {choice.title}", choice)
         self.backend_help = label("")
         layout.addWidget(self.backend_help)
-        self.path_edit=self.path_row(layout,'New Living Universe server folder',str(Path.home()/'Documents/EveJS-LU'),self.browse)
+        # No suggested location: the player chooses where the world goes.
+        self.path_edit=self.path_row(layout,'New Living Universe server folder','',self.browse)
         layout.addWidget(label("You supply the EVE client. Classic and Living Universe need separate TQ folders."))
         from PyQt6.QtWidgets import QRadioButton
         self.use_existing = QRadioButton("Use an existing Living Universe TQ")
@@ -389,10 +390,8 @@ class DestinationPage(QWizardPage):
             return
         from src.widgets.client_copy_dialog import ClientCopyDialog
 
-        folder = Path(self.path_edit.text().strip()).expanduser()
-        destination = folder.with_name(folder.name + '-Client') if folder.name and folder.is_absolute() else (
-            Path.home() / 'EveJS-LU-Client')
-        dialog = ClientCopyDialog(self.owner.copy_sources, destination, for_lu=True, parent=self)
+        # The player chooses the client folder too; nothing is derived from the server folder.
+        dialog = ClientCopyDialog(self.owner.copy_sources, None, for_lu=True, parent=self)
         if dialog.exec() and dialog.result_path is not None:
             artifact = dialog.result_artifact
             if artifact is not None:
@@ -433,6 +432,8 @@ class DestinationPage(QWizardPage):
                     return False
             elif source != GITHUB_SOURCE:
                 raise ValueError("Choose a download source.")
+            if not self.path_edit.text().strip():
+                raise ValueError("Choose a new folder for the Living Universe server.")
             target = resolve_linux_parent(Path(self.path_edit.text().strip()).expanduser())
             resume = False
             from src.core.public_context import check_location

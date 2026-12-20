@@ -1135,6 +1135,15 @@ class LivingUniverseLauncher(MainWindow):
         if not self._lu_preview:
             return super()._start_all_servers() if self._lu_runtime_selected() else super()._start_market()
 
+    def _begin_lifecycle_worker(self, worker, completed_handler):
+        # LU Monitor reads market.sqlite. Stop it before the Market stops so the
+        # Market closes the store last and leaves no -wal/-shm for the start check.
+        if getattr(worker, 'stops_market', False):
+            monitor = getattr(self, '_lu_monitor', None)
+            if monitor is not None and not monitor.stop_panel():
+                log.warning("LU Monitor did not stop before the Market stop")
+        return super()._begin_lifecycle_worker(worker, completed_handler)
+
     def _stop_all_servers(self):
         if not self._lu_preview:
             return super()._stop_all_servers()

@@ -276,6 +276,28 @@ def _local_name_constraints():
     return tlv(0x30, tlv(0xA0, permitted) + tlv(0xA1, excluded))
 
 
+def _step_detail(stderr):
+    """The last line a failed helper printed, shortened and without control characters."""
+    if not stderr:
+        return ''
+    text = stderr.decode('utf-8', 'replace') if isinstance(stderr, bytes) else str(stderr)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return ''
+    line = ''.join(char for char in lines[-1] if char.isprintable())[:300]
+    return f' Details: {line}' if line else ''
+
+
+def _setup_step(failure, argv, **options):
+    """Run one Linux setup helper and name the step that failed."""
+    try:
+        return subprocess.run(argv, check=True, **options)
+    except subprocess.CalledProcessError as error:
+        raise ValueError(failure + _step_detail(error.stderr)) from error
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(failure + ' The step did not finish in time.') from error
+
+
 def _linux_setup_copy(stage, target, installation):
     from .linux_client import _PREFLIGHT_SHA256
 
@@ -305,12 +327,19 @@ def _linux_setup_copy(stage, target, installation):
     openssl = shutil.which('openssl')
     if not openssl:
         raise ValueError('Install OpenSSL to prepare a separate Proton client certificate.')
-    subprocess.run([openssl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '3650',
-                    '-subj', '/CN=EveJS Local CA', '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0',
-                    '-addext', 'nameConstraints=critical,DER:' + _local_name_constraints().hex(),
-                    '-addext', 'keyUsage=critical,digitalSignature,keyCertSign,cRLSign',
-                    '-keyout', str(certs / 'xmpp-ca-key.pem'), '-out', str(certs / 'xmpp-ca-cert.pem')],
-                   cwd=stage, check=True, timeout=25, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    from .host import external_process_environment
+
+    # The system openssl must load the system OpenSSL libraries. The frozen
+    # Linux build puts its own (older) libcrypto/libssl on LD_LIBRARY_PATH,
+    # which makes a newer system openssl exit before it starts.
+    _setup_step('OpenSSL could not create the local certificate for the new client.',
+                [openssl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '3650',
+                 '-subj', '/CN=EveJS Local CA', '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0',
+                 '-addext', 'nameConstraints=critical,DER:' + _local_name_constraints().hex(),
+                 '-addext', 'keyUsage=critical,digitalSignature,keyCertSign,cRLSign',
+                 '-keyout', str(certs / 'xmpp-ca-key.pem'), '-out', str(certs / 'xmpp-ca-cert.pem')],
+                cwd=stage, env=external_process_environment(), timeout=25,
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     trust_copied_client(stage / 'tq', certs / 'xmpp-ca-cert.pem')
     values = {
         'EVEJS_REPO': target, 'EVEJS_VERSION': installation.version,
@@ -321,13 +350,12 @@ def _linux_setup_copy(stage, target, installation):
         'EVEJS_PLATFORM_MODE': installation.platform_mode,
     }
     (stage / '.evejs-linux.conf').write_text(''.join(f'{k}={shlex.quote(str(v))}\n' for k,v in values.items()), encoding='utf-8')
-    from .host import external_process_environment
-
-    subprocess.run(['python3', str(stage / '.evejs-linux-tools/evejs-linux-client-preflight.py'),
-                    'apply', '--repo', str(stage), '--tq', str(stage / 'tq'),
-                    '--build', str(installation.build), '--cdn-port', str(installation.cdn_port)],
-                   cwd=stage, env=external_process_environment(), check=True, timeout=60,
-                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    _setup_step('Linux Setup could not prepare the network patches of the copied client.',
+                ['python3', str(stage / '.evejs-linux-tools/evejs-linux-client-preflight.py'),
+                 'apply', '--repo', str(stage), '--tq', str(stage / 'tq'),
+                 '--build', str(installation.build), '--cdn-port', str(installation.cdn_port)],
+                cwd=stage, env=external_process_environment(), timeout=60,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
 def create_client_copy(source, target, *, for_lu, certificate=None, progress=lambda _message: None,
