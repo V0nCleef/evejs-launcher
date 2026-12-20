@@ -2,7 +2,7 @@
 from pathlib import Path
 from PyQt6.QtCore import QEvent, QThread, pyqtSignal, Qt
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton
-from src.core.lu_authors import validate_existing_lu
+from src.core.lu_authors import validate_existing_lu, verify_existing_lu_contents
 from src.core.lu_setup_hold import LinkLine, link_feedback, link_stamp, require_managed_pair
 from src.core.host import IS_LINUX
 from src.widgets.localized_dialogs import LocalizedFileDialog as QFileDialog
@@ -19,6 +19,7 @@ class _CheckExistingLU(QThread):
         try:
             require_managed_pair(Path(self.root))
             result = validate_existing_lu(self.root, self.client)
+            verify_existing_lu_contents(result.root)
             self.review = link_stamp(result.root, result.client)
             self.result_ready.emit((result, None))
         except Exception as error:
