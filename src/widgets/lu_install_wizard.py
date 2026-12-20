@@ -10,8 +10,8 @@ from .lu_package_trust import confirm_package
 
 from PyQt6.QtCore import QEvent, QSize, QThread, QTimer, Qt, QUrl, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
-                            QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget, QWizard, QWizardPage)
+from PyQt6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
+                            QProgressBar, QPushButton, QRadioButton, QScrollArea, QVBoxLayout, QWidget, QWizard, QWizardPage)
 
 from src.widgets.localized_dialogs import LocalizedFileDialog as QFileDialog
 from src.widgets.client_copy_dialog import ArtifactCleanupThread
@@ -113,7 +113,7 @@ class _SetupActionThread(QThread):
     def __init__(self, action, target, code, parent):
         super().__init__(parent)
         self.action, self.target, self.code = action, target, code
-        self.inputs = parent.inputs
+        self.inputs = replace(parent.inputs, market_seed=parent.setup_page.market_seed())
         self.skip_firewall = parent.setup_page.skip_firewall.isChecked()
         self.trading = parent.setup_page.trading.isChecked()
 
@@ -224,7 +224,8 @@ class DestinationPage(QWizardPage):
             self.client_picker.addItem(f"Reuse LU client  ·  {choice.title}", choice)
         self.backend_help = label("")
         layout.addWidget(self.backend_help)
-        self.path_edit=self.path_row(layout,'New Living Universe server folder',str(Path.home()/'Documents/EveJS-LU'),self.browse)
+        # No suggested location: the player chooses where the world goes.
+        self.path_edit=self.path_row(layout,'New Living Universe server folder','',self.browse)
         layout.addWidget(label("You supply the EVE client. Classic and Living Universe need separate TQ folders."))
         from PyQt6.QtWidgets import QRadioButton
         self.use_existing = QRadioButton("Use an existing Living Universe TQ")
@@ -389,10 +390,8 @@ class DestinationPage(QWizardPage):
             return
         from src.widgets.client_copy_dialog import ClientCopyDialog
 
-        folder = Path(self.path_edit.text().strip()).expanduser()
-        destination = folder.with_name(folder.name + '-Client') if folder.name and folder.is_absolute() else (
-            Path.home() / 'EveJS-LU-Client')
-        dialog = ClientCopyDialog(self.owner.copy_sources, destination, for_lu=True, parent=self)
+        # The player chooses the client folder too; nothing is derived from the server folder.
+        dialog = ClientCopyDialog(self.owner.copy_sources, None, for_lu=True, parent=self)
         if dialog.exec() and dialog.result_path is not None:
             artifact = dialog.result_artifact
             if artifact is not None:
@@ -433,6 +432,8 @@ class DestinationPage(QWizardPage):
                     return False
             elif source != GITHUB_SOURCE:
                 raise ValueError("Choose a download source.")
+            if not self.path_edit.text().strip():
+                raise ValueError("Choose a new folder for the Living Universe server.")
             target = resolve_linux_parent(Path(self.path_edit.text().strip()).expanduser())
             resume = False
             from src.core.public_context import check_location
@@ -515,6 +516,35 @@ class AuthorSetupPage(QWizardPage):
         self.trading.setChecked(True)
         self.trading.hide()
         layout.addWidget(self.trading)
+        self.seed_box = QWidget(self)
+        seed_layout = QVBoxLayout(self.seed_box)
+        seed_layout.setContentsMargins(0, 0, 0, 0)
+        seed_layout.addWidget(label("Market seed for this new world"))
+        self.seed_group = QButtonGroup(self.seed_box)
+        self.seed_buttons = {}
+        from src.core import lu_market_seed as seeds
+        entries = [(seeds.DEFAULT, "Living Universe Standard Market (recommended)",
+                    "The market Living Universe is tuned for. Included and checked in the release.")]
+        entries += [(key, value[0], value[1]) for key, value in seeds.PROFILES.items()]
+        for key, title, line_text in entries:
+            button = QRadioButton(translate_ui_phrase(title), self.seed_box)
+            button.setAccessibleName(title)
+            button.setToolTip(translate_ui_phrase(line_text))
+            self.seed_group.addButton(button)
+            self.seed_buttons[key] = button
+            seed_layout.addWidget(button)
+            hint = label(line_text)
+            seed_layout.addWidget(hint)
+            problem = seeds.host_problem(key)
+            if problem:
+                button.setEnabled(False)
+                hint.setText(line_text + " " + problem)
+        self.seed_buttons[seeds.DEFAULT].setChecked(True)
+        self.seed_note = label(seeds.NOTE)
+        seed_layout.addWidget(self.seed_note)
+        self.seed_buttons[seeds.DEFAULT].toggled.connect(self._seed_changed)
+        self._seed_changed()
+        layout.addWidget(self.seed_box)
         self.skip_firewall=QCheckBox('Skip optional firewall installation (can be reviewed later)')
         self.skip_firewall.setChecked(True)
         layout.addWidget(self.skip_firewall)
@@ -548,11 +578,25 @@ class AuthorSetupPage(QWizardPage):
             self.instructions.setText("Reuse the selected LU client. Setup installs server files and adds this world's local certificate to Windows and the client. A temporary client copy needs about 400 MiB. Close all EVE clients first.")
         self.skip_firewall.setVisible(self.owner.backend == "native" and not self.owner.inputs.reuse)
         self.log_button.setVisible(self.owner.backend == "native")
+        self.seed_box.setVisible(self.owner.backend == "linux_native")
         self.trading.setVisible(docker)
         self.trading.setEnabled(docker and not (self.owner.target / COMPOSE_NAME).exists())
         set_translatable_text(self.start_button, "Set up LU Docker" if docker else "Run LU Native setup")
         if self.owner.download:
             self.details.setText('Folder: ' + str(self.owner.target) + '\nLU commit: ' + self.owner.download.commit)
+
+    def market_seed(self):
+        from src.core import lu_market_seed as seeds
+        if self.owner.backend != "linux_native":
+            return seeds.DEFAULT
+        for key, button in self.seed_buttons.items():
+            if button.isChecked():
+                return key
+        return seeds.DEFAULT
+
+    def _seed_changed(self, *_):
+        from src.core import lu_market_seed as seeds
+        self.seed_note.setVisible(not self.seed_buttons[seeds.DEFAULT].isChecked())
 
     def isComplete(self):
         return not HELD and self.owner.setup_succeeded and not self.owner.busy
@@ -901,6 +945,7 @@ class LUInstallWizard(QWizard):
             return
         self.setup_succeeded = False
         self.setup_page.skip_firewall.setEnabled(False)
+        self.setup_page.seed_box.setEnabled(False)
         self.setup_page.start_button.setEnabled(False)
         self.setup_page.status.setText("Checking the download and Docker..." if self.backend == "docker" else
                                        "Checking the download and local service ports before opening setup...")
@@ -958,6 +1003,7 @@ class LUInstallWizard(QWizard):
             self.setup_page.start_button.setEnabled(True)
         if not self.busy:
             self.setup_page.skip_firewall.setEnabled(True)
+            self.setup_page.seed_box.setEnabled(True)
         self._page_changed(self.currentId())
         self.setup_page.completeChanged.emit()
 

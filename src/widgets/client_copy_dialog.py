@@ -104,7 +104,9 @@ class ClientCopyDialog(QDialog):
             from .lu_setup_style import decorate
             decorate(self)
         self.certificate = certificate
-        self.destination_name = destination.name
+        # destination=None leaves the field empty so the player chooses the folder.
+        self.destination_name = destination.name if destination is not None else (
+            'EveJS-LU-Client' if for_lu else 'EveJS-Client')
         self.result_path = None
         self.result_artifact = None
         self.cleanup_thread = None
@@ -124,7 +126,7 @@ class ClientCopyDialog(QDialog):
         layout.addWidget(self.sources)
 
         layout.addWidget(QLabel('New client folder'))
-        self.destination = QLineEdit(QDir.toNativeSeparators(str(destination)))
+        self.destination = QLineEdit('' if destination is None else QDir.toNativeSeparators(str(destination)))
         from .lu_setup_style import path_font
         path_font(self.sources, self.destination)
         self.destination.setAccessibleName('New client folder')
@@ -163,6 +165,9 @@ class ClientCopyDialog(QDialog):
             return
         self.result_error = ''
         self.close_requested = False
+        if not self.destination.text().strip():
+            self.status.setText('Choose a new client folder for the copy.')
+            return
         for control in (self.sources, self.destination, self.browse, self.copy_button):
             control.setEnabled(False)
         self.worker = _CopyWorker(self.sources.currentData(), Path(self.destination.text().strip()),

@@ -2,6 +2,17 @@
 
 ## Changelog
 
+## 2.1.2 LU fixes (Source only, version number not bumped)
+
+- Linux: Create Living Universe client no longer stops at Copy verification. The system `openssl` now runs without the launcher's bundled OpenSSL libraries, which made it exit before it started.
+- Linux: when a client copy step fails, the message names the step (OpenSSL certificate or Linux Setup network patches) and the helper's last error line.
+- Linux: Use existing LU setup now says when a Living Universe folder has no setup record from the launcher, the LU installer or LU's update tool, instead of pointing at `.evejs-linux.conf`. Such folders are still refused.
+- Linux: Use existing LU setup also accepts a folder that LU's own update tool installed or updated in place (its two install records must name this folder, match the installed LU release and EveJS 261130.2, and every listed file must match). A damaged record is refused and never falls back to another one. Nothing is written into the folder.
+- Install Living Universe no longer pre-fills `~/Documents/EveJS-LU`: the server folder and the Create Living Universe client folder start empty, so you choose where they go.
+- Living Universe: stopping the servers (or the Market) now closes LU Monitor first. Before, LU Monitor kept the Market store open, its `-wal`/`-shm` files stayed behind and the next start was refused with "Cannot verify this Living Universe Game and Market pair".
+- Living Universe: when the start check finds such leftover store files it now names them and says to close LU Monitor; the check itself is unchanged.
+- Linux: Install Living Universe lets you choose the market seed. The default is still the LU Standard Market. Four EveJS seeds (v1 to v4) are available when Rust is installed; they are built with the same steps as Linux Setup, checked with the LU market doctor, and the Standard Market is put back if a step fails. They are not tuned for LU.
+
 ## v2.1.0 · EveJS Classic and Living Universe
 
 - Choose EveJS Classic or Living Universe and keep existing Classic playthroughs.

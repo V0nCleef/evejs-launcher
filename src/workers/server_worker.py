@@ -580,6 +580,11 @@ class ServiceStopWorker(QObject):
         self._sleep = sleep_fn
         self._clock = clock_fn
 
+    @property
+    def stops_market(self) -> bool:
+        """True when this stop sequence will stop a Market process."""
+        return self._market_process is not None
+
     @staticmethod
     def _default_force_kill(process: ManagedProcess) -> bool:
         from ..core.host import IS_LINUX

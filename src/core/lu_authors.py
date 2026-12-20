@@ -76,6 +76,20 @@ def validate_existing_lu(root_value: str, client_value: str) -> ExistingLU:
     return ExistingLU(str(root), str(client))
 
 
+def verify_existing_lu_contents(root_value: str) -> None:
+    """Link time only, off the UI thread: content hashes of a folder recorded by LU's update tool.
+
+    Read-only. Launcher and LU installer records keep their own checks.
+    """
+    from .host import IS_LINUX
+    if not IS_LINUX:
+        return
+    from .lu_linux_native import binding_kind, verify_direct_deploy_files
+    root = Path(root_value).resolve(strict=True)
+    if binding_kind(root) == "lu-update":
+        verify_direct_deploy_files(root, hashes=True)
+
+
 # Runtime observation is independent of cached Home labels. Only inexpensive
 # path metadata is read here. Save validation remains on the worker thread.
 _RUNTIME_CHANGED = ("The selected installation is missing, incomplete or changed before startup. "
@@ -103,7 +117,7 @@ def native_selection(root_value):
             return entry.st_dev, entry.st_ino, entry.st_size, entry.st_mtime_ns
         receipt = '.evejs-lu-prototype-install.json'
         unique = (receipt, 'config/lu-version.json', '_local/lu-launcher-setup/linux-native.json',
-                  '_local/lu-install/install.json',
+                  '_local/lu-install/install.json', '_local/living-universe-direct-deploy/install.json',
                   'server/src/_secondary/factionMarkets/starterSeedRemoval.js')
         signs = tuple(map(stamp, unique))
         markers = tuple(map(stamp, CURRENT_MARKERS))

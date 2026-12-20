@@ -20,11 +20,20 @@ VERSION = "261130.2"
 BUILD = 3724492
 RECEIPT = "_local/lu-launcher-setup/linux-native.json"
 FULL_INSTALL = "_local/lu-install/install.json"
+# Written by LU's own update tool (tools/lu-update/fullTree.js) for a folder it installed or
+# updated in place, e.g. a Linux Setup world that LU was laid over. Linux Setup's LU compat reads
+# the same pair. Both files are required; neither is ever written by this launcher.
+DIRECT_INSTALL = "_local/living-universe-direct-deploy/install.json"
+DIRECT_MANAGED = "_local/living-universe-direct-deploy/managed-install.json"
+_DIRECT_CORE = ("server/src/config/schema/xeve.js", "server/src/space/npc/ambientTraffic/livingUniverseState.js",
+                "tools/lu-update.js", "config/version.json", "server/index.js")
+DIRECT_FILES_CHANGED = "An LU file differs from the record of LU's update tool: "
 PREFLIGHT = "evejs-linux-client-preflight.py"
 STATIC = "evejs-linux-static-data.py"
 MARKET = "externalservices/market-server/target/release/market-server"
 STORE = "_local/gameStore"
 BOOK = "externalservices/market-server/data/generated/market.sqlite"
+DEFAULT_SEED = "lu-standard"
 
 
 def _require(ok, message):
@@ -74,8 +83,105 @@ def _helper(root, name):
 
 
 def has_binding(root):
-    """Route both kinds of installation to LU validation, even if a record is broken."""
-    return os.path.lexists(root / RECEIPT) or os.path.lexists(root / FULL_INSTALL)
+    """Route every kind of LU record to LU validation, even if a record is broken."""
+    return any(os.path.lexists(root / path) for path in (RECEIPT, FULL_INSTALL, DIRECT_INSTALL, DIRECT_MANAGED))
+
+
+def binding_kind(root):
+    """The record that decides. A present but damaged record never falls back to another one."""
+    if os.path.lexists(root / RECEIPT):
+        return "launcher"
+    if os.path.lexists(root / FULL_INSTALL):
+        return "lu-installer"
+    if os.path.lexists(root / DIRECT_INSTALL) or os.path.lexists(root / DIRECT_MANAGED):
+        return "lu-update"
+    return None
+
+
+def _bounded_object(root, relative, limit):
+    from .lu_archive_review import _object
+    with inspect_path(root, relative).open("rb") as stream:
+        raw = stream.read(limit + 1)
+    _require(len(raw) <= limit, DIRECT_RECORD_MISMATCH)
+    return _object(raw)
+
+
+DIRECT_RECORD_MISMATCH = "The install record of LU's update tool does not match this folder."
+
+
+def direct_deploy_entries(root):
+    """Check the receipt pair of LU's update tool against this folder. Reads small JSON files only."""
+    try:
+        return _direct_deploy_entries(root)
+    except LinuxSetupError:
+        raise
+    except (OSError, ValueError, AttributeError, TypeError) as error:
+        raise LinuxSetupError(DIRECT_RECORD_MISMATCH) from error
+
+
+def _direct_deploy_entries(root):
+    import hashlib
+    from .lu_world_update import read_world_version
+    mismatch = DIRECT_RECORD_MISMATCH
+    deployment = _bounded_object(root, DIRECT_INSTALL, 16384)
+    managed = _bounded_object(root, DIRECT_MANAGED, 32 * 1024 ** 2)
+    version = read_world_version(root)
+    source = deployment.get("source")
+    commit = source.get("candidateCommit") if isinstance(source, dict) else None
+    recorded = deployment.get("playableRoot")
+    _require(deployment.get("schema") == "living-universe-direct-deployment/2"
+             and managed.get("schema") == "living-universe-direct-managed-install/2"
+             and isinstance(commit, str) and re.fullmatch("[0-9a-f]{40}", commit)
+             and managed.get("sourceCommit") == commit
+             and isinstance(recorded, str) and Path(recorded).is_absolute()
+             and Path(recorded).resolve() == root
+             and deployment.get("evejsVersion") == VERSION and version.evejs == VERSION
+             and version.lu and type(version.bundle) is int and version.bundle > 0
+             and version.commit == commit, mismatch)
+    files = managed.get("files")
+    _require(type(files) is list and files and type(managed.get("fileCount")) is int
+             and managed["fileCount"] == len(files), mismatch)
+    entries, seen, lines = [], set(), []
+    for item in files:
+        _require(type(item) is dict, mismatch)
+        rel, kind = item.get("path"), item.get("kind")
+        parts = rel.split("/") if isinstance(rel, str) else ()
+        _require(isinstance(rel, str) and rel.isprintable() and len(rel) <= 1024 and "\\" not in rel
+                 and parts and all(part not in ("", ".", "..") for part in parts)
+                 and rel not in seen, mismatch)
+        seen.add(rel)
+        if kind == "managed":
+            size, sha = item.get("size"), item.get("sha256")
+            _require(type(size) is int and size >= 0 and isinstance(sha, str)
+                     and re.fullmatch("[0-9a-fA-F]{64}", sha), mismatch)
+            entries.append((rel, size, sha.lower()))
+            lines.append(f"{rel}\0{sha}\n")
+        elif kind == "seeded-operator-config":
+            entries.append((rel, None, None))
+            lines.append(f"{rel}\0config\n")
+        else:
+            raise LinuxSetupError(mismatch)
+    digest = managed.get("sourceTreeSha256")
+    _require(isinstance(digest, str)
+             and hashlib.sha256("".join(lines).encode("utf-8")).hexdigest() == digest.lower(), mismatch)
+    core = {rel for rel, size, _ in entries if size is not None}
+    _require(all(path in core for path in _DIRECT_CORE), mismatch)
+    return entries
+
+
+def verify_direct_deploy_files(root, *, hashes=False):
+    """Every listed file is present with its recorded size; with hashes, also its sha256. Read-only."""
+    import stat
+    for rel, size, sha in direct_deploy_entries(root):
+        try:
+            path = inspect_path(root, rel)
+            info = path.lstat()
+            ok = stat.S_ISREG(info.st_mode) and (size is None or (
+                info.st_size == size and (not hashes or file_sha256(path) == sha)))
+        except (OSError, ValueError):
+            ok = False
+        if not ok:
+            raise LinuxSetupError(DIRECT_FILES_CHANGED + rel)
 
 
 def _validate_full_install(root):
@@ -104,7 +210,8 @@ def validate_binding(root):
     """A stock .conf, an incomplete wizard or a stray LU file never qualifies."""
     try:
         _source(root)
-        if os.path.lexists(root / RECEIPT):
+        kind = binding_kind(root)
+        if kind == "launcher":
             # A damaged launcher-managed receipt must never fall back to another record.
             stamp = read_json(inspect_path(root, RECEIPT), limit=16384)
             _require(stamp.get("schema") == "orbit.lu-native.v1" and stamp.get("root") == str(root)
@@ -112,8 +219,15 @@ def validate_binding(root):
                      and stamp.get("config") == file_sha256(inspect_path(root, ".evejs-linux.conf"))
                      and stamp.get("ca") == file_sha256(inspect_path(root, "_local/certs/xmpp-ca-cert.pem")),
                      "The Linux Native setup no longer matches this world.")
-        else:
+        elif kind == "lu-installer":
             _validate_full_install(root)
+            inspect_path(root, "_local/certs/xmpp-ca-cert.pem")
+        else:
+            # LU's update tool: its receipt pair must name this folder, the installed LU stamp and
+            # every listed file at its recorded size. Content hashes are checked when linking.
+            _require(kind == "lu-update", "No LU install record.")
+            verify_direct_deploy_files(root)
+            inspect_path(root, ".evejs-linux.conf")
             inspect_path(root, "_local/certs/xmpp-ca-cert.pem")
         _helper(root, PREFLIGHT)
         _require(read_json(inspect_path(root, STORE + "/manifest.json"), limit=8*1024**2).get("clientBuild") == BUILD,
@@ -131,8 +245,16 @@ def market_binary(installation):
     """Accept only LU's own source- and binary-bound Linux build record."""
     from src.updater.linux_package import validate_executable
     root = installation.root
-    binary = inspect_path(root, MARKET)
-    record = read_json(inspect_path(root, MARKET + ".lu-build.json"))
+    try:
+        binary = inspect_path(root, MARKET)
+        record_path = inspect_path(root, MARKET + ".lu-build.json")
+    except FileNotFoundError as error:
+        # Never start another Market build. Name LU's own builder; it writes only the binary
+        # and this record, and runs only when asked.
+        raise LinuxSetupError("This LU folder has no Market built by LU. Build it with LU's update tool "
+                              "(node tools/lu-update.js build-market) or Linux maintenance > Build Market, "
+                              "then start again.") from error
+    record = read_json(record_path)
     _, digest, _ = installation.market_source_identity()
     _require(record.get("schema") == "lu.market-build.v1" and record.get("platform") == "linux"
              and record.get("repo") == str(root) and record.get("evejsVersion") == installation.version
@@ -276,7 +398,18 @@ def build_lu_market(i, env):
     return market_binary(i)
 
 
-def setup(root, inputs, progress):
+def _settle_market(root, i, env, choice, progress, apply=None):
+    """The default keeps the Standard Market check as it was. Another seed replaces the book, never the check."""
+    from .public_install import check_market, digest
+    expected = check_market(root)
+    if choice == DEFAULT_SEED:
+        _require(digest(root/BOOK) == expected, "The Standard Market has changed.")
+        return
+    from . import lu_market_seed
+    (apply or lu_market_seed.apply)(root, env, choice, progress, market_binary=market_binary(i), standard_sha256=expected)
+
+
+def setup(root, inputs, progress, market_seed=None):
     if os.path.lexists(root / RECEIPT):
         validate_binding(root)
     from .linux_client import client_launch_lock
@@ -287,12 +420,15 @@ def setup(root, inputs, progress):
     with _setup_lock(root), acquire_mod_lifecycle_lease(root), client_launch_lock(timeout_seconds=1):
         assert_maintenance_stopped(LinuxMaintenanceRequest(LinuxMaintenanceAction.UPDATE, root))
         donor = _donor(inputs)
-        return _prepare(root, donor, progress)
+        return _prepare(root, donor, progress, market_seed or getattr(inputs, "market_seed", DEFAULT_SEED))
 
 
-def _prepare(root, donor, progress):
+def _prepare(root, donor, progress, market_seed=DEFAULT_SEED):
     if os.path.lexists(root / RECEIPT):
         validate_binding(root)
+    from . import lu_market_seed
+    _require(market_seed == DEFAULT_SEED or market_seed in lu_market_seed.PROFILES, "Select a supported Market seed.")
+    lu_market_seed.require_ready(root, market_seed, donor.server_environment().get("PATH"))
     from .lu_docker import _prepare_proton_ca, DockerClient
     from .linux_client import require_client_trust, require_client_patches
     from .native_config_preflight import validate_native_server_config
@@ -344,8 +480,7 @@ def _prepare(root, donor, progress):
     _run([node, "server/src/gameStore/startupSharedStore.js", root/STORE/"gamestore.sqlite"], root, env)
     _run([node, "tools/moon-data/generate-moon-composition-pack.js", "--if-missing",
           "--out", root/STORE/"moon-compositions.json"], root, dict(env, EVEJS_GAMESTORE_DATA_DIR=str(root/STORE/"data")))
-    from .public_install import check_market, digest
-    _require(digest(root/BOOK) == check_market(root), "The Standard Market has changed.")
+    _settle_market(root, i, env, market_seed, progress)
     for path in (BOOK, STORE + "/gamestore.sqlite"):
         _require(inspect_path(root, path).stat().st_size > 0, "LU setup did not initialize both databases.")
     # Keep secrets out of the installation during dependency/build steps.

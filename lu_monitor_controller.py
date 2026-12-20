@@ -140,6 +140,23 @@ class MonitorController(QObject):
         self.key = None
         self.sync()
 
+    def stop_panel(self, timeout_ms=6000):
+        """Stop the Monitor panel now and wait for it; True when no panel runs.
+
+        The panel reads the world's market.sqlite. It has to be gone before the
+        Market stops, so the Market is the last connection and closes its store
+        cleanly (no -wal/-shm left behind for the next start's check).
+        """
+        worker = self.worker
+        if worker is None:
+            return True
+        # Like a selection change: a queued ready signal must not reopen the browser.
+        self.key = ()
+        self.url = None
+        worker.requestInterruption()
+        self.sync()
+        return worker.wait(timeout_ms)
+
     def begin_close(self):
         if self.worker is None:
             return False
