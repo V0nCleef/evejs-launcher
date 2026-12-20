@@ -170,7 +170,7 @@ def _tick(value):
     _check(type(value) is str and re.fullmatch(r"[0-9]{1,19}", value) and int(value) < 2**63)
 
 
-def _character(c, pilot, owner):
+def _character(c, pilot, owner, *, local_template=False):
     ids = ("characterID charID accountId bloodlineID ancestryID raceID typeID corporationID schoolID factionID "
            "stationID homeStationID cloneStationID solarSystemID constellationID regionID shipID shipTypeID")
     timestamps = "createDateTime startDateTime logoffDate timeLastCloneJump"
@@ -187,7 +187,7 @@ def _character(c, pilot, owner):
             "accountId characterName corporationID stationID solarSystemID shipID shipTypeID balance skillPoints")
     for k in ids.split():
         if k in c:
-            _int(c[k], 1, 2**31 - 1)
+            _int(c[k], 1, _SAFE_ID if local_template and k == "shipID" else 2**31 - 1)
     _check(c["accountId"] == owner and c.get("characterID", pilot) == c.get("charID", pilot) == pilot)
     _int(c["corporationID"], 1000000, 1999999)
     _int(c["stationID"], 60000000, 60999999)
@@ -267,12 +267,13 @@ def _character(c, pilot, owner):
             _int(plex[field])
 
 
-def _item(v, key, pilot):
+def _item(v, key, pilot, *, local_template=False):
     required = "itemID typeID ownerID locationID flagID quantity stacksize singleton groupID categoryID"
     _fields(v, required + " customInfo itemName mass volume capacity radius shipID shipTypeID shipName "
             "careerBoundCharacterID spaceState conditionState moduleState", required)
     for k in ("itemID", "typeID", "ownerID", "locationID", "groupID", "categoryID"):
-        _int(v[k], 1, 2**31 - 2)
+        wide = local_template and k in ("itemID", "locationID")
+        _int(v[k], 1, _SAFE_ID if wide else 2**31 - 2)
     _check(str(v["itemID"]) == key and v["ownerID"] == pilot and v["itemID"] != pilot)
     _int(v["flagID"], 0, 65535)
     n = _int(v["singleton"], 0, 2)
@@ -291,7 +292,11 @@ def _item(v, key, pilot):
             _check(v["categoryID"] == 6 and _int(v[k]) == v[ref])
     for k in ("moduleState", "conditionState"):
         state = v.get(k, {})
-        _fields(state, "damage charge armorDamage shieldCharge incapacitated online")
+        allowed = "damage charge armorDamage shieldCharge incapacitated online"
+        if local_template and k == "moduleState" and v["categoryID"] == 7:
+            _int(state.get("skillPoints", 0), 0, 0)
+            allowed += " skillPoints"
+        _fields(state, allowed)
         for field, value in state.items():
             if field in ("incapacitated", "online"):
                 _check(type(value) is bool)
@@ -360,7 +365,7 @@ def _graph_hash(d, rows):
     return capsule._hash([origin, origin, owner, owner, True, records])
 
 
-def _portable(blob, exporting):
+def _portable(blob, exporting, *, local_template=False):
     body = _bounded(blob)
     d, rows = body["details"], body["rows"]
     _check(type(rows) is list and 3 <= len(rows) <= 50005)
@@ -379,7 +384,7 @@ def _portable(blob, exporting):
                 _check(type(value["settings"]) is dict, _UNSUPPORTED)
                 _character({k: v for k, v in value.items() if k != "settings"}, pilot, owner)
             else:
-                _character(value, pilot, owner)
+                _character(value, pilot, owner, local_template=local_template)
             order.append(0)
         elif view == "walletAuthorityState":
             _fields(value, "characterID balance")
@@ -391,7 +396,7 @@ def _portable(blob, exporting):
             _skills(value, pilot)
             order.append(2)
         elif view == "items":
-            _item(value, key, pilot)
+            _item(value, key, pilot, local_template=local_template)
             assets[value["itemID"]] = value
             order.append(3)
         elif view == "mail":

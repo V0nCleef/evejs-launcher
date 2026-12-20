@@ -315,6 +315,7 @@ class CharactersPage(QWidget):
         self.status_combo.addItem("READY", Status.READY)
         self.status_combo.addItem("RUNNING", Status.RUNNING)
         self.status_combo.addItem("LAUNCHING", Status.LAUNCHING)
+        self.status_combo.addItem("WINDOW PENDING", Status.WAITING_FOR_WINDOW)
         self.status_combo.addItem("WAITING", Status.SAME_ACCOUNT_ONLINE)
         self.status_combo.addItem("ERROR", Status.ERROR)
         self.status_combo.currentIndexChanged.connect(
@@ -621,6 +622,7 @@ class CharactersPage(QWidget):
                 card.installEventFilter(self)
                 self._cards[key] = card
             card._reorder_context = self._order_context
+            card.needs_appearance = getattr(char, "needs_appearance", False)
             card.set_character_name(char.name)
             set_translatable_tooltip(card, 'Drag to reorder characters' if self._order_context else '')
             card.set_stats(
@@ -700,6 +702,8 @@ class CharactersPage(QWidget):
                 self._launch_grace_seconds,
             ):
                 return Status.LAUNCHING
+            if self._tracker.is_waiting_for_window(username):
+                return Status.WAITING_FOR_WINDOW
             return Status.RUNNING
         if running_char is not None:
             return Status.SAME_ACCOUNT_ONLINE

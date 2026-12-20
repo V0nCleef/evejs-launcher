@@ -306,7 +306,7 @@ def _current(root, target):
     return matches[0]
 
 
-def install_release(mod, release, operation, *, guard, downloader=download_release, progress=None, approved_host_release=None):
+def install_release(mod, release, operation, *, guard, downloader=download_release, progress=None, approved_host_release=None, check_original=None):
     """Called by the reserved mod worker, with an immutable target context.
 
     Every runtime mutation is preceded by the caller's stop/reachability guard.
@@ -316,10 +316,11 @@ def install_release(mod, release, operation, *, guard, downloader=download_relea
     scoped = uses_host_helper(descriptor) or (operation.backend == "docker" and market.eligible(descriptor))
     lease = _update_lease(operation.evejs_root) if scoped else nullcontext()
     with lease:
-        return _install_release(mod, release, operation, guard=guard, downloader=downloader, progress=progress, approved_host_release=approved_host_release)
+        return _install_release(mod, release, operation, guard=guard, downloader=downloader, progress=progress, approved_host_release=approved_host_release,
+                                check_original=check_original)
 
 
-def _install_release(mod, release, operation, *, guard, downloader, progress, approved_host_release):
+def _install_release(mod, release, operation, *, guard, downloader, progress, approved_host_release, check_original=None):
     def report(phase, done=0, total=0):
         # Qt signal emitters require all three arguments, including during
         # phases that have no byte counts yet.
@@ -411,8 +412,8 @@ def _install_release(mod, release, operation, *, guard, downloader, progress, ap
             client_identity = approved_host_release.client
             guard = _guard_physical_client(guard, operation, client_identity)
         if candidate.launcher_api:
-            from src.updater.github import _read_version
-            if Version.parse(candidate.launcher_api.min_launcher_version) > Version.parse(_read_version()):
+            from src.constants import MOD_COMPATIBILITY_VERSION
+            if Version.parse(candidate.launcher_api.min_launcher_version) > Version.parse(MOD_COMPATIBILITY_VERSION):
                 raise ModUpdateError('Update the launcher before installing this mod release.')
         # Review relationships before disabling the currently working package.
         prospective = replace(current, api_descriptor=candidate, version=candidate.version)
@@ -431,6 +432,13 @@ def _install_release(mod, release, operation, *, guard, downloader, progress, ap
         if not supports_evejs(candidate.evejs_versions, installed_evejs_version(packages.root)):
             logging.getLogger(__name__).warning('EveJS support for mod %s is unconfirmed; proceeding with user-requested update.', current.id)
         current = operation.current(mod)
+        if check_original is not None:
+            check_original(current)
+        if current.active:
+            from .mod_preload_review import require_candidate, tracked, is_buyers
+            if tracked(candidate) or is_buyers(candidate):
+                with acquire_mod_lifecycle_lock(packages.root):
+                    require_candidate(candidate, operation)
         if market_update:
             return install_enabled_release(current, candidate, stage, journal, packages, operation,
                     preserved, guard=guard, report=report, market_review=approved_host_release,
@@ -521,15 +529,96 @@ def _install_release(mod, release, operation, *, guard, downloader, progress, ap
         if journal.exists():
             try:
                 report("Restoring previous version")
-                _recover_update(journal, operation, guard=guard)
+                outcome = _recover_update(journal, operation, guard=guard)
                 if json.loads(journal.read_text(encoding='utf-8'))['phase'] == 'complete':
                     return 'Update complete.'
             except Exception as recovery:
                 raise ModUpdateError(f'{error}\nRecovery is pending; transaction files were retained. {recovery}') from error
+            if isinstance(outcome, RestoredDisabled):
+                raise ModUpdateError(f'{error}\n{outcome.message}') from error
             raise ModUpdateError(f'{error}\nThe previous mod version and enabled state were restored.') from error
         raise
     finally:
         archive.unlink(missing_ok=True)
+
+
+
+@dataclass(frozen=True)
+class RestoredDisabled:
+    message: str
+
+
+def _finish_blocked_restore(journal, data, operation, packages, restored, guard):
+    """Only close a fully restored, still-disabled loader blocked by package policy."""
+    from .mod_preload_review import inspect_preload
+    from .mod_activation_state import (ActivationPhase, read_mod_activation_state,
+                                       prepare_mod_activation, mark_mod_activation_pending)
+    from .mod_runtime_state import mod_state_key
+    from .mod_relationships import validate_mod_change
+    from ..i18n import format_ui_phrase
+
+    host = data["schemaVersion"] == _DOCKER_HOST_HELPER_SCHEMA
+    if (data["phase"] != "recovering" or data["packageKind"] != "loader"
+            or data["enabled"] is not True or restored.active
+            or restored.activation_kind is not ActivationKind.LOADER_RENAME
+            or restored.api_descriptor is None or restored.api_descriptor.launcher_api is None
+            or operation.backend != ("docker" if host else "native")
+            or type(data["schemaVersion"]) is not int or data["schemaVersion"] not in (1, _DOCKER_HOST_HELPER_SCHEMA)):
+        return None
+
+    def blocked(mod):
+        check = inspect_preload(mod.api_descriptor, selected_lu=getattr(operation, "living_universe", False))
+        return check is not None and bool(check.restriction)
+
+    if not blocked(restored):
+        return None
+
+    with acquire_mod_lifecycle_lock(packages.root):
+        guard()
+        current = operation.current(restored)
+        if current.active or current != restored or current.version != data["oldVersion"]:
+            raise ModUpdateError("The restored package changed. Keep the recovery files and retry.")
+        if host:
+            # The normal recovery path has already verified the approval,
+            # bound the original physical client and captured this callback.
+            operation.before_host_helper(current)
+            _verify_host_package_locked(current, packages, operation, data["hostOriginal"], False)
+        registry = packages._load()
+        packages._no_pending(registry)
+        record = packages._standalone_mod(current, registry)
+        cleanup = record.cleanup if record else None
+        if (record is None or record.record_id != data["recordId"]
+                or record.relative_path != data["target"] or record.mod_id != data["modId"]
+                or record.package_kind != "loader" or record.status != "installed"
+                or not cleanup or cleanup.get("action") != "disable"
+                or cleanup.get("ready") is not True or cleanup.get("state") != "ready"):
+            raise ModUpdateError("The original mod registration or cleanup could not be verified.")
+        validate_mod_change(current, False)
+        intent = read_mod_activation_state(packages.root).for_mod(mod_state_key(current))
+        if (intent is None or intent.desired or intent.phase not in
+                (ActivationPhase.PENDING_RESTART, ActivationPhase.PREPARED)):
+            raise ModUpdateError("The disabled activation request changed. Recovery stopped.")
+        guard()
+        if host:
+            _require_docker_update_identity(operation, data["dockerTargetIdentity"], host_update=True)
+            grant = _grant_path(journal)
+            _ordinary(grant, directory=False)
+            if grant.stat().st_size > 8192 or json.loads(grant.read_bytes()) != _grant_fields(journal, data):
+                raise ModUpdateError("The reviewed host update and recovery record no longer match.")
+        if (dict(_jobs(packages.root)).get(journal) != data or (journal.parent / "previous").exists()
+                or not sha256_hex(data["oldFingerprint"])
+                or _fingerprint(current.path, packages.limits) != data["oldFingerprint"]
+                or packages._load() != registry or not blocked(current)):
+            raise ModUpdateError("The restored package changed. Keep the recovery files and retry.")
+        # The last disabled activation may describe the failed candidate.
+        # Rebind that intent to the restored files without installing anything.
+        notice = RestoredDisabled(format_ui_phrase('Restored {mod} {version} and kept it disabled. This installation blocks activation. Review the warning in Mods.', mod=current.name, version=current.version))
+        prepare_mod_activation(current, False)
+        mark_mod_activation_pending(current, False)
+        data["restoredDisabled"] = True
+        data["phase"] = "rolled_back"
+        _save(journal, data)
+        return notice
 
 
 def recover_update(journal, operation, *, guard):
@@ -679,6 +768,9 @@ def _recover_update(journal, operation, *, guard):
         guard()
         if docker_identity:
             _require_docker_update_identity(operation, docker_identity, host_update=host_helper)
+        notice = _finish_blocked_restore(journal, data, operation, packages, restored, guard)
+        if notice is not None:
+            return notice
         change_mod_state(restored, True, operation)
     if host_helper:
         guard()

@@ -15,7 +15,7 @@ from .core.installation_profiles import ensure_profiles, sync_active_profile, In
 
 log = logging.getLogger(__name__)
 
-APP_NAME = "EveJS-Launcher"
+from .constants import APP_NAME
 CONFIG_DIR = config_directory()
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
@@ -41,18 +41,19 @@ DEFAULT_CONFIG = {
     "stagger_delay_sec": 3,
     "auto_login_enabled": True,
     "theme": "dark",
+    "startup_installation_profile": "",  # Empty opens the installation chooser.
     "close_behavior": "ask",  # First X chooses exit or tray; launcher-wide.
     "language": "en",
     "hidden_characters": [],  # list of character names hidden from UI
     "hide_test_characters": True,  # auto-hide characters belonging to test/GM accounts
-    "never_hide_characters": [],  # characters the user explicitly un-hid — auto-hide skips these
     "hidden_character_ids": [],
     "never_hide_character_ids": [],
     "character_visibility_initialized": False,
+    "never_hide_characters": [],  # characters the user explicitly un-hid â€” auto-hide skips these
     "animations_enabled": True,  # cross-fade banner, page transitions, card effects
     "hero_rotation_interval_sec": 6,  # legacy preference; retained for config round-trips
     "deep_signal_enabled": True,  # legacy preference; shell is always enabled
-    # ── Audio & LYRA ───────────────────────────────────────────────────────
+    # â”€â”€ Audio & LYRA â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     "audio_master_muted": False,
     # Music-only mute used by the persistent title-bar control.  Master mute
     # remains a separate Settings/runtime safety switch for music and LYRA.
@@ -74,8 +75,9 @@ DEFAULT_CONFIG = {
     "audio_announce_results": True,
     "audio_ducking_enabled": True,
     "audio_ducking_level": 100,        # music percent while LYRA speaks
-    # ── Auto-update ──────────────────────────────────────────────────────
-    "update_auto_check": True,           # auto-check for updates on startup
+    # â”€â”€ Auto-update â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    "lu_base_files": "",              # downloaded release assets, not a prepared server
+    "update_auto_check": True,
     "update_check_interval_hours": 6,    # hours between background checks
     "update_skip_version": "",           # version string to skip (DEPRECATED - kept for migration)
     "update_skip_versions": [],          # list of version strings the user has skipped
@@ -84,7 +86,7 @@ DEFAULT_CONFIG = {
 
 
 if IS_LINUX:
-    DEFAULT_CONFIG.update(auto_login_enabled=False, update_auto_check=False, update_check_interval_hours=0)
+    DEFAULT_CONFIG.update(update_auto_check=False, update_check_interval_hours=0)
 
 
 def _default_config() -> dict:
@@ -387,80 +389,6 @@ def _migrate_audio_settings(migrated: dict) -> None:
     )
 
 
-def _compatible_profiles(raw):
-    """Treat explicit foreign installation records as unavailable in this launcher.
-
-    An old preference by itself is not evidence that registered stock worlds
-    are incompatible. Never consult unsupported folders during normalization.
-    """
-    def supported(settings):
-        return isinstance(settings, dict) and settings.get("installation_kind", "evejs") == "evejs"
-
-    entries = raw.get("installation_profiles")
-    if entries is None and supported(raw):
-        return raw, False
-    if isinstance(entries, list) and not any(
-        isinstance(row, dict) and isinstance(row.get("settings"), dict)
-        and not supported(row["settings"]) for row in entries
-    ) and (entries or supported(raw)):
-        return raw, False
-    if not isinstance(entries, list) and supported(raw):
-        return raw, False
-
-    safe = _default_config()
-    safe.update(auto_login_enabled=False, auto_start_server=False, auto_start_market=False)
-    if not isinstance(entries, list) or not 1 <= len(entries) <= 64:
-        return safe, True
-    keep = [row for row in entries if isinstance(row, dict) and supported(row.get("settings"))]
-    if not keep:
-        return safe, True
-    active = raw.get("active_installation_profile", "default")
-    try:
-        fallback = not any(row["id"] == active for row in keep)
-        view = dict(raw, installation_profiles=keep,
-                    active_installation_profile=keep[0]["id"] if fallback else active)
-        view.pop("installation_kind", None)
-        if not any(row["id"] == view.get("startup_installation_profile") for row in keep):
-            view.pop("startup_installation_profile", None)
-        view = ensure_profiles(view)
-    except (InstallationProfileError, KeyError):
-        return safe, True
-    if fallback:
-        # Never launch a replacement world merely because a different world
-        # had been selected by a configuration copied from elsewhere.
-        view.update(auto_login_enabled=False, auto_start_server=False, auto_start_market=False)
-        view = sync_active_profile(view)
-    return view, True
-
-
-def _preserve_before_filtering():
-    """Never replace a mixed registry without a byte-exact adjacent recovery copy."""
-    if not CONFIG_FILE.is_file():
-        return
-    original = CONFIG_FILE.read_bytes()
-    try:
-        old = json.loads(original.decode("utf-8-sig"))
-    except (UnicodeError, ValueError):
-        return
-    if not isinstance(old, dict) or not _compatible_profiles(old)[1]:
-        return
-    backup = CONFIG_FILE.with_name(CONFIG_FILE.name + ".before-unsupported-profiles")
-    try:
-        with backup.open("xb") as stream:
-            stream.write(original)
-            stream.flush()
-            os.fsync(stream.fileno())
-    except FileExistsError:
-        pass
-    import stat
-    info = backup.lstat()
-    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-            or getattr(info, "st_file_attributes", 0) & 0x400
-            or backup.resolve(strict=True) != backup or backup.read_bytes() != original
-            or CONFIG_FILE.read_bytes() != original):
-        raise InstallationProfileError("The original installation registry could not be preserved.")
-
-
 def load() -> dict:
     """Load config, merging with defaults."""
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
@@ -482,9 +410,6 @@ def load() -> dict:
                 log.exception("Invalid configuration could not be backed up: %s", CONFIG_FILE)
             return _default_config()
 
-        raw, protected = _compatible_profiles(raw)
-        if protected:
-            log.warning("Skipped incompatible installations. The original registry is preserved.")
         stored = _migrate(raw)
         repaired = [
             key for key in DEFAULT_CONFIG
@@ -514,9 +439,7 @@ def load() -> dict:
 def save(cfg: dict) -> None:
     """Atomically save config using a temporary file beside the destination."""
     caller_cfg = cfg
-    cfg, _ = _compatible_profiles(cfg)
     cfg = sync_active_profile(cfg)
-    _preserve_before_filtering()
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     if CONFIG_FILE.is_file():
         try:

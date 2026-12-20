@@ -491,7 +491,8 @@ def project_mod_activation(
             )
         effective = snapshot.effective_for(mod)
         if evidence and effective is None and (
-            evidence[0].effective is not None or evidence[0].activation_kind is not mod.activation_kind
+            evidence[0].activation_kind is not mod.activation_kind
+            or (evidence[0].effective is not None and snapshot.diagnostic_for(mod) != "loader-activity-unconfirmed")
         ):
             return _projection(
                 ModActivationStatus.STALE_CONTRACT,

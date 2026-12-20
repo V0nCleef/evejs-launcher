@@ -33,6 +33,7 @@ class ModOperationContext:
     docker_base_target_factory: object | None = None
     docker_control_policy: str | None = None
     before_host_helper: Callable[[Mod], None] | None = None
+    living_universe: bool = False
 
     def capture(self, mod: Mod, *, for_removal: bool = False) -> ModSettingsContext:
         context = ModSettingsContext(self.evejs_root, mod.path, self.client_root)
@@ -78,7 +79,7 @@ def run_docker_helper_locked(descriptor, action, context, operation, *, update=N
     from .service_status import DockerControlPolicy
     from .mod_api_runtime import ModHelperResult, _settings_values
     from .mod_api_manifest import read_api_manifest
-    from src.constants import APP_VERSION
+    from src.constants import MOD_COMPATIBILITY_VERSION
     spec = descriptor.docker
     if spec is None or action not in spec.server_actions or not callable(operation.docker_target_factory):
         raise RuntimeError("A captured declared Docker helper target is required.")
@@ -86,8 +87,10 @@ def run_docker_helper_locked(descriptor, action, context, operation, *, update=N
     if ("docker" not in descriptor.supported_backends or api is None or action not in api.capabilities
             or read_api_manifest(context.evejs_root,context.mod_folder) != descriptor):
         raise RuntimeError("The Docker lifecycle descriptor changed or does not declare this action.")
-    if tuple(map(int,api.min_launcher_version.split("."))) > tuple(map(int,APP_VERSION.split("."))):
+    if tuple(map(int,api.min_launcher_version.split("."))) > tuple(map(int,MOD_COMPATIBILITY_VERSION.split("."))):
         raise RuntimeError(f"This mod requires launcher {api.min_launcher_version} or later.")
+    from .mod_preload_review import require_safe_action
+    require_safe_action(descriptor, action, docker=True, selected_lu=getattr(operation, "living_universe", False))
     runner = DockerCommandRunner(output_limit=128 * 1024)
     inspector = ComposeInspector(runner)
     host = {}
@@ -103,6 +106,7 @@ def run_docker_helper_locked(descriptor, action, context, operation, *, update=N
         if not callable(operation.docker_base_target_factory):
             raise RuntimeError("A captured base-image target is required.")
         stage_image(descriptor, operation.docker_base_target_factory(), inspector, runner,
+                    **({"recovery":True} if action == "recover" else {}),
                     **({"transaction_id":update["transactionId"]} if update is not None else {}))
     # The saved preload/image override can intentionally describe the previous
     # launch while a stopped world's mod switches are being edited. Cleanup
@@ -126,6 +130,9 @@ def _helper_locked(mod: Mod, action: str, operation: ModOperationContext, *, ima
     descriptor = mod.api_descriptor
     if descriptor is None:
         raise RuntimeError("This mod has no public lifecycle helper.")
+    from .mod_preload_review import require_safe_action
+    require_safe_action(descriptor, action, docker=operation.backend == "docker",
+                        selected_lu=getattr(operation, "living_universe", False))
     if operation.backend == "docker" and descriptor.docker is not None:
         if action in descriptor.docker.server_actions:
             return run_docker_helper_locked(descriptor, action, context, operation, image_prepared=image_prepared)
@@ -249,7 +256,7 @@ def change_mod_state(mod: Mod, desired: bool, operation: ModOperationContext) ->
                 raise RuntimeError("A captured base-image target is required.")
             runner = DockerCommandRunner(output_limit=128*1024)
             stage_image(public_mod.api_descriptor,operation.docker_base_target_factory(),ComposeInspector(runner),runner)
-    prepared_args = {"preparation":preparation} if preparation is not None else {}
+    prepared_args = {"operation": operation, "preparation": preparation}
     if not desired and packages.can_manage(current):
         return packages.disable(current, cleanup_gate=cleanup_gate(operation))
     if current.activation_kind in {ActivationKind.CLIENT_PACKAGE, ActivationKind.PACKAGE}:
@@ -276,7 +283,7 @@ def change_mod_state(mod: Mod, desired: bool, operation: ModOperationContext) ->
             _helper_locked(public_mod, "install", operation, **({"image_prepared":True} if preparation else {})).require_ready()
             return set_mod_active_locked(public_mod, enabled)
         return request_mod_activation(current, desired, mutation=enable, **prepared_args)
-    return request_mod_activation(current, desired)
+    return request_mod_activation(current, desired, operation=operation)
 
 
 def remove_local_mod(mod: Mod, operation: ModOperationContext):

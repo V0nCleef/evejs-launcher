@@ -20,6 +20,7 @@ from .host import external_process_environment
 from .evejs_compatibility import CONFIG_PREFLIGHT_VERSIONS
 
 
+_REVIEWED_VERSIONS = "/".join(sorted(CONFIG_PREFLIGHT_VERSIONS))
 _PREFLIGHT_TIMEOUT_SECONDS = 10
 _MAX_PROTOCOL_OUTPUT_BYTES = 16_384
 _MAX_DIAGNOSTICS = 20
@@ -27,7 +28,6 @@ _MAX_DIAGNOSTIC_LENGTH = 200
 _CONFIG_FILES = frozenset(
     {"server.json", "gameplay.json", "world.json", "mining.json", "npc.json", "economy.json", "version.json"}
 )
-_REVIEWED_VERSIONS = "/".join(sorted(CONFIG_PREFLIGHT_VERSIONS))
 
 
 @dataclass(frozen=True)
@@ -192,7 +192,7 @@ def validate_native_server_config(
             supported=False,
             valid=None,
             message=(
-                f"The selected EveJS server does not expose the verified {_REVIEWED_VERSIONS} config "
+                "The selected EveJS server does not expose the verified " + _REVIEWED_VERSIONS + " config "
                 "validator; config preflight was skipped."
             ),
         )

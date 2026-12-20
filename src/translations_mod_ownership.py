@@ -2,6 +2,15 @@
 LANGUAGE_CODES = ('zh_CN', 'ja', 'ko', 'fr', 'de', 'nl', 'ru')
 
 _PHRASES = {
+    'The selected installation, mod or update changed. Refresh Mods and review the update again.': (
+        '所选安装、模组或更新已更改。请刷新模组列表并重新检查更新。',
+        '選択したインストール先、MOD または更新内容が変わりました。MOD 一覧を更新し、更新内容を再確認してください。',
+        '선택한 설치 경로, 모드 또는 업데이트가 변경되었습니다. 모드 목록을 새로 고친 후 업데이트를 다시 검토하세요.',
+        'L’installation sélectionnée, le mod ou la mise à jour a changé. Actualisez la liste des mods et vérifiez à nouveau la mise à jour.',
+        'Die gewählte Installation, der Mod oder das Update hat sich geändert. Aktualisiere die Mod-Liste und prüfe das Update erneut.',
+        'De geselecteerde installatie, mod of update is gewijzigd. Vernieuw de modlijst en controleer de update opnieuw.',
+        'Выбранная установка, мод или обновление изменились. Обновите список модов и ещё раз проверьте обновление.',
+    ),
     'Missing mod folders': (
         '缺少模组文件夹', '見つからないモッドフォルダー', '누락된 모드 폴더',
         'Dossiers de mods manquants', 'Fehlende Mod-Ordner', 'Ontbrekende modmappen', 'Отсутствующие папки модов',

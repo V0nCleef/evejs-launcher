@@ -141,8 +141,13 @@ class SettingsViews(QObject):
         general,client,runtime,launch,updates,scripts,hidden,danger=groups
         self.panels=[]
         self.preview=ScenePreview(self.w)
-        startup=(self._startup(general,launch),general)
-        audio=(self.w.audio_widget,*self._announcement_controls())
+        if self.w.lab_mode:
+            # The Lab disables installation actions and auto-saves preview preferences.
+            startup=(self.w.studio.preferences.box,general)
+            audio=(self.w.audio_widget,)
+        else:
+            startup=(self._startup(general,launch),general)
+            audio=(self.w.audio_widget,*self._announcement_controls())
         # Wrap rather than toggling the runtime-dependent children individually.
         for n,widgets in enumerate((startup,(self.w.picker,self.preview),
                     audio,(client,launch,hidden),(runtime,scripts),(updates,danger))):
@@ -157,8 +162,13 @@ class SettingsViews(QObject):
         for i in range(root.count()):
             actions=root.itemAt(i).layout()
             if actions and actions.indexOf(p.save_btn)>=0:
-                root.takeAt(i)
-                self._mount_actions(actions)
+                if not self.w.lab_mode:
+                    root.takeAt(i)
+                    self._mount_actions(actions)
+                    return
+                for j in range(actions.count()):
+                    b=actions.itemAt(j).widget()
+                    if b:b.hide()
                 return
         raise RuntimeError('Review the Settings save actions before grouping new controls.')
 
@@ -169,7 +179,7 @@ class SettingsViews(QObject):
         form=QFormLayout(self.startup)
         form.setSpacing(10)
         for source,controls in (
-                (general,(p.close_behavior_combo,)),
+                (general,(p.startup_installation_combo,p.close_behavior_combo)),
                 (launch,(p.auto_start_server_toggle,p.auto_start_market_toggle,
                          p.auto_login_toggle,p.auto_login_help_label,p.auto_login_status_label))):
             for control in controls:
@@ -262,8 +272,9 @@ class SettingsViews(QObject):
         """
         for k,v in c.items():sheet=sheet.replace('@'+k,v)
         for obj in (self.header,self.fly):obj.setStyleSheet(sheet)
-        self.startup.setTitle(tr('STARTUP'))
-        self.footer.setStyleSheet('QFrame#settingsActions {background:'+c['deep']+';border-top:1px solid '+c['border']+';}')
+        if not self.w.lab_mode:
+            self.startup.setTitle(tr('STARTUP'))
+            self.footer.setStyleSheet('QFrame#settingsActions {background:'+c['deep']+';border-top:1px solid '+c['border']+';}')
         self.caption.setText(tr('Settings').upper())
         for i,(name,detail) in enumerate(SECTIONS):
             for b in (self.tab[i],self.items[i]):
@@ -271,7 +282,7 @@ class SettingsViews(QObject):
                 b.setAccessibleName(tr(name));b.setToolTip(data_label('hint') if name=='Maintenance' else tr(detail))
         for b,label in zip(self.modes,('A Tabs','B Menu')):
             text=tr(label)
-            b.setText(text.removeprefix(label[:2]))
+            b.setText(text if self.w.lab_mode else text.removeprefix(label[:2]))
         self._labels()
 
     def _labels(self):
@@ -287,7 +298,7 @@ class SettingsViews(QObject):
         self.head.setContentsMargins(18,12,18,0 if self.mode=='tabs' else 12)
 
     def _apply(self):
-        self._sync_announcements()
+        if not self.w.lab_mode:self._sync_announcements()
         for i,panel in enumerate(self.panels):panel.setVisible(i==self.active)
         self._labels()
         self.page.settings_container.layout().activate()

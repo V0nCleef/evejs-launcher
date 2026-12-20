@@ -229,6 +229,9 @@ def manager(bar):
         layout=QHBoxLayout()
         backend='Docker' if s['runtime_backend']=='docker_compose' else 'Native'
         info=('ACTIVE    /    ' if running else '') + name + '\n' + ('EveJS '+ver if ver else 'Setup needed')+'    ·    '+backend
+        from ..core.pilot_roster import heading
+        from ..core.edition_saves import living
+        info=("ACTIVE    /    " if running else "")+heading(entry).replace("  ·  ","\n")+"   ·   "+backend
         card=QPushButton(info.replace('&','&&'))
         card.setObjectName('worldChoice')
         card.setMinimumHeight(70)
@@ -243,11 +246,18 @@ def manager(bar):
         fork=QPushButton('New from this version…')
         fork.setToolTip('Create an empty playthrough using this installation as the source.')
         fork.clicked.connect(lambda _,key=entry['id']:select(('fork',key)))
-        fork.setEnabled(bool(ver))
-        layout.addWidget(fork)
-        market_ui.add_restore(layout,entry,select)
-        if running:
-            market_ui.add_rebuild(layout,entry,select)
+        if living(s):
+            fork.setText("Living Universe setup…")
+            fork.setToolTip("Open the Living Universe setup and Sandbox options.")
+            fork.clicked.disconnect()
+            fork.clicked.connect(lambda _: select("lu_setup"))
+            layout.addWidget(fork)
+        else:
+            fork.setEnabled(bool(ver))
+            layout.addWidget(fork)
+            market_ui.add_restore(layout,entry,select)
+            if running:
+                market_ui.add_rebuild(layout,entry,select)
         rows.addLayout(layout)
         path=path_label(root or 'No server folder selected')
         rows.addWidget(path)
@@ -265,10 +275,11 @@ def manager(bar):
     if active(w)!= (cfg,current):
         return Message.information(w,'Playthroughs','Playthroughs changed. Open the manager again.')
     action=choice[0]
-    if action=='+':return choose(bar)
+    if action=='+':return bar.add()
+    if action=='lu_setup':return w._open_lu_installer()
     if action=='=' or action==current['id']:return edit(bar)
     if action=='>':
-        w.go_page(5)
+        w.go_page(w._stack.indexOf(w._save_migration_page))
         page=w._save_migration_page
         if w._stack.currentWidget() is page:
             page.sections.setCurrentWidget(page.pilot_hangar)
@@ -290,7 +301,8 @@ def edit(bar):
     root=settings['evejs_root']
     ver=version(root) or 'Unknown version'
     runtime="Docker Compose" if settings['runtime_backend']=='docker_compose' else 'Native'
-    panel=Panel(w,'Edit playthrough',entry['name']+'   /   EveJS '+ver)
+    from ..core.pilot_roster import heading
+    panel=Panel(w,'Edit playthrough',heading(entry))
     selected=[]
     def focus(index,field):
         selected.append((index,field))
@@ -349,7 +361,9 @@ def create(bar,cfg,src,fresh,preselect=None):
     if fresh:
         panel.box.addWidget(label("Use the EveJS version installed in"))
         donor=QComboBox()
+        from ..core.edition_saves import living
         for e in cfg['installation_profiles']:
+            if living(e['settings']):continue
             root=e['settings'].get('evejs_root')
             v=version(root) or 'unknown'
             kind='Docker' if e['settings']['runtime_backend']=='docker_compose' else 'Native'
@@ -375,6 +389,14 @@ def create(bar,cfg,src,fresh,preselect=None):
     mode.addItem('Native','native')
     mode.addItem('Docker Compose','docker_compose')
     mode.setCurrentIndex(int(cfg['runtime_backend']=='docker_compose'))
+    from ..core.edition_clients import choices, validate_reuse, reject_other_edition
+    from ..core.lu_client_guard import world_build
+    clients = choices(cfg, False)
+    reuse = QComboBox()
+    reuse.setAccessibleName("EveJS Classic client")
+    reuse.addItem("Choose a client later in Settings", None)
+    for option in clients:
+        reuse.addItem(option.title, option)
     if not fresh:panel.box.addWidget(mode)
     else:
         panel.box.addWidget(label("This creates a clean server folder. Complete setup before starting services. Your current client and trust settings stay untouched."))
@@ -390,13 +412,27 @@ def create(bar,cfg,src,fresh,preselect=None):
             path.setText(str(Path(selected['evejs_root']).parent) if selected['evejs_root'] else '')
         donor.currentIndexChanged.connect(select_donor)
         select_donor()
-    confirm=panel.finish("Create playthrough" if fresh else "Add playthrough")
+
     def browse():
         value=Files.getExistingDirectory(panel,title,path.text() or str(folder.parent))
         if value:
             path.setText(value)
             if not fresh and not name.text():name.setText(Path(value).name)
     pick.clicked.connect(browse)
+    if clients:
+        panel.box.addWidget(label("Classic client  ·  compatible playthroughs can use the same tq"))
+        panel.box.addWidget(reuse)
+        def suggest(*_):
+            if fresh:
+                selected = next((e["settings"] for e in cfg["installation_profiles"] if e["id"] == donor.currentData()), {})
+                desired = selected.get("client_path", "")
+            else:
+                desired = cfg.get("client_path", "")
+            pick_index = next((i for i,c in enumerate(clients,1) if c.tq == desired),0)
+            reuse.setCurrentIndex(pick_index)
+        if fresh:donor.currentIndexChanged.connect(suggest)
+        suggest()
+    confirm=panel.finish("Create playthrough" if fresh else "Add playthrough")
     def resolve():
         n=name.text().strip()
         root=Path(path.text().strip())
@@ -407,6 +443,12 @@ def create(bar,cfg,src,fresh,preselect=None):
         dest=root/n if fresh else root
         if fresh and (dest.exists() or dest.is_symlink()):
             raise ValueError("Choose a new folder name. Existing folders are never overwritten.")
+        selected_client = reuse.currentData()
+        if selected_client:
+            source_root = next((e['settings']['evejs_root'] for e in cfg['installation_profiles']
+                                if e['id'] == donor.currentData()), '') if fresh else dest
+            if selected_client.build != world_build(Path(source_root)):
+                raise ValueError("This playthrough needs a different EVE build. Select a matching Classic client or choose one later.")
         add_profile(cfg,n,dict(evejs_root=str(dest)))
         return n,dest
     def validate():
@@ -420,6 +462,8 @@ def create(bar,cfg,src,fresh,preselect=None):
             confirm.setEnabled(False)
     name.textChanged.connect(validate)
     path.textChanged.connect(validate)
+    reuse.currentIndexChanged.connect(validate)
+    if fresh:donor.currentIndexChanged.connect(validate)
     validate()
     if not panel.exec():
         panel.deleteLater()
@@ -430,7 +474,19 @@ def create(bar,cfg,src,fresh,preselect=None):
         now,e=active(w)
         return (e==src and now['installation_profiles']==cfg['installation_profiles'] and not bar.rejection())
     if not unchanged():raise ValueError("The selected playthrough changed. Start again.")
+    client_choice = reuse.currentData()
     def register(settings):
+        if client_choice:
+            from ..core.host import IS_LINUX
+            cache = None
+            if IS_LINUX:
+                from ..core.linux_installation import LinuxInstallation
+                cache = LinuxInstallation.load(client_choice.setup).cache
+                if settings['runtime_backend'] == 'docker_compose':
+                    settings['linux_setup_root'] = client_choice.setup
+            validate_reuse(client_choice, Path(client_choice.tq), world_build(dest), cache=cache)
+            reject_other_edition(cfg, client_choice.tq, False)
+            settings['client_path'] = client_choice.tq
         if not unchanged():raise ValueError(f"Playthroughs changed. Add the prepared folder manually.\n{dest}")
         current=add_profile(w._cfg,n,settings)
         config.save(current)
@@ -438,10 +494,13 @@ def create(bar,cfg,src,fresh,preselect=None):
         bar.refresh()
     if not fresh:
         tx.plain(dest)
+        from ..core.edition_saves import require_stock
+        require_stock(dict(evejs_root=str(dest)))
         if not (dest/'server').is_dir() or not version(dest):
             raise ValueError("Choose the server folder containing a recognized EveJS installation.")
-        register(dict(evejs_root=str(dest),runtime_backend=mode.currentData(),client_path=cfg.get('client_path',''),
-                      auto_start_server=False,auto_start_market=False,auto_login_enabled=False))
+        register(dict(evejs_root=str(dest),runtime_backend=mode.currentData(),client_path='',
+                      auto_start_server=False,auto_start_market=False,
+                      auto_login_enabled=cfg.get("auto_login_enabled", True) is True))
         return
     from ..core import new_playthrough as factory
     from ..core.installation_profiles import select_profile

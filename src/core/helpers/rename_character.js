@@ -9,7 +9,7 @@ const { shutdownDatabase } = require("./game_store_maintenance");
 const sharedStore = require("./shared_game_store");
 const { exitWithTerminalResult } = require("./terminal_result");
 
-const reviewed = Object.freeze({
+const reviewedStock = Object.freeze({
   "config/version.json": "ac8011ee1fae8723a18c0d1a5cf7b12c965a64616aa1dfdc63cd494399f82f6c",
   "server/src/gameStore/index.js": "a68770eb6f233087f7ec0a45ae2a90a2e354bffbd4ccd62f3fa828eb478e8e93",
   "server/src/gameStore/sqliteStore.js": "d08d91703797e6ff25d4da88bc57a6e07bdfc63a42cdb328cbe265f13f0475e8",
@@ -20,6 +20,19 @@ const reviewed = Object.freeze({
   "server/src/gameStore/persistenceLeasePolicy.js": "4c9c8731c4ede6e19188c6c19fb405937d283716423b2351796edebe2c0a6f4d",
   "server/src/gameStore/tableOwnership.js": "575f71e1851fdbd420e0c2f54f892f4ecaaa2c85e7622c1b38149c8298ea46c9",
   "server/src/services/character/characterNameRuntime.js": "3751ca932f8f391e5758b17c8c47c793547dd4f12ae1ad476c8d8622cad3c715",
+});
+
+// GameStore from the LU Authors runtime pinned at 979bf6488f28e005e9694268679e2915b8bac009.
+const reviewedLu = Object.freeze({
+  ...reviewedStock,
+  "server/src/gameStore/index.js": "270c1f788020a276f66e73f23102837669ddf3e0ed46ef06ff369b6cbc9ac27d",
+  "server/src/gameStore/persistenceLeasePolicy.js": "e68efbb3733e57fcb92a83c72e891fa2f666ed60d336db4de60863c720104539",
+  "server/src/gameStore/persistenceRoles.js": "4782cd92814a834b5aabc61b0a4f038a1afc4651bae9dbe027e85caa05d16d8e",
+  "server/src/gameStore/persistenceWorker.js": "b8f8c5c5c2ff796e3832310c9ce2c76b814bc4ec989c2367d60ac4e5d580e949",
+  "server/src/gameStore/persistenceWorker.worker.js": "8505925272c976b08eb7078b54fd3403ba37d91d2be9b04aa28fe1231cfac92f",
+  "server/src/gameStore/sqliteStore.js": "ba26e26c4beec753875fa90d134f5794a37b036ec57d8681a918dcf3b445476b",
+  "server/src/gameStore/storeRoot.js": "092c14e3dafdae3661e397012e7207cf672f42053f9aec12f78896823ae1561f",
+  "server/src/gameStore/tableOwnership.js": "3b51c21eb6e1a3aaa0bbb804290187d6b7ec4f7647210e2a6f26d6a8c24a3c95",
 });
 
 const backupFolder = ".launcher-character-renames";
@@ -72,13 +85,16 @@ function ordinaryPath(file, kind) {
 }
 
 function verifyRelease(root) {
-  for (const [relative, expected] of Object.entries(reviewed)) {
+  const actual = {};
+  for (const relative of Object.keys(reviewedStock)) {
     const file = path.join(root, relative);
-    const info = ordinaryPath(file, "file");
-    if (info.size > 4 * 1024 * 1024 ||
-        hash(fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n")) !== expected) {
+    if (ordinaryPath(file, "file").size > 4 * 1024 * 1024) {
       throw problem("UNSUPPORTED_RELEASE");
     }
+    actual[relative] = hash(fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n"));
+  }
+  if (![reviewedStock, reviewedLu].some((profile) => isDeepStrictEqual(actual, profile))) {
+    throw problem("UNSUPPORTED_RELEASE");
   }
   // npm's supported native-dependency repair writes script approvals to the
   // server manifest. Check its runtime contract and the exact installed SQLite

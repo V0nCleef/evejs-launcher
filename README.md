@@ -1,47 +1,99 @@
-# EveJS Launcher 2.0
+# EveJS Launcher 2.1
 
-Start your EveJS server, launch a group of pilots, and manage saves and mods on Windows or Linux. The **Playthrough** selector keeps the controls pointed at the installation you choose.
+Choose **EveJS Classic** to keep playing your current world, or **Living Universe** to set up a world with AI pilots. Manage both from one launcher on Windows and Linux.
 
-[Download the latest release](https://github.com/V0nCleef/evejs-launcher/releases/latest) · [Release notes](https://github.com/V0nCleef/evejs-launcher/releases) · [Build a mod](docs/how-to-make-a-mod/) · [EveJS Discord](https://discord.gg/HVTfKeqX3t)
+[Download the launcher](https://github.com/V0nCleef/evejs-launcher/releases/latest) · [What's new](https://github.com/V0nCleef/evejs-launcher/releases) · [Living Universe](https://github.com/Daghie/living-universe) · [Build a mod](docs/how-to-make-a-mod/) · [Discord](https://discord.gg/HVTfKeqX3t)
 
-![Home with Game and Market online, Quick Launch cards and recent activity](screenshots/home.png)
+![The edition chooser with New Eden in EveJS Classic and The Forge in Living Universe](screenshots/editions.png)
 
-**Already using the launcher?** Back up your save, then check for a launcher update in Settings. After the update, choose a faction and check the playthrough in the footer. Your installed mods have their own updates under **Mods**.
+**Coming from 2.0?** Your current EveJS playthroughs are under **EveJS Classic**. Check the name in the footer before starting Game or Market. You can keep playing Classic without installing Living Universe.
 
-*These Windows screenshots use example playthroughs, numbered pilots, sample mods and simulated service and update states. Open a screenshot for a closer look.*
+To switch editions, close your clients, stop Game and Market, then click the **EveJS logo** in the top-left corner. The Living Universe tab appears only when you’re using that edition.
 
-## Start playing
+## Install or update
 
-You need an existing EveJS installation and a separate, matching EVE client to play. The portable launcher includes its own runtime. Download the package for your system, extract the **whole folder**, and keep `_internal` beside the executable.
+**Already have the launcher?** Close your clients, stop Game and Market, and back up your save. Open **Settings → Maintenance → Check for Updates**. Your mods update separately under **Mods → Check mod updates**.
+
+**First install?** Download the archive for your system and extract the whole folder. Keep `_internal` beside the executable.
 
 | System | Download | Start |
 | --- | --- | --- |
 | Windows x64 | `EveJS-Launcher-V1.zip` | `EveJS-Launcher-V1.exe` |
 | Linux x86-64 | `EveJS-Launcher-Linux-x86_64.tar.gz` | Run `./evejs-launcher` in the extracted folder |
 
-The Windows filename still contains **V1** so existing launchers can find the update. Check the version in the footer.
+The Windows filename keeps **V1** so older launchers can find the update. The footer shows the installed version.
 
-1. **Pick a faction.** Click to preview a theme. Hold the left mouse button to confirm, or use the arrow keys and Enter. Change it later under **Settings → Appearance**.
-2. **Connect your installation.** On first setup, choose Native or Docker Compose. Select the EveJS root and the copied client's `tq` folder. Linux requires a prepared client and Proton setup. Run the setup checks for your chosen runtime.
-3. **Start services.** Open EveJS and check the playthrough. If the launcher manages your services, choose **Start Stack**. Wait for Game and Market to come online. For a connect-only stack, start the services outside the launcher.
-4. **Launch your pilots.** Open **Characters** to create or launch one pilot. **Launch All** starts the selected group or all visible eligible accounts. If the server is still starting, let it finish before retrying.
+## Choose your world
+
+| What you want to do | Where to start |
+| --- | --- |
+| Play an existing EveJS save | Open **EveJS Classic** and select your playthrough in the footer. |
+| Connect a new Classic installation | Choose Native or Docker Compose in setup. Select the EveJS server folder and your copied EVE client. |
+| Start a Living Universe world | Choose **Set up Living Universe**. The public LU package includes its matching EveJS server and Standard Market. |
+| Link a prepared Native LU world | Choose **Use existing LU setup** and select the installed server folder. |
+
+### Two client folders, one graphics cache
+
+You supply the EVE game files. Each edition uses its own `tq` folder. If both editions use EVE build **3724492**, the launcher can copy the smaller client files and link both copies to the same large `ResFiles` folder.
+
+**Keep the shared cache where it is.** Moving or deleting it can break both clients. Keep the live EVE installation separate.
+
+- **Classic → LU** · Choose **Set up a separate TQ for Living Universe**, then **Create Living Universe TQ from EveJS Classic**.
+- **LU → Classic** · In Classic setup, use the matching LU client as your copy source.
+- **Already have an LU client?** Choose **Use an existing Living Universe TQ**. On Linux, select its prepared Linux Setup folder. You’ll need Proton to run the client.
 
 <details>
-<summary>First visit · faction choice, setup and the welcome screen</summary>
+<summary>Living Universe setup and Sandbox options</summary>
+
+**New Windows installation** · Install Node.js 26.13.1 or later in the 26.x series. For Docker, start Docker Desktop with Linux containers and Compose v2. Install 64-bit Python 3.10 or later so the launcher can export the client records. Pick a new local server folder that doesn’t exist yet. Allow at least 4 GiB for the download stage, plus space for setup and world data.
+
+**First Docker start** · Setup prepares about 500 MB of client records in the new world folder. Linux can reuse records from Linux Setup or export them through Proton. Docker reads these files to build the game database. Your TQ and shared graphics cache stay outside the containers.
+
+**Existing Native installation** · On Windows, select the server folder and its configured LU `tq` folder. On Linux, select the server folder containing `.evejs-linux.conf`. The launcher can read the client location from that file when the path is valid.
+
+![Living Universe setup with the public release, Native runtime and client copy options](screenshots/lu-setup.png)
+
+**Already downloaded LU?** Choose **Install from file** and select the official `LU-<version>.tar.zst`. Keep the matching `.sha256` file beside it or select it separately. The launcher checks the package offline. If it doesn’t recognize the release, paste the SHA-256 you obtained separately from the [official release page](https://github.com/Daghie/living-universe/releases). Setup may still need internet access for dependencies.
+
+![Install from file with the LU archive and checksum fields](screenshots/lu-file.png)
+
+Choose the AI pilot population before the first start. **10,000** is selected by default. Choose **5,000** to use less memory or **15,000** for a busier world. Only **20,000** is experimental. Open **More options** to adjust skill training, industry speed, loot and starting ISK, then review your choices.
+
+![Sandbox options with AI pilot counts and progression settings](screenshots/lu-sandbox.png)
+
+After downloading, choose **Cancel → Continue later** to pause before setup. Reopen Living Universe to continue at step 3, even after restarting the launcher. **Go back** keeps the wizard open. **Discard installation** asks before removing eligible files the wizard created.
+
+When you’re ready, stop other local EveJS services and close EVE. Choose **Run LU Native setup** and follow the prompts, or choose **Set up LU Docker**. After setup succeeds, select **Finish** to register the world.
+
+If you’ve played a development build, keep that world separate and choose a new folder for the public release.
+
+</details>
+
+## Launch a pilot
+
+1. Check the active playthrough in the footer.
+2. Choose **Start Stack** if the launcher manages your services. For a connect-only setup, start them externally.
+3. Wait for Game and Market to come online. A new LU world can take several minutes to prepare, even after Market is ready.
+4. Choose **Quick Launch** on Home or open **Characters**. A pilot who still needs an appearance must finish creation in the client.
+
+![Home with Game and Market online, Quick Launch cards and recent activity](screenshots/home.png)
+
+*Screenshots show the Windows launcher with sample playthroughs, pilots and simulated service states. Open any image for a closer look.*
+
+<details>
+<summary>First visit · faction choice and Classic setup</summary>
+
+Pick a faction to preview its theme. Hold the left mouse button to confirm or use the arrow keys and Enter. Change it later under **Settings → Appearance**.
 
 ![The four faction previews on Choose your style](screenshots/factions.png)
 
-![Setup wizard showing the runtime, EveJS root and copied EVE client fields](screenshots/setup.png)
-
-Choose **Open EveJS** on the welcome screen. There’s a little Easter egg hidden in the launcher.
-
-![The interactive welcome screen with the Open EveJS button](screenshots/arrival.png)
+![Classic setup with the runtime, EveJS root and client fields](screenshots/setup.png)
 
 </details>
 
 ## Find your way around
 
-Lyra offers a short introduction on your first visit to 2.0. **Don’t show on startup** is checked by default. Choose **Skip tour** any time. The first time you open **Saves**, Lyra offers a separate walkthrough. Press **F1** or select **Guide** for all 23 lessons. The tour log shows up to seven at once.
+Lyra offers a short introduction on your first visit. **Don’t show on startup** is checked by default. Choose **Skip tour** any time. The first time you open **Saves**, Lyra offers a separate walkthrough. Press **F1** or select **Guide** for the full tour. The tour log shows up to seven at once.
 
 Open **Tour log** and jump to a step such as **Add a mod**. The example shows how to choose a ZIP or folder and recognize an update. It leaves your files alone.
 
@@ -91,7 +143,7 @@ Keep separate settings per account or choose a shared layout. With an automatic 
 
 ## Saves
 
-Use **Saves → Back Up Save** before an upgrade. Stop the relevant services and close clients first. The verified `.evejs-save.zip` pairs Game and Market and includes saved portraits and ship skin designs when present. Keep the matching EveJS release, external mod data and client settings separately.
+For **Classic**, use **Saves → Back Up Save** before an upgrade. For **Living Universe**, keep a separate backup of your complete world and its matching Market before changing versions. Stop the relevant services and close clients first. The verified `.evejs-save.zip` pairs Game and Market and includes saved portraits and ship skin designs when present. Keep the matching EveJS release, external mod data and client settings separately.
 
 <details>
 <summary>Back up, restore, copy or move a complete playthrough</summary>
@@ -102,7 +154,7 @@ Use **Saves → Back Up Save** before an upgrade. Stop the relevant services and
 
 ![Restore from File showing the destination and file picker](screenshots/restore.png)
 
-**Copy or Move** works between compatible registered installations. Check both versions and the save format. Review the destination backup, Market choice and optional client settings before confirming. Copy keeps the source save. Treat Move as destructive. Resolve open orders and escrow before starting with a fresh market.
+**Copy or Move** works between compatible Classic installations. Keep LU worlds separate. Check both versions and the save format. Review the destination backup, Market choice and optional client settings before confirming. Copy keeps the source save. Treat Move as destructive. Resolve open orders and escrow before starting with a fresh market.
 
 ![Copy or Move with source, destination and Market choices](screenshots/copy-move.png)
 
@@ -112,7 +164,7 @@ Use **Saves → Back Up Save** before an upgrade. Stop the relevant services and
 
 **Back up Game and Market together before using these tools.** They can change your saves. We’ve tested selected configurations, but we can’t guarantee a transfer or rebuild will work with every playthrough. Keep separate backups of client settings and mod data too.
 
-Choose **Playthrough** in the footer to open **Playthrough Manager**. Register an existing installation or choose **New from this version** to start a separate playthrough. Choose a fresh Market or copy an eligible one. Each playthrough keeps its own Market.
+In **Classic**, choose **Playthrough** in the footer to open **Playthrough Manager**. Register an existing installation or choose **New from this version** to start a separate playthrough. Choose a fresh Market or copy an eligible one. Each playthrough keeps its own Market.
 
 ![Playthrough Manager with two installed worlds and the active Market controls](screenshots/playthroughs.png)
 
@@ -127,11 +179,13 @@ Open **Saves → Character Manager**. Your current playthrough is on the left. O
 - Right-click to create a template or copy supported character settings. Templates exclude orders. Check whether a setting applies to the whole account before pasting.
 - Export one ZIP per eligible pilot. Import only trusted files. Successful imports appear selected in the Hangar. Drop them on a playthrough for a separate compatibility check.
 
-Pilot transfer support currently covers eligible EveJS 261126.2 and 261130.2 saves. A matching version alone doesn’t guarantee compatibility. For an entire world, use **Copy or Move** instead.
+**Classic** supports eligible EveJS 261126.2 and 261130.2 saves. Matching version numbers alone don’t guarantee compatibility.
+
+**Living Universe** accepts new templates on supported saves. Right-click a pilot, choose **Use as template**, give the new pilot a unique name and ID, then drag the template from the Hangar to the stopped LU playthrough. Use the same login account. Market orders stay in the original world. Direct moves and exact copies into LU are unavailable.
 
 ## Mods
 
-Select the correct playthrough first. Choose **Add ZIP** or **Add Folder** for a compatible package from a trusted source. Review what the mod changes, enable it, then use the apply action for your runtime. Some changes need a Game restart or a fresh client connection.
+Check the edition and playthrough first. **NPC Market Buyers is Classic only.** Check each mod’s compatibility before using it with Living Universe. Choose **Add ZIP** or **Add Folder** for a compatible package from a trusted source. Review what the mod changes, enable it, then use the apply action for your runtime. Some changes need a Game restart or a fresh client connection.
 
 ![Mods showing package import, an example update and the apply action](screenshots/mods.png)
 
@@ -167,17 +221,18 @@ Choose **Make a mod** to search the illustrated guide, export examples or hand t
 ![Tool Deck with search, filters and available utilities](screenshots/tools.png)
 
 <details>
-<summary>Update EveJS, the launcher or a mod</summary>
+<summary>Update the launcher, a server or a mod</summary>
 
 | What you want to update | Where to start |
 | --- | --- |
 | The launcher application | **Settings → Maintenance → Check for Updates** |
-| The EveJS server | **Tools → Update EveJS from ZIP** on supported setups |
+| Living Universe | Open **Update Living Universe** for the selected LU installation. |
+| The Classic server | **Tools → Update EveJS from ZIP** on supported setups |
 | One installed mod | **Mods → Check mod updates** |
 
 ![Maintenance with automatic checks and manual launcher update controls](screenshots/maintenance.png)
 
-For an EveJS server upgrade, stop services and close clients. Use the original release ZIP and create or verify a backup. On Windows, review the target folder and backend in the official updater. On Linux Native, use **Update an existing installation** in [Linux Setup](https://github.com/Daghie/evejs-linux-setup/releases). Linux Docker and connect-only installations follow their deployment's update procedure.
+For a Classic server upgrade, stop services and close clients. Use the original release ZIP and create or verify a backup. On Windows, review the target folder and backend in the official updater. On Linux Native, use **Update an existing installation** in [Linux Setup](https://github.com/Daghie/evejs-linux-setup/releases). Linux Docker and connect-only installations follow their deployment's update procedure.
 
 ![Example server ZIP review showing the backup requirement before opening the updater](screenshots/evejs-update.png)
 
@@ -196,7 +251,7 @@ For an EveJS server upgrade, stop services and close clients. Use the original r
 
 ![Runtime settings for a Native installation](screenshots/native-settings.png)
 
-**Docker Compose** uses an existing Compose project. **Managed** lets the launcher control supported services. **Connect only** observes a stack you manage elsewhere. Use Compose v2 with Linux containers and local, loopback-bound endpoints. Test the setup before starting.
+**Docker Compose** can connect to an existing project. **Managed** lets the launcher control supported services. **Connect only** observes a stack you manage elsewhere. Use Compose v2 with Linux containers and local, loopback-bound endpoints. Test the setup before starting.
 
 ![Docker runtime with the Compose file and control policy](screenshots/docker-settings.png)
 
@@ -205,7 +260,7 @@ For an EveJS server upgrade, stop services and close clients. Use the original r
 <details>
 <summary>Locate data, reinstall safely and troubleshoot</summary>
 
-Open **Settings → Maintenance → Show data locations**. Select a row to copy its path. Review the list before reinstalling. The portable launcher's removal review does not erase your saves.
+Open **Settings → Maintenance → Show data locations**. Select a row to copy its path. Review the list before reinstalling. Back up your playthroughs before removing a launcher installation.
 
 ![Data locations with settings, log paths and the keep-data option](screenshots/locations.png)
 

@@ -1,4 +1,4 @@
-"""EveJS startup defaults and responsive launch width."""
+"""Private Orbit defaults, responsive launch width and offline preview settings."""
 from PyQt6.QtCore import QRect, QSignalBlocker, Qt
 from PyQt6.QtWidgets import QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QVBoxLayout
 from src import config

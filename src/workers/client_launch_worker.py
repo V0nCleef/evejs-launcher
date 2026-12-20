@@ -50,6 +50,7 @@ class ClientLaunchRequest:
     docker_mod_operation: object | None = None
     require_account_creation: bool = False
     linux_setup_root: str = ""
+    previous_profiles_root: Path | None = None
     client_renderer: str = "auto"
 
 

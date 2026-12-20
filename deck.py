@@ -16,7 +16,7 @@ _THEMES = {
     # scene, sky, panel, line, text, muted, signal
     "Orbit": ("ship", "#040a11", "#0e1925", "#2a3948", "#eff6ff", "#b4c5d6", "#75d7ff"),
     "Ember": ("ember", "#11090d", "#291917", "#634235", "#fff4df", "#e0c2ae", "#ffd099"),
-    "Meridian": ("ship", "#03131b", "#09252e", "#21505c", "#eaffff", "#a4ced6", "#87f4de"),
+    "Meridian": ("station", "#03131b", "#09252e", "#21505c", "#eaffff", "#a4ced6", "#87f4de"),
 }
 _STATES = {"online": "#56ebbc", "failed": "#ff8378", "offline": "#a7bdcf"}
 _CENTER = Qt.AlignmentFlag.AlignCenter
@@ -147,6 +147,8 @@ class _Button(QAbstractButton):
             start = (self.width() - p.fontMetrics().horizontalAdvance(label) - gap) / 2
             s = 15 if hero else 11 if self.kind == "pilot" else 14
             glyph = "play" if self.kind == "pilot" else self.kind
+            if self.kind == "play" and d.lab and (d.flight.stage or d.flight.running):
+                glyph = "stop"
             _icon(p, glyph, text,
                   start, (self.height() - s) / 2, s)
         p.setPen(text)
@@ -191,7 +193,7 @@ class _Pilot(_Button):
         self.launch.setToolTip(btn.toolTip())
         self.launch.setAccessibleName(f"{btn.text()} · {card.char_name}")
         portrait = card._portrait_pixmap
-        info = (card.char_name, card.ship, card._status_label.text(),
+        info = (card.char_name, card.ship, tr("PREVIEW") if self.deck.lab else card._status_label.text(),
                 portrait.cacheKey() if portrait else None, card._status.value)
         if info != self.info:
             self.info, self.portrait = info, portrait
@@ -282,6 +284,7 @@ class _Pilot(_Button):
 
 
 from home_panel import HomePanel
+from world_readout import WorldCard
 
 class Deck(QWidget):
     """Home view for both launcher editions, with no I/O beyond the bundled art."""
@@ -294,6 +297,7 @@ class Deck(QWidget):
         self.animate=QTimer(self,interval=30)
         self.animate.timeout.connect(self.advance)
         self.started=False
+        self.lab = bool(getattr(window, "lab_mode", False))
         self.home = window._home_page
         self.characters = window._characters_page
         self.index = 0
@@ -301,6 +305,8 @@ class Deck(QWidget):
         self.primary = "play"
         self.launch = _Button(self, "play", self._launch)
         self.stack = _Button(self, "stack", self._stack)
+        self.monitor = _Button(self, "monitor", lambda: None)
+        self.monitor.hide()
         self.launch.pressed.connect(self._remember_launch)
         self.stack.pressed.connect(self._remember_stack)
         self.group = _Button(self, "group", self._groups)
@@ -311,15 +317,72 @@ class Deck(QWidget):
         self.next.setAccessibleName("Next pilots")
         self.pilots = [_Pilot(self) for _ in range(4)]
         self.empty = _Button(self, "group", self.open_empty)
-        self.live_signals = HomePanel(self)
+        self.live_signals = HomePanel(self, WorldCard)
+        if self.lab:
+            from updates import FlightPreview
+            self.flight=FlightPreview(self)
+            self.services=[_Button(self,"server",lambda _,i=i:self.power(i)) for i in range(2)]
+            self.overview=_Button(self,"all",self.detail)
+            self.log=[]
+            self.world=None
         for i,pilot in enumerate(self.pilots):
             pilot.arrival=pilot.launch.arrival=1.04+.095*i
         for button in (self.group,self.back,self.next,self.all,self.empty):button.arrival=.95
+        if self.lab:
+            for i,b in enumerate(self.services+[self.overview]):b.arrival=.55+i*.105
         self.timer = QTimer(self)
         self.timer.setInterval(350)
         self.timer.timeout.connect(self.refresh)
         self.restyle("Orbit", "#ffab46")
         self.refresh()
+
+    def draw_summary(self,p,x,width,rail):
+        _,sky,panel,line,fg,muted,signal=self.palette_data
+        y=self.strip_y
+        height=rail-15-y
+        col=width//5
+        p.save()
+        p.setOpacity(ease((self.elapsed-.33)/.44))
+        p.fillRect(x,y,width,height,_fade(panel,228))
+        p.fillRect(x,y,width,1,QColor(line))
+        def txt(left,top,span,label,px,ink,weight=600):
+            p.setOpacity(ease((self.elapsed-.45-.10*max(0,(left-x)//col))/.4))
+            p.setFont(_font(px,weight))
+            p.setPen(QColor(ink))
+            p.drawText(QRectF(left,top,span,px+9),_LEFT,p.fontMetrics().elidedText(label,Qt.TextElideMode.ElideRight,span))
+        if self.flight.stage:
+            f = self.flight
+            ink = '#77e0bb' if f.running else self.accent.name()
+            txt(x+18,y+10,width-40,tr('FLIGHT REHEARSAL')+'    /    0%d   —   03'%f.stage,11,ink)
+            txt(x+18,y+height*.48-12,width//3-22,tr(f.title),21,fg)
+            txt(x+width//3,y+height*.48-9,width*2//3-42,tr(f.detail),15,muted,400)
+            p.setOpacity(1.)
+            for i in range(3):
+                span=(width-48)/3
+                p.fillRect(QRectF(x+18+i*(span+6),y+height-13,span,3),QColor(ink if i<f.stage else line))
+            p.restore()
+            return
+        for i,title in enumerate(('GAME SERVER','MARKET','NPC PILOTS   /   SAMPLE' if self.host.special else 'CLIENTS','RECENT ACTIVITY')):
+            left=x+col*i
+            p.setOpacity(ease((self.elapsed-.4-i*.10)/.42))
+            if i:p.fillRect(left,y+12,1,height-24,QColor(line))
+            txt(left+16,y+7,col-22,tr(title),11,muted)
+        for i,on in enumerate(self.simulated):
+            left=x+col*i+16
+            ink='#77e0bb' if on else muted
+            p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor(ink))
+            p.drawEllipse(QPointF(left+4,y+height*.42),4,4)
+            txt(left+19,y+height*.42-15,col-40,tr('Online' if on else 'Offline'),19,ink)
+        label=tr('{n} running',n=self.flight.clients)
+        if self.host.special and self.simulated[0]:
+            value=getattr(getattr(self.host._lu_page,'inspection',None),'population',None)
+            label=tr('{n} configured',n=f'{value:,}') if value is not None else tr('Not configured')
+        if not self.simulated[0]:label=tr('Offline')
+        txt(x+2*col+16,y+height*.42-15,col-22,label,17,fg)
+        for i,(stamp,source,values) in enumerate(self.log[:3 if height>=115 else 2]):
+            entry=stamp+'    '+tr(source,**values)
+            txt(x+3*col+16,y+32+i*24,width-3*col-28,entry,13,fg if not i else muted,400)
+        p.restore()
 
     def reveal(self,p,delay):
         if self.elapsed>=2:return
@@ -344,7 +407,7 @@ class Deck(QWidget):
         for b in self.findChildren(_Button):b.update()
 
     def next_still(self):
-        if getattr(self,"film",None) and self.film.name:
+        if getattr(self, "film", None) and self.film.name:
             self.film.advance()
             return
         self.next_plate()
@@ -367,10 +430,58 @@ class Deck(QWidget):
             for b in self.findChildren(_Button):b.update()
             if self.elapsed>=2:self.animate.setInterval(500)
         else:
-            if self.elapsed>=self.next_change and not (getattr(self,'film',None) and self.film.name):self.next_still()
+            if self.elapsed>=self.next_change and not (getattr(self, "film", None) and self.film.name):
+                self.next_still()
 
     def open_empty(self):
-        self.host.go_page(1)
+        if self.lab and getattr(self.host,'empty_start',False):
+            self.host.add_crew()
+            self.record('Sample pilots loaded')
+        else:self.host.go_page(1)
+
+    def detail(self):
+        self.host.go_page(5 if self.host.special else 1)
+
+    def record(self,text,**values):
+        from datetime import datetime
+        self.log.insert(0,(datetime.now().strftime('%H:%M'),text,values))
+        del self.log[3:]
+        self.update()
+
+    def power(self,i):
+        if not self.lab or self.world is not self.host.studio.current:return
+        if self.flight.stage:return
+        if i==0 and self.flight.running:
+            self.flight.clear()
+            self.log.clear()
+        self.simulated[i]=not self.simulated[i]
+        self.record(('Game server','Market')[i]+(' started' if self.simulated[i] else ' stopped'))
+        self.host.cue('switch')
+        self.controls()
+
+    def controls(self):
+        from src.core.service_status import ServiceState
+        if self.world is not self.host.studio.current:
+            self.flight.clear()
+            self.world=self.host.studio.current
+            self.simulated=[self.world.get('auto_start_'+key,True) for key in ('server','market')]
+            self.log=[]
+            self.record('Opened {name}',name=self.world['name'])
+        bar=self.host._status_bar
+        bar.set_client_count(self.flight.clients)
+        self.host.lyra.set_client_count(self.flight.clients)
+        self.launch.setText(tr(self.flight.action).upper())
+        self.launch.setAccessibleName(tr(self.flight.action))
+        self.launch.setToolTip(tr('{action} in the offline Lab',action=tr(self.flight.action)))
+        self.overview.setVisible(not self.flight.stage and self.simulated[0])
+        for i,(label,set_state) in enumerate((('server',bar.set_server_state),('market',bar.set_market_state))):
+            on=self.simulated[i]
+            self.services[i].setVisible(not self.flight.stage)
+            self.services[i].setText(tr(('Stop ' if on else 'Start ')+label))
+            self.services[i].setToolTip(self.services[i].text()+' · '+tr('Simulate this action in the offline Lab'))
+            set_state(ServiceState.ONLINE if on else ServiceState.OFFLINE)
+        self.overview.setText(tr('Universe overview   →' if self.host.special else 'Characters   →'))
+        self.update()
 
     def restyle(self, layout: str, accent: str):
         self.look = layout if layout in _THEMES else "Orbit"
@@ -379,7 +490,7 @@ class Deck(QWidget):
         if not self.accent.isValid():
             self.accent = QColor("#ffab46")
         self.tinted = True
-        self._scene = 'ship'
+        self._scene = 'station' if self.station_view else 'ship'
         self.race=getattr(self.host,'empire','Amarr')
         ink,bg,border=empires.PALETTES[self.race]
         self.palette_data=(self._scene,QColor(bg).darker(212).name(),bg,border,
@@ -387,7 +498,8 @@ class Deck(QWidget):
         self.live_signals.update()
         self.art=empires.header(self.race,self.station_view)
         self._plate_key = None
-        if getattr(self,'film',None):self.film.sync()
+        if getattr(self, "film", None):
+            self.film.sync()
         self.still_index = empires.frame_index(self.race, self.station_view, 0) or 0
         self.next_change=self.elapsed+24
         self._arrange()
@@ -433,7 +545,8 @@ class Deck(QWidget):
     def can_dispatch(self, source):
         # isVisible() is false for *all* stock controls while Home is behind
         # Deck. isHidden() also sees a control explicitly retired by its owner.
-        return (not getattr(self.host, "_close_in_progress", False)
+        return (not self.lab and not getattr(self.host, "_lu_chooser_open", False)
+                and not getattr(self.host, "_close_in_progress", False)
                 and not source.isHidden() and source.isEnabled())
 
     def same_target(self):
@@ -448,6 +561,9 @@ class Deck(QWidget):
         self._stack_press = self._stack_id
 
     def _launch(self):
+        if self.lab and hasattr(self.host,'studio'):
+            from updates import flight_preview
+            return flight_preview(self.host)
         self.refresh()
         if self.launch.isEnabled() and self._launch_press == self._launch_id:
             self.home.btn_launch_all.click()
@@ -455,6 +571,9 @@ class Deck(QWidget):
         self.refresh()
 
     def _stack(self):
+        if self.lab and hasattr(self.host,'studio'):
+            from updates import rehearsal
+            return rehearsal(self.host)
         self.refresh()
         if self.stack.isEnabled() and self._stack_press == self._stack_id:
             self.home.btn_start_servers.click()
@@ -519,6 +638,15 @@ class Deck(QWidget):
             proxy.setToolTip(label + "\n" + source.toolTip() if source.toolTip() else label)
             proxy.setAccessibleDescription(source.toolTip())
 
+        if self.lab and hasattr(self.host,'studio'):
+            if self.world is not self.host.studio.current:self.controls()
+            self.primary='play'
+            for proxy,source_label in ((self.launch,self.flight.action),(self.stack,'Preview update')):
+                label=tr(source_label)
+                proxy.setEnabled(True);proxy.setText(label.upper())
+                proxy.setAccessibleName(label)
+                proxy.setToolTip(tr('{action} in the offline Lab',action=label))
+                proxy.setAccessibleDescription(tr("Offline rehearsal only"))
         # The grid's ordered pool already excludes hidden and banned pilots.
         # Group membership belongs to an exact (account, character) pair.
         page = self.characters
@@ -555,12 +683,22 @@ class Deck(QWidget):
                 message = "No pilots in this group   ·   Manage characters"
             else:
                 message = "No visible pilots   ·   Open Characters"
+            if self.lab and getattr(self.host,'empty_start',False):
+                message='No characters yet     /     Load sample pilots   →'
             self.empty.setText(tr(message))
         selector = self.host._installation_bar.selector
-        self.live_signals.sync()
+        if self.live_signals is not None:
+            # Authors can also open a stock EveJS playthrough. The controller
+            # explicitly hides its LU strip for those installations. The whole
+            # Operations page is in the background, so isVisible() is unsuitable.
+            station = not self.host._lu_home_strip.isHidden()
+            if self.station_view != station:
+                self.station_view = station
+                self.restyle(self.look, self.accent)
+            self.live_signals.sync()
         summary = (selector.currentText() or "EveJS",
-                   home.overall_status_label.text(),
-                   home.overall_status_label.property("state"),
+                   "OFFLINE LAB" if self.lab else home.overall_status_label.text(),
+                   "offline" if self.lab else home.overall_status_label.property("state"),
                    _mode(home.services_card.mode_label.text()), len(cards), self.index,
                    self.primary, play.text(), stack.text(), self.group.text())
         if summary != self.last:
@@ -594,6 +732,14 @@ class Deck(QWidget):
         self.title_size = size = min(int(w * (.065 if self.look == "Ember" else .054)),
                                      round(ry * .153), 106)
         self.mid = mid = int(ry * .41)
+        if self.lab:
+            strip=min(155,max(96,int(ry*.30)))
+            self.strip_y=ry-strip-15
+            self.title_size=size=min(size,max(29,round(self.strip_y*.18)))
+            self.mid=mid=max(46,round(self.strip_y*.35))
+            if self.strip_y<200:
+                self.title_size=size=min(size,32)
+                self.mid=mid=46
         by = mid + size // 2 + max(58, int(ry * .136))
         bh = max(44, min(54, int(h * .07)))
         # The compact service shelf lives directly above Quick Launch.
@@ -606,29 +752,43 @@ class Deck(QWidget):
             bh = max(32,min(bh,round(top*.205)))
         by = min(by, top - bh - (18 if top>=240 else 9))
         self.mid = min(mid, by - size//2 - (48 if top>=240 else 42))
+        if self.lab:
+            bh=max(33,min(49,int(self.strip_y*.155)))
+            by=self.strip_y-bh-max(10,int(self.strip_y*.10))
+            col=inner//5
+            for i,b in enumerate(self.services):
+                b.setGeometry(x+i*col+14,ry-57,min(188,col-26),30)
+            self.overview.setGeometry(x+2*col+6,ry-57,col+8,30)
         offset = x
         for button, minimum in ((self.launch, 202), (self.stack, 162)):
             text_width = QFontMetrics(_font(13, 700, 1)).horizontalAdvance(button.text())
             width = max(minimum, min(text_width + 62, round(w * .3)))
             button.setGeometry(offset, by, width, bh)
             offset += width + 12
+        self.monitor.setGeometry(offset, by, max(1, min(173, x + inner - offset)), bh)
 
     def paintEvent(self, event):
         if not self.last:
             return
         title, status, state, mode, count, index = self.last[:6]
         w, h = self.width(), self.height()
-        mode = title + "    │    " + mode
-        title = "EveJS"
+        if self.lab:
+            mode=('Docker' if self.host._docker_mode() else 'Native')+'   /   '+title
+            title='Living Universe' if self.host.special else 'EveJS Classic'
+            status=tr('OFFLINE LAB     /     SIMULATED SERVICES')
+        elif self.live_signals is not None:
+            name = title.removeprefix("Living Universe - " if self.station_view else "EveJS - ")
+            title = "Living Universe" if self.station_view else "EveJS Classic"
+            mode = name + "    │    " + mode
         x, ry, mid = self.gutter, self.rail, self.mid
         _, sky, panel, line, fg, muted, signal = self.palette_data
         p = QPainter(self)
         p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
         p.fillRect(self.rect(), QColor(sky))
-        band=ry
+        band=self.strip_y if self.lab else ry
         # Reuse the static, device-resolution painting under the independent
         # particle layer. Keep only the current Home size and selection.
-        if band > 0 and w > 0 and not (getattr(self,'film',None) and self.film.paint(p,w,band)):
+        if band > 0 and w > 0 and not (getattr(self, "film", None) and self.film.paint(p, w, band)):
             ratio = self.devicePixelRatioF()
             key = (self.race, self.station_view, self.still_index, w, band, ratio)
             if self._plate_key != key:
@@ -698,9 +858,11 @@ class Deck(QWidget):
         p.setFont(_font(14, 400))
         pilots=tr("1 visible pilot") if count==1 else tr("{n} visible pilots",n=count)
         p.drawText(QRectF(x + 26, y - 14, w - x - 26, 28), _LEFT,
-                   p.fontMetrics().elidedText(f"{mode if self.live_signals is not None else mode.title()}    │    "+pilots,Qt.TextElideMode.ElideRight,int(w*.57)))
+                   p.fontMetrics().elidedText(f"{mode if self.lab or self.live_signals is not None else mode.title()}    │    "+pilots,Qt.TextElideMode.ElideRight,int(w*.57)))
 
         p.restore()
+        if self.lab and self.world is not None:
+            self.draw_summary(p,x,w-2*x,ry)
         p.setPen(QColor(fg))
         self.reveal(p,.85)
         p.setFont(_font(18, 700, 1.3, "Consolas" if self.look == "Meridian" else "Segoe UI"))

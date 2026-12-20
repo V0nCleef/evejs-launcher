@@ -56,7 +56,8 @@ class Watch:
         shell = getattr(w,'orbit_shell',None)
         if shell and getattr(getattr(shell,'split',None),'phase',None) != 'closed':
             return False
-        return True
+        return not any(widget and widget.isVisible() for widget in
+                       (getattr(w,'teaser',None),getattr(w,'connected_selector',None)))
 
     def channel(self, o, now):
         # Observe the combined channel. Releasing just one of two mutes changes nothing.

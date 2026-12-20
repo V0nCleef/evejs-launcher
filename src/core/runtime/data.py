@@ -17,7 +17,7 @@ from typing import Callable, Mapping, Protocol
 
 from src.core import db
 from src.core.db import Account, Character
-from src.core.evejs_compatibility import SHARED_GAME_STORE_RELEASES
+from src.core.evejs_compatibility import SHARED_STORE_EVEJS_VERSIONS
 from src.core.mod_evejs_compatibility import installed_evejs_version
 from src.core.mod_lifecycle_lock import DockerOfflineExportBusyError, docker_offline_export
 from src.core.runtime.character_display import DISPLAY_SCRIPT
@@ -200,7 +200,7 @@ class DockerExportDataSource:
                 return character
             return replace(
                 character,
-                isk=int(current.get("balance", character.isk)),
+                isk=current.get("balance", character.isk),
                 skill_points=int(current.get("skillPoints", character.skill_points)),
                 ship_name=current.get("shipName") or character.ship_name,
                 ship_type_id=current.get("shipTypeID", character.ship_type_id),
@@ -218,7 +218,7 @@ class DockerExportDataSource:
             release = installed_evejs_version(self.target.project_directory)
         except OSError:
             release = None
-        if release in SHARED_GAME_STORE_RELEASES:
+        if release in SHARED_STORE_EVEJS_VERSIONS:
             from .. import pilot_skills
             if pilot_skills.wanted(requested_id):
                 def checked(payload):
@@ -754,6 +754,7 @@ def _parse_export_player(
     character = Character(
         char_id=char_id,
         name=_checked("characterName", player.get("characterName"), _required_text),
+        needs_appearance=player.get("needsAppearance") is True,
         isk=_number_as_int(player.get("balance", 0)),
         skill_points=_number_as_int(player.get("skillPoints", 0)),
         ship_name=_optional_text(player.get("shipName"), "—"),

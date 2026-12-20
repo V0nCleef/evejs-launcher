@@ -1,4 +1,4 @@
-"""One introduction per Orbit redesign."""
+"""One introduction per Orbit redesign, shared by the two Lab editions."""
 from orbit_i18n import tr
 from PyQt6.QtCore import Qt,QTimer,QSettings
 from PyQt6.QtWidgets import QApplication,QDialog,QLabel,QHBoxLayout,QVBoxLayout,QPushButton
@@ -25,8 +25,11 @@ def start(w):
     if w.audit:return
     if getattr(w,'orbit_shell',None) is not None and not w.isVisible():return
     # Keep manual pause and master mute independent of the voice choice.
-    # main.py restores existing clients after constructing the window.
-    QTimer.singleShot(0,w._start_launcher_ambience)
+    if w.lab_mode:
+        w.lyra.start_music()
+    else:
+        # main.py restores existing clients after constructing the window.
+        QTimer.singleShot(0,w._start_launcher_ambience)
     store=w.intro_prefs
     reminder=QTimer(w)
     reminder.setSingleShot(True)
@@ -34,7 +37,7 @@ def start(w):
         if w._close_in_progress:return
         shell=getattr(w,'orbit_shell',None)
         if (not w.isVisible() or w.window().isMinimized() or QApplication.activeModalWidget()
-                or getattr(w, 'arrival', None) and (w.arrival.pending or w.arrival.isVisible())
+                or hasattr(w,'connected_selector') and (w.connected_selector.isVisible() or w._requires_chooser())
                 or getattr(w,'tour_active',False) or shell and shell.split.phase!='closed'):
             reminder.start(500)
             return
@@ -44,7 +47,7 @@ def start(w):
         if pending(w) or not store.value('skip',True,type=bool):
             w.tour(intro=True)
     reminder.timeout.connect(prompt)
-    reminder.start(350)
+    reminder.start(2250 if w.lab_mode and not w._pref_reduced else 350)
 
 def introduce(w):
     dlg=QDialog(w,Qt.WindowType.Dialog|Qt.WindowType.FramelessWindowHint)

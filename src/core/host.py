@@ -14,12 +14,30 @@ LINUX_PREVIEW_NOTICE = (
 )
 
 
-def config_directory() -> Path:
-    if IS_WINDOWS:
-        return Path(os.environ.get("APPDATA", "")) / "EveJS-Launcher"
+def linux_config_base() -> Path:
+    """Resolve a linked Linux home/XDG base only. Never resolve either launcher folder."""
     value = os.environ.get("XDG_CONFIG_HOME", "")
     base = Path(value) if value and Path(value).is_absolute() else Path.home() / ".config"
-    return base / "evejs-launcher"
+    try:
+        resolved = base.resolve(strict=False)
+        if resolved != base:
+            existing = resolved
+            while not existing.exists() and existing.parent != existing:
+                existing = existing.parent
+            info = existing.stat()
+            if existing.is_dir() and info.st_uid == os.geteuid() and not info.st_mode & 0o022:
+                return resolved
+    except (OSError, RuntimeError):
+        pass
+    # Leave an unverified path unchanged for the existing redirect refusal.
+    return base
+
+
+def config_directory() -> Path:
+    if IS_WINDOWS:
+        from ..constants import APP_NAME
+        return Path(os.environ.get("APPDATA", "")) / APP_NAME
+    return linux_config_base() / "evejs-launcher"
 
 
 def state_directory() -> Path:

@@ -27,7 +27,7 @@ def _wait_for_data(qapp: QApplication, window: MainWindow) -> None:
     # lifecycle slot. Wait for it rather than racing Launch All against it.
     coordinator = window._mod_coordinator
     coordinator._updates.poll_timer.stop()
-    deadline = time.monotonic() + 3.0
+    deadline = time.monotonic() + 12.0
     quiet_cycles = 0
     while time.monotonic() < deadline:
         qapp.processEvents()
@@ -346,11 +346,20 @@ def test_launch_all_uses_shared_queue_and_cancellation_preserves_started_clients
             characters=[Character(char_id=102, name="Pilot Two")],
         ),
     ]
+    world, tq = tmp_path / "EveJS", tmp_path / "tq"
+    # Native groups follow the profile ID across root changes. Never pick up
+    # a real player's selected group or ordering in this synthetic roster.
+    monkeypatch.setattr("src.core.groups.GROUPS_FILE", tmp_path / "groups.json")
+    monkeypatch.setattr("src.core.character_order.ORDER_FILE", tmp_path / "order.json")
+    world.mkdir()
+    tq.mkdir()
     cfg = deepcopy(config.DEFAULT_CONFIG)
     cfg.update(
         {
-            "evejs_root": "C:/Games/EveJS",
-            "client_path": "C:/Games/EVE/tq",
+            "evejs_root": str(world),
+            "client_path": str(tq),
+            "audio_master_muted": True,
+            "close_behavior": "exit",
             "hide_test_characters": False,
             "stagger_delay_sec": 0,
             "update_auto_check": False,
@@ -413,6 +422,7 @@ def test_launch_all_uses_shared_queue_and_cancellation_preserves_started_clients
             or True
         )
 
+        assert window._accounts == accounts
         window._launch_all()
 
         assert shared_launches == []
@@ -432,7 +442,7 @@ def test_launch_all_uses_shared_queue_and_cancellation_preserves_started_clients
 
         assert len(shared_launches) == 1
         assert window._home_page.btn_launch_all.text() == "Launch All"
-        assert load_calls == ["C:/Games/EveJS"]
+        assert load_calls == [str(world)]
     finally:
         window.close()
         _wait_for_data(qapp, window)

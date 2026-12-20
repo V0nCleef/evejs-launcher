@@ -7,6 +7,8 @@ from __future__ import annotations
 
 
 MUTATION_FIELDS = {
+    "save_migration": ("_save_migration_worker",),
+    "lu_world_update": ("_lu_world_update_dialog",),
     "linux_maintenance": ("_linux_maintenance_dialog",),
     "evejs_update": ("_evejs_update_dialog",),
     "close_preference": ("_close_preference_request",),
@@ -21,7 +23,6 @@ MUTATION_FIELDS = {
     "mod_operation": ("_mod_operation_thread", "_mod_operation_request"),
     "mod_settings": ("_mod_settings_thread", "_mod_settings_request"),
     "drone_recovery": ("_drone_recovery_request",),
-    "save_migration": ("_save_migration_thread",),
 }
 
 

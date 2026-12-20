@@ -7,21 +7,24 @@ from pathlib import Path
 import re
 from typing import Any
 
-from PyQt6.QtCore import QUrl
+from PyQt6.QtCore import QStorageInfo, QUrl
+
 from PyQt6.QtWidgets import (
     QFileDialog as QtFileDialog,
     QInputDialog as QtInputDialog,
+    QListView,
     QMessageBox as QtMessageBox,
 )
 
-from src.core.host import IS_LINUX
+from src.core.host import IS_LINUX, IS_WINDOWS
 from src.i18n import translate_ui_phrase
+
 
 _LINUX_MOUNT_ROOTS = ("/run/media", "/media", "/mnt", "/var/mnt")
 _MOUNTINFO = Path("/proc/self/mountinfo")
 
 
-def linux_sidebar_urls() -> list[QUrl]:
+def linux_sidebar_urls(existing: Iterable[QUrl] = ()) -> list[QUrl]:
     """Find mounts at common drive locations without probing their filesystems."""
     places: list[str] = ["/", str(Path.home())]
     try:
@@ -34,7 +37,9 @@ def linux_sidebar_urls() -> list[QUrl]:
                 places.append(root)
     except OSError:
         pass
-    return [QUrl.fromLocalFile(path) for path in dict.fromkeys(places)]
+    urls = [QUrl.fromLocalFile(path) for path in places]
+    urls.extend(url for url in existing if not url.isEmpty() and (not url.isLocalFile() or url.toLocalFile()))
+    return list({url.toString(): url for url in urls}.values())
 
 
 def _linux_dialog(
@@ -68,10 +73,15 @@ def _linux_dialog(
         dialog.setNameFilter(name_filter)
     if initial_filter:
         dialog.selectNameFilter(initial_filter)
-    dialog.setSidebarUrls(linux_sidebar_urls())
-    if dialog.exec():
-        return dialog.selectedFiles(), dialog.selectedNameFilter()
-    return [], ""
+    dialog.setSidebarUrls(linux_sidebar_urls(dialog.sidebarUrls()))
+    if options & QtFileDialog.Option.DontUseNativeDialog or not os.environ.get('QT_QPA_PLATFORMTHEME'):
+        _style_qt_picker(dialog)
+    try:
+        if dialog.exec():
+            return dialog.selectedFiles(), dialog.selectedNameFilter()
+        return [], ""
+    finally:
+        dialog.deleteLater()
 
 
 _STANDARD_BUTTON_TEXT = {
@@ -280,8 +290,71 @@ class LocalizedMessageBox(QtMessageBox):
         )
 
 
+def _filesystem_sidebar_urls(existing=()):
+    """Expose mounted filesystems without mounting devices or limiting navigation."""
+    urls = list(existing)
+    seen = {url.toString() for url in urls}
+    paths = [Path.home()]
+    pseudo = {
+        'proc', 'sysfs', 'devtmpfs', 'tmpfs', 'devpts', 'cgroup', 'cgroup2',
+        'securityfs', 'pstore', 'debugfs', 'tracefs', 'configfs', 'fusectl',
+        'mqueue', 'hugetlbfs', 'bpf', 'ramfs', 'autofs',
+    }
+    for volume in QStorageInfo.mountedVolumes():
+        filesystem = bytes(volume.fileSystemType()).decode('ascii', errors='replace')
+        if volume.isValid() and volume.isReady() and filesystem not in pseudo:
+            paths.append(Path(volume.rootPath()))
+    for path in paths:
+        if not path.is_absolute() or not path.is_dir():
+            continue
+        url = QUrl.fromLocalFile(str(path))
+        if url.toString() not in seen:
+            urls.append(url)
+            seen.add(url.toString())
+    return urls
+
+
+def _style_qt_picker(dialog):
+    # An inline editor is limited to the row height. Keep the launcher theme's
+    # full-size field padding for the filename and directory fields only.
+    dialog.setStyleSheet("QAbstractItemView QLineEdit { padding: 0 3px; }")
+    dialog.resize(960, 600)
+    sidebar = dialog.findChild(QListView, "sidebar")
+    if sidebar is not None:
+        sidebar.setMinimumWidth(260)
+
+
+def _qt_file_selection(parent, caption, directory, options, *, folder=False,
+                          filter='', initial_filter=''):
+    dialog = QtFileDialog(parent)
+    # Set this before any other properties: Windows shell create/rename can
+    # deadlock the native picker and take the entire launcher down with it.
+    dialog.setOptions(options | QtFileDialog.Option.DontUseNativeDialog
+                      | QtFileDialog.Option.DontUseCustomDirectoryIcons)
+    dialog.setWindowTitle(translate_ui_phrase(caption))
+    if filter:
+        dialog.setNameFilter(translate_ui_phrase(filter))
+    if directory:
+        if folder or Path(directory).is_dir():
+            dialog.setDirectory(directory)
+        else:
+            dialog.selectFile(directory)
+    dialog.setFileMode(QtFileDialog.FileMode.Directory if folder else QtFileDialog.FileMode.ExistingFile)
+    dialog.setSidebarUrls(_filesystem_sidebar_urls(dialog.sidebarUrls()))
+    _style_qt_picker(dialog)
+    if initial_filter:
+        dialog.selectNameFilter(initial_filter)
+    try:
+        if dialog.exec() == QtFileDialog.DialogCode.Accepted:
+            selected = dialog.selectedFiles()
+            return selected[0] if selected else '', dialog.selectedNameFilter()
+        return '', ''
+    finally:
+        dialog.deleteLater()
+
+
 class LocalizedFileDialog(QtFileDialog):
-    """Translate native file-dialog captions while leaving paths untouched."""
+    """Translate file-dialog captions while leaving selected paths untouched."""
 
     @staticmethod
     def getExistingDirectory(
@@ -296,6 +369,8 @@ class LocalizedFileDialog(QtFileDialog):
                 QtFileDialog.FileMode.Directory, QtFileDialog.AcceptMode.AcceptOpen,
             )
             return files[0] if files else ""
+        if IS_WINDOWS:
+            return _qt_file_selection(parent, caption, directory, options, folder=True)[0]
         return QtFileDialog.getExistingDirectory(
             parent,
             translate_ui_phrase(caption),
@@ -319,6 +394,9 @@ class LocalizedFileDialog(QtFileDialog):
                 QtFileDialog.FileMode.ExistingFile, QtFileDialog.AcceptMode.AcceptOpen,
             )
             return (files[0], selected) if files else ("", "")
+        if IS_WINDOWS:
+            return _qt_file_selection(parent, caption, directory, options,
+                                         filter=filter, initial_filter=initialFilter)
         return QtFileDialog.getOpenFileName(
             parent,
             translate_ui_phrase(caption),

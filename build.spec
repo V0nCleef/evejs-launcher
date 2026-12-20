@@ -134,6 +134,7 @@ a = Analysis(
         ('licenses/*', 'licenses'),
         ('src/core/template_settings/*', 'src/core/template_settings'),
         ('src/core/helpers/*.js', 'src/core/helpers'),
+        ('src/core/helpers/*.ps1', 'src/core/helpers'),
         ('src/core/client/overview_bridge_py27.json', 'src/core/client'),
     ],
     hiddenimports=[

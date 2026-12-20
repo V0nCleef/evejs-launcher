@@ -101,6 +101,8 @@ class Picker(QFrame):
         self.empires=Choices(window.empire,window.set_empire,window.special)
         box.addWidget(self.empires)
         description = 'Applies to the interface and backgrounds.'
+        if window.lab_mode and not window.classic_only:
+            description = 'Applies to the interface and backgrounds in both editions.'
         text=QLabel(description);text.setObjectName('orbitHint');text.setWordWrap(True)
         box.addWidget(text)
 

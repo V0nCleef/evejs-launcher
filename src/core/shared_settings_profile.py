@@ -199,6 +199,29 @@ def resolve_shared_profile_source(
         return source
 
 
+def _verified_numbered_setting(path: Path) -> bytes:
+    data = _read_file(path)
+    if len(data) < 7 or not data.startswith(b"~"):
+        raise SharedSettingsError("The EVE client preference file could not be verified.")
+    return data
+
+
+def copy_missing_numbered_settings(
+    source: Path, destination: Path, account_id: int | None, character_id: int | None,
+) -> None:
+    """Carry saved UI preferences forward to a shorter launch path."""
+    if type(account_id) is not int or not 0 < account_id < 2**63 or not source.is_dir():
+        return
+    _safe_storage(destination)
+    names = [f"core_user_{account_id}.dat"]
+    if type(character_id) is int and 0 < character_id < 2**63:
+        names.append(f"core_char_{character_id}.dat")
+    for name in names:
+        before, after = source / name, destination / name
+        if before.is_file() and not os.path.lexists(after):
+            _replace_settings({after: _verified_numbered_setting(before)}, destination / ".evejs-launcher")
+
+
 def _replace_settings(changes: dict[Path, bytes | None], storage: Path) -> tuple[str, ...]:
     """Back up every changed file before a bounded, recoverable replacement."""
     before: dict[Path, bytes | None] = {}

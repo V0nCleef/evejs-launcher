@@ -68,6 +68,14 @@ _STATUS_CONFIG = {
         "btn_color": C["gold"],
         "btn_hover": C["gold"],
     },
+    Status.WAITING_FOR_WINDOW: {
+        "label": "WINDOW PENDING",
+        "bar_color": C["gold"],
+        "btn_text": "WINDOW PENDING",
+        "btn_enabled": False,
+        "btn_color": C["gold"],
+        "btn_hover": C["gold"],
+    },
     Status.RUNNING: {
         "label": "RUNNING",
         "bar_color": C["green"],
@@ -286,6 +294,7 @@ class CharacterCard(CharacterCardMotion, QFrame):
         self._raw_location = location
         self._ship_type_id = 0
         self._status = status
+        self.needs_appearance = False
         self._portrait_pixmap: Optional[QPixmap] = None
         self._reorder_context = None
         self._active_drag_context = None
@@ -506,11 +515,15 @@ class CharacterCard(CharacterCardMotion, QFrame):
         self._status_dot.setStyleSheet(
             f"color: {cfg['bar_color']}; border: none; background: transparent; font-size: 13px;"
         )
-        set_translatable_text(self._status_label, str(cfg["label"]))
+        setup = self.needs_appearance and status == Status.READY
+        set_translatable_text(self._status_label, "APPEARANCE" if setup else str(cfg["label"]))
         if self._launch_available:
-            set_translatable_text(self._launch_btn, str(cfg["btn_text"]))
+            set_translatable_text(self._launch_btn, "SET UP PILOT" if setup else str(cfg["btn_text"]))
             self._launch_btn.setEnabled(cfg["btn_enabled"])
-            self._launch_btn.setToolTip("")
+            set_translatable_tooltip(self._launch_btn, (
+                "Choose this pilot in EVE and finish their appearance. Auto-login can enter the game after that."
+                if setup else ""
+            ))
         else:
             set_translatable_text(self._launch_btn, "VIEW ONLY")
             self._launch_btn.setEnabled(False)
@@ -554,7 +567,7 @@ class CharacterCard(CharacterCardMotion, QFrame):
             "Character on account {username}. {status}. Ship {ship}. "
             "Balance {isk} ISK.",
             username=self.username,
-            status=translate_ui_phrase(str(cfg["label"])),
+            status=self._status_label.text(),
             ship=self.ship,
             isk=self.isk,
         )

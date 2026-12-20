@@ -1,4 +1,4 @@
-"""Silent local Home films."""
+"""Passive LU Home films. The build supplies the approved local list, empty by default."""
 from bisect import bisect_right
 from dataclasses import dataclass
 import json
@@ -10,36 +10,10 @@ from PyQt6.QtCore import QObject, QEvent, QRectF, QTimer, QUrl, Qt
 from PyQt6.QtGui import QColor, QImage, QLinearGradient, QPainter
 from PyQt6.QtWidgets import QApplication
 import empires
-import hashlib, re, stat
-from PyQt6.QtGui import QImageReader
-ROOT=Path(__file__).resolve().parent/'art'/'films'
-APPROVED={'Amarr': {'Punisher': {'.mp4': 'ab461f4569a591c75e68b4b0e1a5cf23d232b2b408e1328117fa1a12547a8fb9', '.webp': 'f296eb8cd4273750fb86faddb9039e32664525813ca084c9c7db94272029a8e8', '-last.webp': '74eb59fc97bf2cbd3a18a8cd022c2fc1aa415e18515422eca289aa3ab1c0af6d', '.json': '90d472dc9cde58c74534ee074eccadde5bf5520847175f0b99b4d4fc6acb4f9d'}}, 'Caldari': {'Kestrel': {'.mp4': 'c4c098194a27dd65778c94b23eec4d016a34fa2a1eff3349a65512d0400b0fed', '.webp': 'c55e122227e64142e62f4ef63159f4667d3abd14cc6cb59b3c20f26516e914f2', '-last.webp': 'd3b7138867bee18175dca4cb6c15823e2adbe3f0a57b67da5f864d37cd3ca74d', '.json': '4657d0138620d07322196e5050c09a5eac176b8c839eca327e5e6f504d943c46'}}, 'Gallente': {'Incursus': {'.mp4': 'f87d84f89224fecb752dabcc44a558506e965b4a89653ba06a5ee87ae35fbc92', '.webp': '1da6d0ad24a74e89a6a4cd6fab3f473e3a7cd37c130ca9e522bf28b68a33a4a5', '-last.webp': '15ef3d073f5c244fa3910994bd81167aff2f2640c9dfa016d086da1dc26b1991', '.json': '831363f056b0566411695652cc6f4488cc513c9c773a92b6ccb8cafa2dd74564'}}, 'Minmatar': {'Rifter': {'.mp4': '91700b43e94c52728c05e5273f84ddfd3022ee73f2d48139f74d7ab4ead182a7', '.webp': 'b9b26493d38425214386e2569ce30bdace05a478f64f716c67f6bd33c5f2ff18', '-last.webp': 'f6c44853c56c99cc50de8d4daf941842c639d0a11490c01df845370fb7caddb2', '.json': '269ea489457201718c45a2b99c8bd6d69283c5a0aef27570da57fe207196aa42'}}}
-HASHES={n:d for titles in APPROVED.values() for n,d in titles.items()}
 
-def stamp(path):
-    item=path.lstat()
-    if (not stat.S_ISREG(item.st_mode) or item.st_nlink!=1 or getattr(item,'st_file_attributes',0)&0x400
-            or path.resolve(strict=True)!=path):
-        raise ValueError('Unsafe file '+path.name)
-    return (item.st_dev,item.st_ino,item.st_size,item.st_mtime_ns)
-
-def parse(raw):
-    def pairs(seq):
-        doc={}
-        for k,v in seq:
-            if k in doc:raise ValueError('Repeated field')
-            doc[k]=v
-        return doc
-    return json.loads(raw.decode('utf-8-sig'),object_pairs_hook=pairs)
-
-def checked(path,limit,expected):
-    before=stamp(path)
-    if not 0<before[2]<=limit:raise ValueError('Size '+path.name)
-    if type(expected)!=str or not re.fullmatch('[0-9a-f]{64}',expected):raise ValueError('Missing SHA')
-    with path.open('rb') as f:h=hashlib.file_digest(f,'sha256').hexdigest()
-    if stamp(path)!=before or h!=expected:raise ValueError('Changed '+path.name)
-    return before
-
+ROOT = Path(__file__).with_name("art") / "films"
+APPROVED = {'Amarr': ('Punisher',), 'Caldari': ('Kestrel',), 'Gallente': ('Incursus',), 'Minmatar': ('Rifter',)}
+DIGESTS = {'Incursus-last.webp': '15ef3d073f5c244fa3910994bd81167aff2f2640c9dfa016d086da1dc26b1991', 'Incursus.json': '831363f056b0566411695652cc6f4488cc513c9c773a92b6ccb8cafa2dd74564', 'Incursus.mp4': '678dc00de9c40846ef9700229cc7b54e5e6b84f1247526d1addfb5c9aa1400e3', 'Incursus.webp': '1da6d0ad24a74e89a6a4cd6fab3f473e3a7cd37c130ca9e522bf28b68a33a4a5', 'Kestrel-last.webp': 'd3b7138867bee18175dca4cb6c15823e2adbe3f0a57b67da5f864d37cd3ca74d', 'Kestrel.json': '4657d0138620d07322196e5050c09a5eac176b8c839eca327e5e6f504d943c46', 'Kestrel.mp4': '595d276f2f8a857ab0fae4368b2c1534a0a30aee8dbb249460ec29fdfb62aaba', 'Kestrel.webp': 'c55e122227e64142e62f4ef63159f4667d3abd14cc6cb59b3c20f26516e914f2', 'Punisher-last.webp': '74eb59fc97bf2cbd3a18a8cd022c2fc1aa415e18515422eca289aa3ab1c0af6d', 'Punisher.json': '90d472dc9cde58c74534ee074eccadde5bf5520847175f0b99b4d4fc6acb4f9d', 'Punisher.mp4': '917a3af2f370be57c9eeccc347117f688396b690e2d25ade85e8c7389950cc50', 'Punisher.webp': 'f296eb8cd4273750fb86faddb9039e32664525813ca084c9c7db94272029a8e8', 'Rifter-last.webp': 'f6c44853c56c99cc50de8d4daf941842c639d0a11490c01df845370fb7caddb2', 'Rifter.json': '269ea489457201718c45a2b99c8bd6d69283c5a0aef27570da57fe207196aa42', 'Rifter.mp4': 'ff3d3fe65ed5e898dd0375f628e4a910bcfa6b512d9ba21d5b5cb7747a5d7305', 'Rifter.webp': 'b9b26493d38425214386e2569ce30bdace05a478f64f716c67f6bd33c5f2ff18'}
 @dataclass(frozen=True)
 class Shot:
     start: int
@@ -83,6 +57,12 @@ def placement(w, h, controls, shot):
     return max(candidates, key=lambda a:a[0])[1] if candidates else QRectF()
 
 
+"""Appended to the pinned Home geometry functions by overlay.py."""
+from PyQt6.QtGui import QImageReader
+from library import stamp, parse, checked
+
+REGISTERED={}
+_known={}
 LENGTH=60.
 DISSOLVE=.5
 
@@ -93,7 +73,12 @@ def load(name):
     paths={}
     for ext,limit in (('.mp4',512<<20),('.json',32768),('.webp',24<<20),('-last.webp',24<<20)):
         path=folder/(name+ext)
-        checked(path,limit,HASHES[name][ext])
+        rec=stamp(path)
+        if not 0<rec[2]<=limit or REGISTERED and list(rec)!=REGISTERED[name][ext]:
+            raise ValueError('Film changed')
+        # Recheck after replacement. A single missing clip only affects its own faction.
+        if _known.get(path) != rec:
+            _known[path] = checked(path,limit,DIGESTS[path.name])
         paths[ext]=path
     timeline=shots(parse(paths['.json'].read_bytes()))
     poster=None
@@ -301,9 +286,11 @@ class HomeFilm(QObject):
         self.pending.start()
 
     def visible(self):
+        sel=getattr(self.w,'connected_selector',None)
         return (not self.disposed and self.focus and self.w.isVisible() and not self.w.isMinimized()
-                and self.deck.isVisible() and not self.motion.suspended and not self.motion.stopped
-                and self.motion.animated and getattr(self.w,'theme_intro',None) is None)
+                and self.deck.isVisible() and not self.motion.suspended
+                and not self.motion.stopped and self.motion.animated and sel is not None
+                and sel.phase=='closed' and not sel.isVisible() and getattr(self.w,'theme_intro',None) is None)
 
     def pause(self):
         self.spent=self.elapsed
@@ -418,7 +405,7 @@ class HomeFilm(QObject):
         if h < 36:
             return False
         controls = QRectF(d.launch.geometry())
-        for btn in (d.stack,):
+        for btn in (d.stack, d.monitor):
             if not btn.isHidden():
                 controls = controls.united(QRectF(btn.geometry()))
         sky = QColor(d.palette_data[1])
@@ -465,7 +452,7 @@ class HomeFilm(QObject):
 
 
 def _film_digests():
-    return {n:HASHES[n]['.mp4'] for titles in APPROVED.values() for n in titles}
+    return {n:DIGESTS.get(n+'.mp4') for titles in APPROVED.values() for n in titles}
 
 """Future Home films only. Never infer audio permission from tracks or local settings."""
 

@@ -104,6 +104,8 @@ def _stock(root, key, version=VERSION, project=""):
 
 
 def source_version(settings):
+    from .edition_saves import require_stock
+    require_stock(settings)
     root = _directory(Path(settings["evejs_root"]))
     data = _member(root, "config/version.json", 65536)
     for version, (catalog, _, _) in RELEASES.items():
@@ -234,7 +236,7 @@ def provision(settings: dict, destination: Path, name: str) -> dict:
                   docker_compose_file=str(destination / "compose.yaml") if docker else "",
                   docker_project_name=project if docker else "", server_mode="vanilla",
                   server_start_preference="ask", auto_start_server=False, auto_start_market=False,
-                  auto_login_enabled=False, client_settings_mode="separate")
+                  auto_login_enabled=settings.get("auto_login_enabled", True) is True, client_settings_mode="separate")
     if IS_LINUX:
         result["linux_setup_root"] = ""
     package = _archive(settings["playthrough_archive"], version) if settings.get("playthrough_archive") else None

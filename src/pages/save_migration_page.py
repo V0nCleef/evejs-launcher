@@ -3,14 +3,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6.QtCore import QThread, Qt, QUrl, pyqtSignal
+from PyQt6.QtCore import QSize, QThread, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QTextOption
 from PyQt6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
     QLabel, QPlainTextEdit, QPushButton, QRadioButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from src.core.save_backup import BACKUP_FILTER, BACKUP_SUFFIX, backup_save, inspect_backup, restore_save, suggested_backup_name
+from src.core.lu_authors import is_lu_installation
+from src.core.save_migration import transfer_issue
+from src.core.save_backup import (
+    BACKUP_FILTER, BACKUP_SUFFIX, backup_save, inspect_backup, restore_save, suggested_backup_name,
+)
 from src.core.save_migration import SaveInstallation, SaveMigrationError, Transfer, migrate, review_transfer
 from src.ui.page_reveal import PageReveal
 from src.widgets.localized_dialogs import LocalizedFileDialog, LocalizedMessageBox as QMessageBox
@@ -66,7 +70,6 @@ class _TransferProgressDialog(_MigrationDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName("saveMigrationProgress")
         self.message = _label("Preparing the transfer…")
         self.content.addWidget(self.message)
 
@@ -163,22 +166,54 @@ def _choice(label, group, parent):
     return button
 
 
+def _route_icon(warning=False):
+    """Draw at 3x so both symbols survive minimal fonts and fractional display scaling."""
+    from PyQt6.QtGui import QIcon, QPainter, QPen, QPixmap, QColor, QPainterPath
+    image = QPixmap(72, 72)
+    image.setDevicePixelRatio(3)
+    image.fill(Qt.GlobalColor.transparent)
+    p = QPainter(image)
+    try:
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor("#ffbe59" if warning else "#e2edf4"), 2,
+                      Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        if warning:
+            path = QPainterPath()
+            path.moveTo(12, 2)
+            path.lineTo(22, 21)
+            path.lineTo(2, 21)
+            path.closeSubpath()
+            p.drawPath(path)
+            p.drawLine(12, 9, 12, 13)
+            p.drawPoint(12, 17)
+        else:
+            for _ in range(2):
+                p.drawLine(3, 7, 21, 7)
+                p.drawLine(17, 3, 21, 7)
+                p.drawLine(17, 11, 21, 7)
+                p.translate(24, 24)
+                p.rotate(180)
+    finally:
+        p.end()
+    return QIcon(image)
+
+
 class SaveMigrationPage(QWidget):
     busy_changed = pyqtSignal(object)
     transfer_finished = pyqtSignal(object)
+    restore_finished = pyqtSignal(object)
 
-    def __init__(self, *, verifier, can_start, installation_label, parent=None,
-                 installation_from_profile=SaveInstallation.from_profile):
+    def __init__(self, *, verifier, can_start, installation_label, parent=None):
         super().__init__(parent)
         self.setProperty("deepSignal", True)
         self._verifier = verifier
         self._can_start = can_start
         self._installation_label = installation_label
-        self._installation_from_profile = installation_from_profile
         self._worker = None
         self._dialog = None
         self._seed = None
         self._last_backup = None
+        self._lu_navigation_hints = []
         self._status_source = ""
 
         outer = QVBoxLayout(self)
@@ -242,6 +277,10 @@ class SaveMigrationPage(QWidget):
         register_translatable_widget_tree(self)
         self.retranslate_ui()
 
+    def set_lu_navigation(self, available):
+        for hint in self._lu_navigation_hints:
+            hint.setVisible(available)
+
     def _archive_section(self, title, summary, field, button_text, action):
         panel = QWidget()
         layout = QVBoxLayout(panel)
@@ -252,9 +291,14 @@ class SaveMigrationPage(QWidget):
         form.addWidget(_label(summary, subtle=True))
         picker = QComboBox()
         picker.setAccessibleName(field)
+        picker.setPlaceholderText(translate_ui_phrase(field))
+        picker.currentIndexChanged.connect(self._render)
         form.addWidget(_label(field))
         form.addWidget(picker)
         form.addWidget(_label("Stop Game and Market for the selected installation first.", subtle=True))
+        hint = _label("These files are for EveJS Classic. For Living Universe, open the Living Universe tab to update or roll back the world and its Market.", subtle=True)
+        self._lu_navigation_hints.append(hint)
+        form.addWidget(hint)
         button = QPushButton(button_text)
         button.setProperty("class", "signalPrimary")
         button.clicked.connect(action)
@@ -275,7 +319,9 @@ class SaveMigrationPage(QWidget):
         self.target.setAccessibleName("Destination installation")
         self.source_detail = _label(subtle=True)
         self.target_detail = _label(subtle=True)
-        self.swap = QPushButton("⇄  Swap")
+        self.swap = QPushButton()
+        self.swap.setProperty("i18nIgnore", True)
+        self.swap.setIcon(_route_icon())
         self.swap.clicked.connect(self._swap)
         for column, title, picker, details in (
             (0, self.from_label, self.source, self.source_detail),
@@ -288,7 +334,17 @@ class SaveMigrationPage(QWidget):
             picker.currentIndexChanged.connect(self._route_changed)
         columns.addWidget(self.swap, 1, 1)
         self.route_note = _label(subtle=True)
-        route.addWidget(self.route_note)
+        self.route_banner = QFrame()
+        self.route_banner.setProperty("ownPalette", True)
+        self.route_banner.setObjectName("transferNotice")
+        notice = QHBoxLayout(self.route_banner)
+        notice.setContentsMargins(0, 0, 0, 0)
+        self.route_symbol = QLabel()
+        self.route_symbol.setPixmap(_route_icon(True).pixmap(QSize(24, 24)))
+        self.route_symbol.setFixedSize(24, 24)
+        notice.addWidget(self.route_symbol)
+        notice.addWidget(self.route_note, 1)
+        route.addWidget(self.route_banner)
 
         content_panel = _panel(layout, "WHAT TO BRING")
         content_panel.addWidget(_label("Playthrough · Always included"))
@@ -312,10 +368,6 @@ class SaveMigrationPage(QWidget):
         seed_row.addWidget(self.seed_detail, 1)
         content_panel.addLayout(seed_row)
         self.market.buttonToggled.connect(self._render)
-        self.copy_client_settings = QCheckBox("Copy overview, hotkeys and window layouts")
-        content_panel.addWidget(self.copy_client_settings)
-        self.client_settings_note = _label(subtle=True)
-        content_panel.addWidget(self.client_settings_note)
 
         action = _panel(layout, "TRANSFER TYPE")
         self.mode = QButtonGroup(self)
@@ -335,7 +387,10 @@ class SaveMigrationPage(QWidget):
         action.addWidget(self.mode_note)
         self.mode.buttonToggled.connect(self._render)
         action.addWidget(_label("The destination is backed up before its save or market is replaced.", subtle=True))
+
     def retranslate_ui(self):
+        for picker in (self.backup_source, self.restore_target):
+            picker.setPlaceholderText(translate_ui_phrase(picker.accessibleName()))
         self._render()
         self._set_status(self._status_source)
         retranslate_widget_tree(self, current_language())
@@ -364,15 +419,21 @@ class SaveMigrationPage(QWidget):
             first = next(iter(keys), None)
         if second not in keys:
             second = next((identity for identity in keys if identity != first), None)
-        for picker, desired in ((self.source, first), (self.target, second),
-                                (self.backup_source, active), (self.restore_target, active)):
+        stock = [entry for entry in entries if not is_lu_installation(
+            entry["settings"], Path(entry["settings"]["evejs_root"]),
+        )]
+        for picker, options, desired in ((self.source, entries, first), (self.target, entries, second),
+                                         (self.backup_source, stock, active), (self.restore_target, stock, active)):
             picker.blockSignals(True)
             picker.clear()
-            for entry in entries:
-                picker.addItem(self._installation_label(entry), self._installation_from_profile(entry))
-                picker.setItemData(picker.count() - 1, entry["id"], Qt.ItemDataRole.UserRole + 1)
-            if desired in keys:
-                picker.setCurrentIndex(keys.index(desired))
+            for index, entry in enumerate(options):
+                picker.addItem(self._installation_label(entry), SaveInstallation.from_profile(entry))
+                picker.setItemData(index, entry["id"], Qt.ItemDataRole.UserRole + 1)
+                if entry["id"] == desired:
+                    picker.setCurrentIndex(index)
+            if picker in (self.backup_source, self.restore_target) and not any(
+                    option["id"] == desired for option in options):
+                picker.setCurrentIndex(-1)
             picker.blockSignals(False)
         if previous != (self.source.currentData(), self.target.currentData()):
             self._seed = None
@@ -391,6 +452,7 @@ class SaveMigrationPage(QWidget):
 
     def _render(self, *_):
         source, target = self.source.currentData(), self.target.currentData()
+        versions = []
         for record, label in ((source, self.source_detail), (target, self.target_detail)):
             mode = "Docker" if record and record.settings.get("runtime_backend") == "docker_compose" else "Native"
             if record:
@@ -398,21 +460,42 @@ class SaveMigrationPage(QWidget):
                     version = record.version
                 except (OSError, ValueError):
                     version = None
+                versions.append(version)
                 version = version or translate_ui_phrase("Unknown version")
                 label.setText(f"{translate_ui_phrase(mode)} · EveJS {version}\n{record.root}")
             else:
                 label.clear()
         ready = bool(source and target and source.root != target.root)
-        separate = bool(target and target.settings.get("client_settings_mode", "separate") == "separate")
-        self.copy_client_settings.setEnabled(ready and separate and not self.busy)
-        set_translatable_text(self.client_settings_note,
-            "Copies saved client preferences into independent destination profiles."
-            if separate else "Use Separate client settings at the destination to copy per-character preferences.")
+        self.swap.setText(translate_ui_phrase("⇄  Swap").removeprefix("⇄").strip())
+        self.swap.setAccessibleName(self.swap.text())
         self.swap.setEnabled(ready)
-        self.review.setEnabled(ready and not self.busy)
-        self.backup_action.setEnabled(self.backup_source.count() > 0 and not self.busy)
-        self.restore_action.setEnabled(self.restore_target.count() > 0 and not self.busy)
-        if self.source.count() < 2:
+        issue = transfer_issue(source, target, versions[0]) if ready and versions[0] == versions[1] else None
+        incompatible = bool(issue)
+        self.review.setEnabled(ready and not self.busy and not incompatible)
+        if self.route_banner.property("blocked") != incompatible:
+            self.route_banner.setProperty("blocked", incompatible)
+            self.route_symbol.setVisible(incompatible)
+            self.route_banner.setStyleSheet(
+                "QFrame#transferNotice {background:#302216; border:1px solid #996431; "
+                "border-left:3px solid #ffbe59; border-radius:5px;}" if incompatible else "")
+            self.route_note.setStyleSheet(
+                "color:#ffe0a6; font-weight:600; background:transparent;" if incompatible else "color:#afc3d2;")
+            pad = 10 if incompatible else 0
+            self.route_banner.layout().setContentsMargins(pad+2 if incompatible else 0,pad,pad,pad)
+        self.market_note.setVisible(not incompatible)
+        for option in (self.fresh, self.bring, self.move, self.copy):
+            option.setEnabled(not incompatible)
+        self.backup_action.setEnabled(self.backup_source.currentData() is not None and not self.busy)
+        from src.core.restore_history import restore_state
+        restore = self.restore_target.currentData()
+        state = restore_state(restore.root)[0] if restore is not None else "clear"
+        label = "Choose Save Backup…" if state == "clear" else (
+            "Recover previous save…" if state == "current" else "Review older restore")
+        set_translatable_text(self.restore_action, label)
+        self.restore_action.setEnabled(restore is not None and not self.busy)
+        if incompatible:
+            note = issue
+        elif self.source.count() < 2:
             note = "Register two installations before starting a transfer."
         elif not ready:
             note = "Choose two different installations."
@@ -431,8 +514,8 @@ class SaveMigrationPage(QWidget):
             "Bring orders, escrow and market history when the source and destination formats match."
         )
         self.market_note.setStyleSheet("color: #ffd070;" if fresh else "color: #afc3d2;")
-        self.seed_button.setVisible(fresh)
-        self.seed_detail.setVisible(fresh)
+        self.seed_button.setVisible(fresh and not incompatible)
+        self.seed_detail.setVisible(fresh and not incompatible)
         if self._seed:
             self.seed_detail.setText(self._seed.name)
             self.seed_detail.setProperty("i18nIgnore", True)
@@ -454,21 +537,132 @@ class SaveMigrationPage(QWidget):
 
     def _back_up(self):
         installation = self.backup_source.currentData()
-        if self.busy or installation is None or not self._can_start():
+        if self.busy or installation is None or not self._can_start(installation):
             return
         selected, _ = LocalizedFileDialog.getSaveFileName(
             self, "Create Save Backup", suggested_backup_name(installation), BACKUP_FILTER,
         )
-        if selected and self._can_start():
+        if selected and self.backup_source.currentData() == installation and self._can_start(installation):
             path = Path(selected if selected.lower().endswith(BACKUP_SUFFIX) else selected + BACKUP_SUFFIX)
             self._start_worker(
                 _ArchiveThread(backup_save, (installation, path), path, "Save backup verified.", self),
                 self._archive_finished,
             )
 
+    def _legacy_review(self, installation, identity, archive=None):
+        from src.core.legacy_restore import inspect_legacy
+        self._start_worker(
+            _ArchiveThread(inspect_legacy, (installation, identity, archive), None, "", self),
+            self._legacy_review_finished,
+        )
+
+
+    def _legacy_review_finished(self):
+        from src.core.legacy_restore import apply_legacy
+        from src.core.restore_history import restore_state
+        worker = self._finish_worker()
+        installation, identity, archive = worker.args
+
+        def current():
+            if (self.busy or self.restore_target.currentData() != installation
+                    or restore_state(installation.root) != ("legacy", identity)):
+                self._set_status("This playthrough changed. Check your selection and try again.")
+                return False
+            return self._can_start(installation)
+
+        if self.restore_target.currentData() != installation:
+            self._set_status("This playthrough changed. Check your selection and try again.")
+            return
+        if worker.error:
+            self._legacy_error(worker.error)
+            return
+        if not current():
+            return
+        review = worker.result
+        if review.needs_archive:
+            reason = "The files differ. Select the original backup ZIP to verify what changed. This check leaves your save untouched."
+            self._set_status(reason)
+            path, _ = LocalizedFileDialog.getOpenFileName(self, "Select the original save backup", "", BACKUP_FILTER)
+            if path and current():
+                self._legacy_review(installation, identity, Path(path))
+            return
+        message = ("The files already match the previous save. Clear the warning without replacing any save files?"
+                   if review.same else
+                   "Restore the previous Game, Market, portraits and skins? A copy of the interrupted save will be kept.")
+        box = QMessageBox(self)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setWindowTitle(translate_ui_phrase("Review older restore"))
+        box.setIcon(QMessageBox.Icon.Warning)
+        target = ("Native" if installation.settings.get("runtime_backend", "native") == "native"
+                  else "Docker · " + review.runtime)
+        box.setText(f"{installation.name} · {target}\n{installation.root}\n{review.receipt}")
+        box.setInformativeText(translate_ui_phrase(message) + "\n\n" +
+                               translate_ui_phrase("Keep Game and Market stopped. Cancel leaves this playthrough locked."))
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        accepted = box.exec() == QMessageBox.StandardButton.Yes
+        box.deleteLater()
+        if accepted and current():
+            self._start_worker(
+                _ArchiveThread(apply_legacy, (installation, identity, archive, review), None, "Previous save recovered.", self),
+                self._archive_finished,
+            )
+
+
+    def _legacy_error(self, reason):
+        message = "This older restore needs review. Keep Game and Market stopped. Preserve the save folder and backups."
+        self._set_status(message)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setWindowTitle(translate_ui_phrase("Review older restore"))
+        box.setText(translate_ui_phrase(message))
+        box.setDetailedText(str(reason))
+        box.exec()
+        box.deleteLater()
+        self._render()
+
+
     def _restore(self):
         installation = self.restore_target.currentData()
-        if self.busy or installation is None or not self._can_start():
+        if self.busy or installation is None or not self._can_start(installation):
+            return
+        from src.core.save_backup import recovery_token, recover_previous
+        from src.core.restore_history import restore_state
+        state, identity = restore_state(installation.root)
+        if state == "manual":
+            self._legacy_error(str(installation.root / ".evejs-launcher/save-restores"))
+            return
+        if state == "legacy":
+            self._legacy_review(installation, identity)
+            return
+        if state == "current":
+            try:
+                token = recovery_token(installation.root)
+            except (OSError, RuntimeError, ValueError) as error:
+                QMessageBox.warning(self, "Restore from File", str(error))
+                return
+            question = QMessageBox(self)
+            question.setIcon(QMessageBox.Icon.Warning)
+            question.setTextFormat(Qt.TextFormat.PlainText)
+            question.setWindowTitle("Recover interrupted restore?")
+            question.setText(f"{installation.name}\n{installation.root}")
+            question.setInformativeText(
+                translate_ui_phrase("Restore the Game, Market, portraits and skins from the automatic backup taken before the interruption?")
+                + "\n\n" + translate_ui_phrase("Keep Game and Market stopped. Cancel leaves this playthrough locked.")
+            )
+            question.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+            question.setDefaultButton(QMessageBox.StandardButton.Cancel)
+            choice = question.exec()
+            question.deleteLater()
+            if choice == QMessageBox.StandardButton.Yes:
+                if self.busy or self.restore_target.currentData() != installation or not self._can_start(installation):
+                    self._set_status("This playthrough changed. Check your selection and try again.")
+                    return
+                self._start_worker(
+                    _ArchiveThread(recover_previous, (installation, token), None, "Previous save recovered.", self),
+                    self._archive_finished,
+                )
             return
         selected, _ = LocalizedFileDialog.getOpenFileName(self, "Choose Save Backup", "", BACKUP_FILTER)
         if not selected:
@@ -489,20 +683,19 @@ class SaveMigrationPage(QWidget):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
-        if choice == QMessageBox.StandardButton.Yes and self._can_start():
+        if (choice == QMessageBox.StandardButton.Yes and self.restore_target.currentData() == installation
+                and self._can_start(installation)):
             self._start_worker(
                 _ArchiveThread(restore_save, (installation, path, info), None, "Playthrough restored.", self),
                 self._archive_finished,
             )
 
     def _review(self):
-        if self.busy or not self._can_start():
-            return
         source, target = self.source.currentData(), self.target.currentData()
-        if not source or not target or source.root == target.root:
+        if (self.busy or not source or not target or source.root == target.root
+                or not self._can_start(source, target)):
             return
-        request = Transfer(source, target, self.move.isChecked(), self.bring.isChecked(), self._seed,
-                           carry_client_settings=self.copy_client_settings.isEnabled() and self.copy_client_settings.isChecked())
+        request = Transfer(source, target, self.move.isChecked(), self.bring.isChecked(), self._seed)
         try:
             review_transfer(request)
         except (OSError, SaveMigrationError, ValueError) as error:
@@ -511,7 +704,6 @@ class SaveMigrationPage(QWidget):
             return
         action = "Move playthrough" if request.move else "Copy playthrough"
         dialog = _MigrationDialog(self, title=action)
-        dialog.setObjectName("saveMigrationReview")
         content = dialog.content
         route = QHBoxLayout()
         verb = "MOVE" if request.move else "COPY"
@@ -521,17 +713,13 @@ class SaveMigrationPage(QWidget):
         ):
             panel = _panel(route, f"{verb} {direction}")
             location = _label(subtle=True)
+            location.setText(name)
             location.setProperty("i18nIgnore", True)
-            location.ensurePolished()
-            location.setText(location.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, 210))
-            location.setToolTip(name)
-            location.setAccessibleName(name)
             panel.addWidget(location)
             path = str(installation.root)
             path_label = _label(subtle=True)
             path_label.setObjectName("saveMigrationPath")
             path_label.setProperty("i18nIgnore", True)
-            path_label.ensurePolished()
             path_label.setText(path_label.fontMetrics().elidedText(
                 path, Qt.TextElideMode.ElideMiddle, 210,
             ))
@@ -544,8 +732,6 @@ class SaveMigrationPage(QWidget):
             "Copy the playthrough and keep the original."
         ))
         content.addWidget(_label("Any existing destination save and market are backed up first."))
-        if request.carry_client_settings:
-            content.addWidget(_label("Copy saved overview, hotkeys and window layouts. Existing destination preferences are backed up first."))
         if request.carry_market:
             content.addWidget(_label("Bring the market database if the formats match."))
         else:
@@ -570,7 +756,8 @@ class SaveMigrationPage(QWidget):
         controls.addWidget(confirm)
         content.addLayout(controls)
         register_translatable_widget_tree(dialog)
-        if dialog.exec() == QDialog.DialogCode.Accepted and self._can_start():
+        if (dialog.exec() == QDialog.DialogCode.Accepted and self.source.currentData() == source
+                and self.target.currentData() == target and self._can_start(source, target)):
             self._start(request)
         dialog.deleteLater()
 
@@ -606,13 +793,31 @@ class SaveMigrationPage(QWidget):
     def _archive_finished(self):
         worker = self._finish_worker()
         if worker.error:
-            self._set_status(worker.error)
-            QMessageBox.warning(self, "Saves", worker.error)
+            from src.core.evejs_compatibility import restore_pending
+            if restore_pending(worker.args[0].root):
+                message = translate_ui_phrase(
+                    "Recovery could not be verified. Keep both services stopped and preserve the backup."
+                    if worker.action.__name__ in ("recover_previous", "apply_legacy") else 'A save restore was interrupted. Keep Game and Market stopped. Open Saves and select Restore from File to recover the previous save.'
+                )
+                self._set_status(message)
+                box = QMessageBox(self)
+                box.setTextFormat(Qt.TextFormat.PlainText)
+                box.setWindowTitle("Saves")
+                box.setText(message)
+                box.setInformativeText(str(worker.args[0].root))
+                box.setDetailedText(worker.error)
+                box.exec()
+                box.deleteLater()
+            else:
+                self._set_status(worker.error)
+                QMessageBox.warning(self, "Saves", worker.error)
         else:
             path = worker.backup_path or worker.result
             self._last_backup = path.parent if worker.backup_path else path
             self.backup_button.show()
             self._set_status(f"{worker.title}\n{path}")
+            if worker.backup_path is None:
+                self.restore_finished.emit(worker.args[0])
         self._render()
 
     def _finished(self):
@@ -623,30 +828,23 @@ class SaveMigrationPage(QWidget):
         else:
             outcome = "Playthrough moved." if result.moved else "Playthrough copied."
             detail = result.note
-            if result.client_settings_count:
-                summary = translate_ui_phrase("Saved client settings copied.")
-                detail = f"{detail}\n{summary}" if detail else summary
             self._last_backup = result.backup
             self.backup_button.show()
             self.transfer_finished.emit(request)
         self._set_status(detail or outcome)
         self._render()
-        self._show_outcome(request, outcome, detail, warning=bool(result and result.note))
+        self._show_outcome(request, outcome, detail)
 
-    def _show_outcome(self, request, outcome, detail="", *, warning=False):
+    def _show_outcome(self, request, outcome, detail=""):
         stopped = outcome == "Save Migration stopped"
-        accent = "#ff8c96" if stopped else "#ffcf72" if warning else "#72f0c1"
+        accent = "#ff8c96" if stopped else "#ffcf72" if detail else "#72f0c1"
         dialog = _MigrationDialog(self, title=outcome, accent=accent, position=0.0 if stopped else 1.0)
         dialog.setObjectName("saveMigrationOutcome")
         route = _label()
         route.setObjectName("saveMigrationRoute")
+        route.setText(f"{request.source.name}  →  {request.destination.name}")
         route.setProperty("i18nIgnore", True)
         route.setStyleSheet(f"color: {accent}; font-size: 15px; font-weight: 600;")
-        route.ensurePolished()
-        route_name = f"{request.source.name}  →  {request.destination.name}"
-        route.setText(route.fontMetrics().elidedText(route_name, Qt.TextElideMode.ElideMiddle, 480))
-        route.setToolTip(route_name)
-        route.setAccessibleName(route_name)
         dialog.content.addWidget(route)
         if detail:
             message = QPlainTextEdit(_translated_message(detail))

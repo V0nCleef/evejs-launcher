@@ -99,6 +99,14 @@ def prepare(owner, executable):
             raise ValueError('The Linux service depends on replaceable launcher files.')
         records.append({'kind': kind, 'supervisor': process.descriptor,
                         'receipt': _native_receipt(process) if kind == 'game' else None})
+        if kind == 'market' and getattr(process, 'linux_lu_market', False) is True:
+            records[-1]['receipt'] = {'linux_lu_market': True}
+        elif kind == 'market' and isinstance(getattr(process, 'stock_market_image', None), Path):
+            from .stock_market_stop import VERSION, setup_stock_path
+            image = Path(process.descriptor['image'])
+            if process.stock_market_image != image or not setup_stock_path(Path(cfg['evejs_root']).resolve(), image):
+                raise ValueError('Stock Market supervisor image changed.')
+            records[-1]['receipt'] = {'stock_market': VERSION}
     from .linux_client_identity import capture_client
     for client in (tracker.running if tracker is not None else ()):
         alias = getattr(client.process, 'settings_alias', None)
@@ -210,7 +218,28 @@ def resume(owner, executable):
                 result['skipped'] += 1
                 continue
             try:
-                process = SupervisedServiceProcess(record['supervisor'])
+                # Restore the LU stop policy from the authenticated checkpoint
+                # and its bound installation. Ownership remains supervisor-only.
+                from .lu_linux_native import MARKET, has_binding
+                root = Path(data['context']['evejs_root'])
+                private_market = (kind == 'market' and root.is_absolute()
+                                  and Path(record['supervisor']['image']) == root / MARKET
+                                  and (record.get('receipt') == {'linux_lu_market': True}
+                                       or (record.get('receipt') is None and has_binding(root))))
+                from .stock_market_stop import VERSION, setup_stock_path
+                stock_market = kind == 'market' and record.get('receipt') == {'stock_market': VERSION}
+                if stock_market and not setup_stock_path(root, Path(record['supervisor']['image'])):
+                    raise ValueError('Wrong stock Market image.')
+                if private_market:
+                    import signal
+                    process = SupervisedServiceProcess(record['supervisor'], termination_signal=signal.SIGINT)
+                    process.linux_lu_market = True
+                elif stock_market:
+                    import signal
+                    process = SupervisedServiceProcess(record['supervisor'], termination_signal=signal.SIGINT)
+                    process.stock_market_image = Path(record['supervisor']['image'])
+                else:
+                    process = SupervisedServiceProcess(record['supervisor'])
                 if process.poll() is not None:
                     process.release()
                     result['skipped'] += 1

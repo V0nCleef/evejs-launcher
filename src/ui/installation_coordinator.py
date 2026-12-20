@@ -33,7 +33,7 @@ class InstallationBar(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 3, 0, 3)
         layout.setSpacing(7)
-        self.caption = QPushButton("Installation")
+        self.caption = QPushButton("Playthrough")
         self.caption.setToolTip("Manage playthroughs")
         self.caption.setCursor(__import__('PyQt6.QtCore',fromlist=['Qt']).Qt.CursorShape.PointingHandCursor)
         self.caption.clicked.connect(self.manage)
@@ -68,21 +68,11 @@ class InstallationBar(QWidget):
         layout.addWidget(self.retry)
         layout.addWidget(self.stop)
         self.logs = QPushButton("Open launcher logs")
-        self.logs.clicked.connect(self._open_logs)
+        self.logs.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(state_directory() / "logs"))))
         layout.addWidget(self.logs)
         self.refresh()
         self.selector.currentIndexChanged.connect(self.select)
         register_translatable_widget_tree(self)
-
-    def _open_logs(self):
-        from src.widgets.data_review_text import label
-        try:
-            path = state_directory() / "logs"
-            if path.is_absolute() and QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
-                return
-        except (OSError, ValueError, RuntimeError):
-            pass
-        QMessageBox.warning(self, self.logs.text(), label("open_error"))
 
     def minimumSizeHint(self):
         # The footer can choose the compact representation before growing the window.
@@ -133,7 +123,7 @@ class InstallationBar(QWidget):
         if any(getattr(w, name, None) is not None for name in (
             "_mod_operation_request", "_client_launch_thread", "_launch_queue", "_character_creation_thread",
             "_character_deletion_thread", "_overview_patch_thread", "_mod_lifecycle_lease",
-            "_save_migration_thread", "_docker_character_token", "_docker_tool_token")):
+            "_docker_character_token", "_docker_tool_token", "_save_migration_worker")):
             return "Wait for the current launcher operation before changing installations."
         if getattr(getattr(w, "_tracker", None), "running_count", 0):
             return "Close the tracked clients before switching installations."
@@ -156,9 +146,6 @@ class InstallationBar(QWidget):
             QMessageBox.information(self._launcher, "Installation", reason)
             return
         self._apply(select_profile(self._launcher._cfg, identity))
-        reveal = getattr(self._launcher, "_page_reveal", None)
-        if reveal is not None:
-            reveal.start(self._launcher._stack.currentWidget())
 
     def _apply(self, cfg):
         config.save(cfg)

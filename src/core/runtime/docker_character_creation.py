@@ -12,7 +12,7 @@ from typing import Any
 
 from src.core.client_autologin import LOCAL_DUMMY_PASSWORD
 from src.core.character_creation import normalize_character_name
-from src.core.evejs_compatibility import SHARED_GAME_STORE_RELEASES
+from src.core.evejs_compatibility import SHARED_STORE_EVEJS_VERSIONS
 from src.core.mod_evejs_compatibility import installed_evejs_version
 from src.core.runtime.data import docker_project_identity
 from src.core.runtime.docker_cli import DockerCommandError, DockerCommandResult
@@ -230,7 +230,7 @@ class ManagedDockerCharacterCreationController:
                 "prepared safely.",
                 target_identity=target_identity,
             )
-        if installed_evejs_version(self._target.project_directory) in SHARED_GAME_STORE_RELEASES:
+        if installed_evejs_version(self._target.project_directory) in SHARED_STORE_EVEJS_VERSIONS:
             return self._execute_shared(normalized, effective_config_digest, final_record_snapshot, target_identity)
 
         try:

@@ -1052,7 +1052,7 @@ def prepare_dlss5_profile_environment(
 def _path_entry_exists(path: Path) -> bool:
     try:
         path.lstat()
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
     return True
 

@@ -80,9 +80,7 @@ class Header(QWidget):
         self.setAccessibleName(text)
         entry = self.view.source()
         if entry:
-            self.title, _, self.meta = text.rpartition("  ·  ")
-            self.title, _, backend = self.title.rpartition("  ·  ")
-            self.meta = backend+"  ·  "+self.meta
+            self.title, _, self.meta = text.partition("  ·  ")
         else:
             self.title, self.meta = text, ""
         self.refresh_theme()

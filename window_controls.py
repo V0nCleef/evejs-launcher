@@ -108,7 +108,7 @@ class Header(QWidget):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#10151d"))
+        p.fillRect(self.rect(), QColor(self.parentWidget().property("luFrameColor") or "#10151d"))
         tone = QColor(self.accent)
         p.fillRect(12, 11, 3, 12, tone)
         tone.setAlpha(70)

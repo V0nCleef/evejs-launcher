@@ -72,6 +72,7 @@ class NewCharacterDialog(QDialog):
         self._patch_status = patch_status
         self._runtime_label = str(runtime_label).strip().upper() or "EVEJS RUNTIME"
         self._busy = False
+        self._offline_disabled = False
         self._setup_mode = "online"
         self._build_ui()
         register_translatable_widget_tree(self)
@@ -254,7 +255,20 @@ class NewCharacterDialog(QDialog):
     def setup_mode(self) -> str:
         return self._setup_mode
 
+    def set_offline_unavailable(self, status, reason, detail):
+        self._offline_disabled = True
+        button = self.advanced_button
+        button.setEnabled(False)
+        button.setToolTip(translate_ui_phrase(detail))
+        button.setAccessibleDescription(translate_ui_phrase(detail))
+        set_translatable_text(button.status_label, status)
+        set_translatable_text(button.subtitle_label, reason)
+        self.easy_button.setChecked(True)
+        self._on_setup_method_clicked(0)
+
     def _on_setup_method_clicked(self, button_id: int) -> None:
+        if self._offline_disabled and button_id != 0:
+            return
         self._setup_mode = "online" if button_id == 0 else "offline"
         self._update_setup_mode()
 
@@ -452,7 +466,7 @@ class NewCharacterDialog(QDialog):
             self.restore_button,
             self.cancel_button,
         ):
-            widget.setEnabled(not busy)
+            widget.setEnabled(not busy and not (self._offline_disabled and widget is self.advanced_button))
         button_text = (message or "WORKING…") if busy else "CREATE CHARACTER"
         set_translatable_text(self.create_button, button_text)
         self._validate()
@@ -507,7 +521,7 @@ class NewCharacterDialog(QDialog):
         self.create_button.setEnabled(valid and not self._busy)
 
     def _submit(self) -> None:
-        if not self.create_button.isEnabled():
+        if not self.create_button.isEnabled() or (self._offline_disabled and self._setup_mode != "online"):
             return
         username = normalize_account_name(self.account_edit.text())
         if username is None:

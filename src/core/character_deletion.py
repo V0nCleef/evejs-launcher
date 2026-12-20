@@ -79,6 +79,8 @@ class CharacterDeletionRequest:
     character_name: str
     scope: CharacterDeletionScope
     backup_root: Path | None = None
+    reviewed_directory: tuple[Path, int, int] | None = None
+    reviewed_roster: tuple[tuple[int, str], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -128,6 +130,11 @@ def normalize_deletion_request(
     ):
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise CharacterDeletionError(f"A positive {label} ID is required.")
+    if request.reviewed_directory is not None:
+        resolved = root.resolve(strict=True)
+        stat = resolved.stat()
+        if request.reviewed_directory != (resolved, stat.st_dev, stat.st_ino):
+            raise CharacterDeletionError("The selected account or character changed. Refresh and try again.")
     return CharacterDeletionRequest(
         evejs_root=str(root.resolve()),
         username=username,
@@ -136,6 +143,8 @@ def normalize_deletion_request(
         character_name=character_name,
         scope=scope,
         backup_root=request.backup_root,
+        reviewed_directory=request.reviewed_directory,
+        reviewed_roster=request.reviewed_roster,
     )
 
 
@@ -230,6 +239,13 @@ def _inspect_targets(
                 "The selected character no longer matches the EveJS database."
             )
         targets.sort(key=lambda target: target.character_id)
+        if request.reviewed_roster is not None and request.reviewed_roster != tuple(
+            (target.character_id, target.character_name) for target in targets
+        ):
+            raise CharacterDeletionError(
+                "The selected account or character changed. Refresh and try again.",
+                rollback_required=False,
+            )
         if request.scope is CharacterDeletionScope.CHARACTER:
             if len(targets) <= 1:
                 raise CharacterDeletionError(
@@ -560,10 +576,10 @@ def delete_character_or_account(
     """
     normalized = normalize_deletion_request(request)
     root = Path(normalized.evejs_root)
-    from .evejs_compatibility import SHARED_GAME_STORE_RELEASES
+    from .evejs_compatibility import SHARED_STORE_EVEJS_VERSIONS
     from .mod_evejs_compatibility import installed_evejs_version
 
-    if installed_evejs_version(root) in SHARED_GAME_STORE_RELEASES:
+    if installed_evejs_version(root) in SHARED_STORE_EVEJS_VERSIONS:
         from .shared_character_maintenance import maintain_native_character
 
         def verify(database, result, targets):
@@ -579,7 +595,7 @@ def delete_character_or_account(
                 prepare=lambda db: _inspect_targets(db, normalized), verify=verify,
             )
         except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
-            raise CharacterDeletionError(str(error), rollback_required=not getattr(error, "restart_safe", True)) from error
+            raise CharacterDeletionError(str(error), rollback_required=getattr(error, "restart_safe", None) is not True) from error
         return CharacterDeletionResult(
             normalized, tuple(target.character_id for target in targets),
             tuple(target.character_name for target in targets),

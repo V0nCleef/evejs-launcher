@@ -8,6 +8,7 @@ from collections.abc import Callable
 from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
 
 from src.core.character_creation import (
+    CharacterCreationError,
     CharacterCreationRequest,
     CharacterCreationResult,
     create_character,
@@ -22,6 +23,7 @@ class CharacterCreationFailure:
     request: CharacterCreationRequest
     error_type: str
     message: str
+    restart_safe: bool = False
 
 
 CharacterCreationOperation = Callable[
@@ -55,6 +57,7 @@ class CharacterCreationWorker(QObject):
                     self._request,
                     type(exc).__name__,
                     str(exc).strip() or type(exc).__name__,
+                    restart_safe=(isinstance(exc, CharacterCreationError) and exc.rollback_required is False),
                 )
             )
         else:

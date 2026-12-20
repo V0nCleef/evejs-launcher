@@ -53,15 +53,35 @@ def _seal(body):
     return capsule._encode([capsule._hash(body), body])
 
 
-def _doll(value, forbidden):
+_DOLL_ROWS = frozenset(
+    "eve.common.script.paperDoll.paperDollDefinitions." + name
+    for name in ("AppearanceRow", "ColorSelectionRow", "ModifierRow", "SculptingRow")
+)
+
+
+def _doll(value, forbidden, *, appearance=False):
     """Extra local-only appearance fields. Reject identity references and executables."""
     if type(value) is list:
         for part in value:
-            _doll(part, forbidden)
+            _doll(part, forbidden, appearance=appearance)
     elif type(value) is dict:
+        # EveJS serializes the row class as a literal type token. Only this
+        # header can carry it. All data fields still pass the identity checks.
+        if appearance and value.get("type") == "objectex2":
+            header = value.get("header")
+            _check(set(value) == {"type", "header", "list", "dict"}
+                   and value["list"] == [] and value["dict"] == []
+                   and type(header) is list and len(header) == 1
+                   and type(header[0]) is list and len(header[0]) > 1, _BAD)
+            tag = header[0][0]
+            _check(type(tag) is dict and set(tag) == {"type", "value"}
+                   and tag["type"] == "token" and type(tag["value"]) is str
+                   and tag["value"] in _DOLL_ROWS, _BAD)
+            _doll(header[0][1:], forbidden)
+            return
         for key, part in value.items():
             _doll(key, forbidden)
-            _doll(part, forbidden)
+            _doll(part, forbidden, appearance=appearance)
     elif type(value) is str:
         _check(len(value) <= 160 and re.fullmatch(r"[a-zA-Z0-9_ .:-]*", value)
                and not re.search(r"characterid|charid|owner|account|pilotid|shipid|itemid|token|password|"
@@ -94,7 +114,7 @@ def _validated(blob):
         value = character.get(key)
         if value is not None:
             _check(type(value) in (dict, list) and value and len(capsule._encode(value)) <= 512 * 1024, _BAD)
-            _doll(value, forbidden)
+            _doll(value, forbidden, appearance=key == "appearanceInfo")
             local[key] = value
             character[key] = None
     if local:
@@ -107,7 +127,9 @@ def _validated(blob):
             _check(type(character.pop(key)) in (dict, type(None)), _BAD)
     for key in ("portraitByteLength", "portraitSizes", "portraitUploadedAt"):
         character.pop(key, None)
-    archive._portable(_seal(body), False)
+    # Local stock ship IDs may exceed 32 bits. Only the newly allocated
+    # template IDs are written to the destination. ZIP checks stay separate.
+    archive._portable(_seal(body), False, local_template=True)
     character.update(local)
     return body
 

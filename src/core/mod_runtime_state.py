@@ -22,6 +22,7 @@ import tempfile
 from typing import Iterable
 
 from .mod_manifest import ActivationKind, Mod
+from .mod_preload_review import tracked
 from .mod_loader_state import LoaderStateError, resolve_loader_state
 from .runtime.docker_mods import (
     DockerModOverride,
@@ -230,6 +231,8 @@ class ModRuntimeSnapshot:
                 return None
             if evidence.contract_sha256 != fingerprint:
                 return None
+            if evidence.effective and tracked(mod.api_descriptor):
+                return None
             return evidence.effective
         return None
 
@@ -244,6 +247,8 @@ class ModRuntimeSnapshot:
         for evidence in self.mods:
             if (evidence.id == key and evidence.activation_kind is mod.activation_kind
                     and evidence.contract_sha256 == fingerprint):
+                if evidence.effective and tracked(mod.api_descriptor):
+                    return "loader-activity-unconfirmed"
                 return evidence.diagnostic
         return None
 
@@ -604,6 +609,8 @@ def build_native_mod_runtime_snapshot(
         elif planned.activation_kind is ActivationKind.LOADER_RENAME:
             effective = _entry_loader_name(planned) in selected
             evidence = NATIVE_LOADER_EVIDENCE
+            if effective and tracked(mod.api_descriptor):
+                effective, evidence, diagnostic = None, UNVERIFIED_EVIDENCE, "loader-activity-unconfirmed"
         else:
             effective, evidence, diagnostic = None, UNVERIFIED_EVIDENCE, "provider-evidence-missing"
         entries.append(
@@ -667,12 +674,15 @@ def build_docker_mod_runtime_snapshot(
     expected_images = image_bindings(plan.root)
     if expected_images and any(dict(attested_images or ()).get(role) != image for role, image in expected_images.items()):
         raise ModRuntimeStateError("The running service images do not attest the frozen mod deployment.")
-    entries = [
-        _runtime_evidence_from_plan(planned,
-            _entry_loader_name(planned) in selected if planned.activation_kind is ActivationKind.LOADER_RENAME else planned.configured_active,
-            DOCKER_OVERRIDE_EVIDENCE if planned.activation_kind is ActivationKind.LOADER_RENAME else DOCKER_IMAGE_EVIDENCE)
-        for planned in plan.mods
-    ]
+    entries = []
+    for planned in plan.mods:
+        loader = planned.activation_kind is ActivationKind.LOADER_RENAME
+        effective = _entry_loader_name(planned) in selected if loader else planned.configured_active
+        evidence = DOCKER_OVERRIDE_EVIDENCE if loader else DOCKER_IMAGE_EVIDENCE
+        diagnostic = None
+        if loader and effective and tracked(rescanned[planned.id][0].api_descriptor):
+            effective, evidence, diagnostic = None, UNVERIFIED_EVIDENCE, "loader-activity-unconfirmed"
+        entries.append(_runtime_evidence_from_plan(planned, effective, evidence, diagnostic))
     return _build_snapshot(
         root=plan.root,
         backend=DOCKER_BACKEND,
@@ -1775,7 +1785,10 @@ def _validate_snapshot(
     effective_loader_ids = {
         _entry_loader_name(item)
         for item in snapshot.mods
-        if item.activation_kind is ActivationKind.LOADER_RENAME and item.effective
+        if item.activation_kind is ActivationKind.LOADER_RENAME and (
+            item.effective or (item.effective is None and item.loader_name is not None
+                               and item.diagnostic == "loader-activity-unconfirmed")
+        )
     }
     selected_loader_ids: list[str] = []
     selected_folded: set[str] = set()

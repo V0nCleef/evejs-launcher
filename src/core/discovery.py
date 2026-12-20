@@ -6,8 +6,20 @@ import re
 from pathlib import Path
 from .host import IS_LINUX
 
-from .evejs_compatibility import inspect_evejs_runtime
+from .evejs_compatibility import SHARED_STORE_EVEJS_VERSIONS, inspect_evejs_runtime
 from .server_selection import discover_server_scripts
+
+
+MISSING_INSTALLATION = "Configured EveJS root was not found"
+
+
+def installation_folder_present(root: str) -> bool:
+    """A missing selection cannot serve a refresh. This is not a validity check."""
+    try:
+        path = Path(root)
+        return path.is_absolute() and path.is_dir()
+    except (OSError, ValueError, TypeError):
+        return False
 
 
 def validate_evejs_root(path: str) -> tuple[bool, str]:
@@ -71,15 +83,18 @@ def validate_evejs_root(path: str) -> tuple[bool, str]:
 
 
 def _native_setup_hint(root: Path) -> str:
-    """Explain first-time Native setup for the verified 0.12.9 root only."""
-    setup_script = root / "SetupEveJS.bat"
-    if not setup_script.is_file():
-        return ""
+    """Direct the user to the selected release's supported setup entry point."""
     try:
-        supported = inspect_evejs_runtime(root).config_preflight_supported
+        layout = inspect_evejs_runtime(root)
+        supported = layout.config_preflight_supported
+        if supported and layout.evejs_version in SHARED_STORE_EVEJS_VERSIONS:
+            wizard = root / "SetupEveJSGui.bat"
+            if wizard.is_file():
+                return f' Run "{wizard}" to finish setup, then select this root again.'
     except (OSError, RuntimeError, TypeError, ValueError):
         supported = False
-    if not supported:
+    setup_script = root / "SetupEveJS.bat"
+    if not supported or not setup_script.is_file():
         return ""
     return (
         " Native setup for this selected EveJS root is incomplete. Run "

@@ -394,7 +394,7 @@ class Lyra(QObject):
             else:
                 legacy = self.prefs.value("lyra/position") if anchor is None else None
                 if not valid(legacy):
-                    legacy = QPointF(.92, .39)
+                    legacy = QPointF(.92, .22 if getattr(self.window,'lab_mode',False) else .39)
                 x, y = w*legacy.x()-size/2, h*legacy.y()-size/2
         else:
             x, y = pos.x(), pos.y()
@@ -817,8 +817,9 @@ class Lyra(QObject):
         if self.stopped:
             return
         self.stopped = True
-        film=getattr(getattr(self.window,'deck',None),'film',None)
-        if film:film.close()
+        film = getattr(getattr(self.window, "deck", None), "film", None)
+        if film:
+            film.close()
         if getattr(self.window, 'orbit_errors', None) is not None:
             self.window.orbit_errors.stop()
         self._transport.stop()

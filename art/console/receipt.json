@@ -85,6 +85,12 @@
       "max_k_rms_80ms_dbfs": -27.6,
       "sha256": "799d2ca7f6d6b2b1d9ed23023227b33ad57a85d5a9535e8a788f74ce8b60f7d4"
     },
+    "hover2": {
+      "seconds": 0.426,
+      "peak_dbtp": -19.01,
+      "max_k_rms_80ms_dbfs": -27.6,
+      "sha256": "170644265dbf1754aeefbdef9d33e78135402176b02df7d6df11e4e8ca74b9a7"
+    },
     "ready": {
       "seconds": 0.884,
       "peak_dbtp": -16.1,

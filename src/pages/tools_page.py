@@ -282,7 +282,8 @@ class ToolCard(QFrame):
 
     def _restore_ready_state(self) -> None:
         definition = self.tool.definition
-        status = "Ready" if self.tool.available else self.tool.unavailable_reason
+        ready = "Preview only" if definition.id == "reset-local-databases" else "Ready"
+        status = ready if self.tool.available else self.tool.unavailable_reason
         set_translatable_text(self.status_label, status)
         state = "ready" if self.tool.available else "missing"
         self.status_label.setProperty("state", state)
@@ -382,9 +383,11 @@ class ToolsPage(QWidget):
         *,
         backend: RuntimeBackend = RuntimeBackend.NATIVE,
         docker_policy: DockerControlPolicy = DockerControlPolicy.CONNECT_ONLY,
+        settings=None,
         compose_file: str | Path | None = None,
     ) -> None:
         super().__init__(parent)
+        self._tool_settings = settings or dict
         self._evejs_root = str(evejs_root or "")
         self._runtime_backend = backend
         self._docker_policy = docker_policy
@@ -578,6 +581,8 @@ class ToolsPage(QWidget):
             docker_policy=self._docker_policy,
             compose_file=self._compose_file,
         )
+        from src.core.lu_seed_tools import cards
+        resolved_tools = cards(resolved_tools, self._tool_settings(), self._evejs_root)
         available = sum(tool.available for tool in resolved_tools)
         set_translatable_text(
             self.available_count_label,

@@ -10,6 +10,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Iterable
 
+from . import reset_preview
 from src.core.runtime.docker_tools import DockerToolAction
 from src.core.service_status import DockerControlPolicy, RuntimeBackend
 
@@ -181,23 +182,14 @@ _SUPPORTED_TOOLS = (
         name="Reset Local Databases",
         category="Data & Content",
         source_folder="DatabaseCreator",
-        description="Preview or remove generated databases and mutable chat state.",
+        description=reset_preview.RISK,
         relative_entrypoint=Path("DatabaseCreator/ResetLocalDatabases.bat"),
         icon="RS",
         accent_role="danger",
         prerequisite_label="Destructive",
         actions=(
             ToolAction(id="preview", label="Preview", arguments=("/whatif",)),
-            ToolAction(
-                id="reset",
-                label="Reset…",
-                risk_level="destructive",
-                confirmation_title="Reset local databases?",
-                confirmation_body=(
-                    "This removes generated local database output and mutable chat "
-                    "runtime state. This action cannot be undone."
-                ),
-            ),
+            ToolAction(id="reset", label="Reset unavailable", risk_level="destructive"),
         ),
     ),
     ToolDefinition(
@@ -448,7 +440,7 @@ def resolve_tools(
         definition = ToolDefinition(
             'linux-maintenance', 'Linux installation and maintenance', 'Client & Setup', 'Linux Setup',
             'Install or prepare EveJS, preview updates, restore backups, retain backups and reseed Market.',
-            Path('.evejs-linux-tools/evejs-linux-update.py'), 'LX', 'client', 'Linux Setup',
+            Path('.evejs-linux-tools/evejs-linux-update.py'), 'LX', 'client', 'Linux Setup v1.19',
             (ToolAction('open', 'Open…'),))
         action = ResolvedToolAction(definition.actions[0], ToolDispatchKind.LINUX_MAINTENANCE)
         return (ResolvedTool(definition, None, True, actions=(action,)), *_unavailable_tools(
@@ -573,7 +565,10 @@ def _resolved_wrapper(
         else ToolDispatchKind.UNAVAILABLE
     )
     actions = tuple(
-        ResolvedToolAction(
+        ResolvedToolAction(action, ToolDispatchKind.UNAVAILABLE, available=False,
+                           unavailable_reason=reset_preview.RISK)
+        if definition.id == reset_preview.TOOL and action.id == "reset"
+        else ResolvedToolAction(
             action,
             dispatch_kind,
             available=available,

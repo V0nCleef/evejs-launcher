@@ -9,11 +9,13 @@ from .translations_eu import UI_PHRASES_BY_LANGUAGE as EU_UI_PHRASES
 from .translations_character_details import TRANSLATIONS as _CHARACTER_TRANSLATIONS
 from .translations_character_order import SOURCE_PHRASES as CHARACTER_ORDER_SOURCE_PHRASES, UI_PHRASES_BY_LANGUAGE as CHARACTER_ORDER_UI_PHRASES
 from .translations_save_migration import SOURCE_PHRASES as SAVE_MIGRATION_SOURCE_PHRASES, UI_PHRASES_BY_LANGUAGE as SAVE_MIGRATION_UI_PHRASES
+from .translations_client_copy_scan import UI_PHRASES_BY_LANGUAGE as CLIENT_COPY_SCAN_UI_PHRASES
 from .translations_feedback import SOURCE_PHRASES as FEEDBACK_SOURCE_PHRASES, UI_PHRASES_BY_LANGUAGE as FEEDBACK_UI_PHRASES
 from .translations_mod_approvals import SOURCE_PHRASES as MOD_APPROVAL_SOURCE_PHRASES, UI_PHRASES_BY_LANGUAGE as MOD_APPROVAL_UI_PHRASES
 from .translations_ja_ko import UI_PHRASES_BY_LANGUAGE as JA_KO_UI_PHRASES
 from .translations_auto_login import UI_PHRASES_BY_LANGUAGE as AUTO_LOGIN_UI_PHRASES
 from .translations_installations import SOURCE_PHRASES as INSTALLATION_SOURCE_PHRASES, UI_PHRASES_BY_LANGUAGE as INSTALLATION_UI_PHRASES
+from .core.reset_preview import SOURCE_PHRASES as RESET_SOURCE_PHRASES, UI_PHRASES_BY_LANGUAGE as RESET_UI_PHRASES
 from .translations_mod_sorting import SOURCE_PHRASES as MOD_SORTING_SOURCE_PHRASES, UI_PHRASES_BY_LANGUAGE as MOD_SORTING_UI_PHRASES
 from .translations_mod_ownership import SOURCE_PHRASES as MOD_OWNERSHIP_SOURCE_PHRASES, UI_PHRASES_BY_LANGUAGE as MOD_OWNERSHIP_UI_PHRASES
 from .translations_runtime_update import SOURCE_PHRASES as RUNTIME_UPDATE_SOURCE_PHRASES, UI_PHRASES_BY_LANGUAGE as RUNTIME_UPDATE_UI_PHRASES
@@ -61,12 +63,16 @@ for _language, _catalog in CHARACTER_ORDER_UI_PHRASES.items():
     UI_PHRASES_BY_LANGUAGE[_language] = {**UI_PHRASES_BY_LANGUAGE[_language], **_catalog}
 for _language, _catalog in SAVE_MIGRATION_UI_PHRASES.items():
     UI_PHRASES_BY_LANGUAGE[_language] = {**UI_PHRASES_BY_LANGUAGE[_language], **_catalog}
+for _language, _catalog in CLIENT_COPY_SCAN_UI_PHRASES.items():
+    UI_PHRASES_BY_LANGUAGE[_language] = {**UI_PHRASES_BY_LANGUAGE[_language], **_catalog}
 for _language, _catalog in CHARACTER_SETUP_UI_PHRASES.items():
     UI_PHRASES_BY_LANGUAGE[_language] = {**UI_PHRASES_BY_LANGUAGE[_language], **_catalog}
 for _language, _catalog in MOD_APPROVAL_UI_PHRASES.items():
     UI_PHRASES_BY_LANGUAGE[_language] = {**UI_PHRASES_BY_LANGUAGE[_language], **_catalog}
 
 for _language, _catalog in INSTALLATION_UI_PHRASES.items():
+    UI_PHRASES_BY_LANGUAGE[_language] = {**UI_PHRASES_BY_LANGUAGE[_language], **_catalog}
+for _language, _catalog in RESET_UI_PHRASES.items():
     UI_PHRASES_BY_LANGUAGE[_language] = {**UI_PHRASES_BY_LANGUAGE[_language], **_catalog}
 for _language, _catalog in MOD_SORTING_UI_PHRASES.items():
     UI_PHRASES_BY_LANGUAGE[_language] = {**UI_PHRASES_BY_LANGUAGE[_language], **_catalog}
@@ -80,18 +86,267 @@ for _language, _catalog in TRAY_UI_PHRASES.items():
 # A few feature catalogs register phrases after the exact-key legacy catalogs
 # load, so those older catalogs can keep enforcing their own source parity.
 SOURCE_PHRASES = tuple(
-    sorted(set(_CANONICAL_SOURCE_PHRASES) | set(AUTO_LOGIN_SOURCE_PHRASES) | set(STARTUP_SCRIPT_SOURCE_PHRASES) | set(SHARED_SETTINGS_SOURCE_PHRASES) | set(CHARACTER_SETUP_SOURCE_PHRASES) | set(MOD_APPROVAL_SOURCE_PHRASES) | set(INSTALLATION_SOURCE_PHRASES) | set(MOD_SORTING_SOURCE_PHRASES) | set(MOD_OWNERSHIP_SOURCE_PHRASES) | set(RUNTIME_UPDATE_SOURCE_PHRASES))
+    sorted(set(_CANONICAL_SOURCE_PHRASES) | set(AUTO_LOGIN_SOURCE_PHRASES) | set(STARTUP_SCRIPT_SOURCE_PHRASES) | set(SHARED_SETTINGS_SOURCE_PHRASES) | set(CHARACTER_SETUP_SOURCE_PHRASES) | set(MOD_APPROVAL_SOURCE_PHRASES) | set(INSTALLATION_SOURCE_PHRASES) | set(RESET_SOURCE_PHRASES) | set(MOD_SORTING_SOURCE_PHRASES) | set(MOD_OWNERSHIP_SOURCE_PHRASES) | set(RUNTIME_UPDATE_SOURCE_PHRASES))
 )
 SOURCE_PHRASES = tuple(sorted(set(SOURCE_PHRASES) | set(TRAY_SOURCE_PHRASES)))
 SOURCE_PHRASES = tuple(sorted(set(SOURCE_PHRASES) | set(DRONE_RECOVERY_SOURCE_PHRASES)))
-SOURCE_PHRASES = tuple(sorted(set(SOURCE_PHRASES) | set(CHARACTER_ORDER_SOURCE_PHRASES)))
-SOURCE_PHRASES = tuple(sorted(set(SOURCE_PHRASES) | set(SAVE_MIGRATION_SOURCE_PHRASES)))
+SOURCE_PHRASES = tuple(sorted(set(SOURCE_PHRASES) | set(CHARACTER_ORDER_SOURCE_PHRASES) | set(SAVE_MIGRATION_SOURCE_PHRASES)))
 for _language, _catalog in FEEDBACK_UI_PHRASES.items():
     UI_PHRASES_BY_LANGUAGE[_language] = {**UI_PHRASES_BY_LANGUAGE[_language], **_catalog}
 SOURCE_PHRASES = tuple(sorted(set(SOURCE_PHRASES) | set(FEEDBACK_SOURCE_PHRASES)))
 SOURCE_PHRASES = (*SOURCE_PHRASES, *('02   Locate the project. Playing requires a copy of the EVE client.', 'Copied EVE client tq folder (required to play)', 'For server-only setup, you can leave the client folder blank.'), "Register mods here")
 for _code, _words in {'de': {'02   Locate the project. Playing requires a copy of the EVE client.': '02   Projekt auswählen. Zum Spielen ist eine Kopie des EVE-Clients nötig.', 'Copied EVE client tq folder (required to play)': 'tq-Ordner der EVE-Client-Kopie (zum Spielen erforderlich)', 'For server-only setup, you can leave the client folder blank.': 'Für den reinen Serverbetrieb kann der Client-Ordner leer bleiben.', 'Register mods here': 'Mods hier registrieren'}, 'nl': {'02   Locate the project. Playing requires a copy of the EVE client.': '02   Kies het project. Om te spelen heb je een kopie van de EVE-client nodig.', 'Copied EVE client tq folder (required to play)': 'tq-map van de gekopieerde EVE-client (nodig om te spelen)', 'For server-only setup, you can leave the client folder blank.': 'Stel je alleen de server in? Laat dan het veld voor de clientmap leeg.', 'Register mods here': 'Mods hier registreren'}, 'fr': {'02   Locate the project. Playing requires a copy of the EVE client.': '02   Sélectionnez le projet. Une copie du client EVE est nécessaire pour jouer.', 'Copied EVE client tq folder (required to play)': 'Dossier tq de la copie du client EVE (requis pour jouer)', 'For server-only setup, you can leave the client folder blank.': 'Si vous configurez uniquement le serveur, vous pouvez laisser ce champ vide.', 'Register mods here': 'Enregistrer les mods ici'}, 'ru': {'02   Locate the project. Playing requires a copy of the EVE client.': '02   Выберите проект. Для игры нужна копия клиента EVE.', 'Copied EVE client tq folder (required to play)': 'Папка tq копии клиента EVE (нужна для игры)', 'For server-only setup, you can leave the client folder blank.': 'Если вы настраиваете только сервер, поле папки клиента можно оставить пустым.', 'Register mods here': 'Зарегистрировать моды здесь'}, 'zh_CN': {'02   Locate the project. Playing requires a copy of the EVE client.': '02   选择项目。游玩需要一份 EVE 客户端副本。', 'Copied EVE client tq folder (required to play)': 'EVE 客户端副本的 tq 文件夹（游玩必需）', 'For server-only setup, you can leave the client folder blank.': '如果只配置服务器，可以将客户端文件夹留空。', 'Register mods here': '在此注册模组'}, 'ja': {'02   Locate the project. Playing requires a copy of the EVE client.': '02   プロジェクトを選択します。プレイには EVE クライアントのコピーが必要です。', 'Copied EVE client tq folder (required to play)': 'コピーした EVE クライアントの tq フォルダー（プレイに必須）', 'For server-only setup, you can leave the client folder blank.': 'サーバーのみを設定する場合、クライアントフォルダーの欄は空白にできます。', 'Register mods here': 'ここで MOD を登録'}, 'ko': {'02   Locate the project. Playing requires a copy of the EVE client.': '02   프로젝트를 선택하세요. 플레이하려면 EVE 클라이언트 사본이 필요합니다.', 'Copied EVE client tq folder (required to play)': '복사한 EVE 클라이언트의 tq 폴더(플레이 필수)', 'For server-only setup, you can leave the client folder blank.': '서버만 설정하려면 클라이언트 폴더를 비워 두어도 됩니다.', 'Register mods here': '여기에 모드 등록'}}.items():
     UI_PHRASES_BY_LANGUAGE[_code] = {**UI_PHRASES_BY_LANGUAGE[_code], **_words}
+_EXIT_MESSAGES = {
+    "en": [
+        "Restart Server Error",
+        "Service Startup Failed",
+        "The Game process changed during restart checks. Review Home and retry.",
+        "Game service exited before readiness (code {exit_code}).",
+        "Game service exited with code {exit_code} before graceful shutdown.",
+        "Game service exited with code {exit_code} during graceful shutdown."
+    ],
+    "nl": [
+        "Herstarten van server mislukt",
+        "Service starten mislukt",
+        "Het spelproces is gewijzigd tijdens de controles. Controleer het beginscherm en probeer opnieuw.",
+        "De spelserver is gestopt voordat deze klaar was (code {exit_code}).",
+        "De spelserver is vóór het afsluiten gestopt met code {exit_code}.",
+        "De spelserver is tijdens het afsluiten gestopt met code {exit_code}."
+    ],
+    "de": [
+        "Serverneustart fehlgeschlagen",
+        "Dienststart fehlgeschlagen",
+        "Der Spielprozess hat sich während der Prüfung geändert. Prüfe die Startseite und versuche es erneut.",
+        "Der Spielserver wurde vor der Betriebsbereitschaft beendet (Code {exit_code}).",
+        "Der Spielserver wurde vor dem Herunterfahren mit Code {exit_code} beendet.",
+        "Der Spielserver wurde beim Herunterfahren mit Code {exit_code} beendet."
+    ],
+    "fr": [
+        "Échec du redémarrage du serveur",
+        "Échec du démarrage du service",
+        "Le processus de jeu a changé pendant les vérifications. Consultez l’accueil et réessayez.",
+        "Le serveur de jeu s’est arrêté avant d’être prêt (code {exit_code}).",
+        "Le serveur de jeu s’est arrêté avant la demande d’arrêt (code {exit_code}).",
+        "Le serveur de jeu a quitté la procédure d’arrêt avec le code {exit_code}."
+    ],
+    "ru": [
+        "Ошибка перезапуска сервера",
+        "Ошибка запуска службы",
+        "Процесс игры изменился во время проверки. Проверьте состояние на главной странице и повторите попытку.",
+        "Сервер игры завершил работу до готовности (код {exit_code}).",
+        "Сервер игры завершил работу до начала штатной остановки (код {exit_code}).",
+        "Сервер игры завершил работу во время штатной остановки (код {exit_code})."
+    ],
+    "zh_CN": [
+        "服务器重启失败",
+        "服务启动失败",
+        "重启检查期间游戏进程已发生变化。请查看主页后重试。",
+        "游戏服务器在就绪前已退出（代码 {exit_code}）。",
+        "游戏服务器在正常关闭流程开始前已退出（代码 {exit_code}）。",
+        "游戏服务器在正常关闭过程中退出（代码 {exit_code}）。"
+    ],
+    "ja": [
+        "サーバーの再起動に失敗",
+        "サービスの起動に失敗",
+        "再起動の確認中にゲームのプロセスが変わりました。ホームで状態を確認し、もう一度お試しください。",
+        "ゲームサーバーが起動完了前に終了しました（コード {exit_code}）。",
+        "ゲームサーバーが通常の停止処理を開始する前に終了しました（コード {exit_code}）。",
+        "ゲームサーバーが通常の停止処理中に終了しました（コード {exit_code}）。"
+    ],
+    "ko": [
+        "서버 재시작 실패",
+        "서비스 시작 실패",
+        "재시작 확인 중 게임 프로세스가 변경되었습니다. 홈에서 상태를 확인한 후 다시 시도하세요.",
+        "게임 서버가 준비되기 전에 종료되었습니다(코드 {exit_code}).",
+        "게임 서버가 정상 종료 절차 전에 종료되었습니다(코드 {exit_code}).",
+        "게임 서버가 정상 종료 절차 중에 종료되었습니다(코드 {exit_code})."
+    ]
+}
+_EXIT_TEMPLATES = frozenset(_EXIT_MESSAGES["en"][3:])
+SOURCE_PHRASES = tuple(sorted(set(SOURCE_PHRASES).union(_EXIT_MESSAGES["en"])))
+for _code, _lines in _EXIT_MESSAGES.items():
+    if _code != "en":
+        UI_PHRASES_BY_LANGUAGE[_code].update(zip(_EXIT_MESSAGES["en"], _lines, strict=True))
+_MOD_SELECTION_CHANGED = {
+    "en": "The selected installation, service or mod changed. Refresh Mods and try again.",
+    "nl": "De gekozen installatie, service of mod is gewijzigd. Vernieuw Mods en probeer het opnieuw.",
+    "de": "Die gewählte Installation, der Dienst oder die Mod hat sich geändert. Aktualisiere die Mods und versuche es erneut.",
+    "fr": "L’installation, le service ou le mod a changé. Actualisez les mods et réessayez.",
+    "ru": "Установка, служба или мод изменились. Обновите список модов и повторите попытку.",
+    "zh_CN": "所选的安装、服务或模组已更改。请刷新模组列表后重试。",
+    "ja": "インストール先、サービス、またはModが変更されました。Mod一覧を更新してやり直してください。",
+    "ko": "선택한 설치 경로, 서비스 또는 모드가 변경되었습니다. 모드 목록을 새로 고친 후 다시 시도하세요."
+}
+SOURCE_PHRASES = (*SOURCE_PHRASES, _MOD_SELECTION_CHANGED["en"])
+for _code, _line in _MOD_SELECTION_CHANGED.items():
+    if _code != "en":
+        UI_PHRASES_BY_LANGUAGE[_code][_MOD_SELECTION_CHANGED["en"]] = _line
+_CHARACTER_RECOVERY = {'en': ('The launcher could not verify the save. Keep Game and Market stopped and review the backup before '
+        'restarting.',
+        'The original save was preserved.'),
+ 'nl': ('De launcher kon de spelgegevens niet controleren. Houd Game en Market gestopt en controleer de '
+        'back-up voordat je opnieuw start.',
+        'De oorspronkelijke spelgegevens zijn behouden.'),
+ 'de': ('Der Spielstand konnte nicht überprüft werden. Lass Game und Market gestoppt und prüfe vor dem '
+        'Neustart die Sicherung.',
+        'Der ursprüngliche Spielstand blieb erhalten.'),
+ 'fr': ('Impossible de vérifier la sauvegarde. Laissez Game et Market à l’arrêt et vérifiez la copie de '
+        'secours avant de redémarrer.',
+        'La sauvegarde d’origine a été conservée.'),
+ 'ru': ('Не удалось проверить сохранение. Не запускайте Game и Market, пока не проверите резервную копию.',
+        'Исходное сохранение осталось без изменений.'),
+ 'ja': ('セーブデータを確認できませんでした。Game と Market を停止したままにし、再起動前にバックアップを確認してください。', '元のセーブデータは保持されています。'),
+ 'zh_CN': ('无法验证存档。请保持 Game 和 Market 停止运行，并在重新启动前检查备份。', '已保留原始存档。'),
+ 'ko': ('저장 데이터를 확인할 수 없습니다. Game과 Market을 중지한 상태로 두고 다시 시작하기 전에 백업을 확인하세요.', '기존 저장 데이터가 유지되었습니다.')}
+SOURCE_PHRASES = (*SOURCE_PHRASES, *_CHARACTER_RECOVERY["en"])
+for _code, _lines in _CHARACTER_RECOVERY.items():
+    if _code != "en":
+        UI_PHRASES_BY_LANGUAGE[_code].update(zip(_CHARACTER_RECOVERY["en"], _lines, strict=True))
+_PILOT_INTENT = {'en': ('The playthrough changed. Close this window and start again.',
+        'Offline character changes are unavailable for this server build.',
+        'The playthrough changed during the operation. Check the original playthrough before trying again.',
+        'UNAVAILABLE',
+        'This server build requires in-game creation.'),
+ 'nl': ('De spelwereld is gewijzigd. Sluit dit venster en probeer het opnieuw.',
+        'Offline personagebeheer is niet beschikbaar voor deze serverversie.',
+        'De spelwereld is tijdens de bewerking gewijzigd. Controleer de oorspronkelijke spelwereld voordat je '
+        'het opnieuw probeert.',
+        'NIET BESCHIKBAAR',
+        'Maak je personage in het spel.'),
+ 'de': ('Der Spielstand hat sich geändert. Schließe dieses Fenster und versuche es erneut.',
+        'Diese Serverversion unterstützt keine Offline-Änderungen an Charakteren.',
+        'Der Spielstand hat sich während des Vorgangs geändert. Prüfe vor einem erneuten Versuch den '
+        'ursprünglichen Spielstand.',
+        'NICHT VERFÜGBAR',
+        'Erstelle deinen Charakter im Spiel.'),
+ 'fr': ('La partie a changé. Fermez cette fenêtre et réessayez.',
+        'Cette version du serveur ne permet pas de modifier les personnages hors ligne.',
+        'La partie a changé pendant l’opération. Vérifiez la partie d’origine avant de réessayer.',
+        'INDISPONIBLE',
+        'Créez le personnage en jeu.'),
+ 'ru': ('Мир изменился. Закройте это окно и попробуйте снова.',
+        'Эта версия сервера не поддерживает изменение персонажей вне игры.',
+        'Мир изменился во время операции. Перед повторной попыткой проверьте исходный мир.',
+        'НЕДОСТУПНО',
+        'Создайте персонажа в игре.'),
+ 'ja': ('プレイ環境が変わりました。この画面を閉じて、やり直してください。',
+        'このサーバーバージョンでは、キャラクターをオフラインで変更できません。',
+        '操作中にプレイ環境が変わりました。再試行の前に元の環境を確認してください。',
+        '利用不可',
+        'ゲーム内で作成してください。'),
+ 'zh_CN': ('存档已切换。请关闭此窗口后重试。', '此服务器版本不支持离线更改角色。', '操作期间存档已切换。请先检查原存档，再重试。', '暂不可用', '请在游戏中创建角色。'),
+ 'ko': ('플레이 환경이 변경되었습니다. 이 창을 닫고 다시 시도하세요.',
+        '이 서버 버전에서는 오프라인으로 캐릭터를 변경할 수 없습니다.',
+        '작업 중 플레이 환경이 변경되었습니다. 다시 시도하기 전에 기존 플레이 환경을 확인하세요.',
+        '사용 불가',
+        '게임에서 캐릭터를 만드세요.')}
+SOURCE_PHRASES = (*SOURCE_PHRASES, *_PILOT_INTENT["en"])
+for _code, _lines in _PILOT_INTENT.items():
+    if _code != "en":
+        UI_PHRASES_BY_LANGUAGE[_code].update(zip(_PILOT_INTENT["en"], _lines, strict=True))
+_SAVE_RECOVERY = {'en': ('A save restore was interrupted. Keep Game and Market stopped. Open Saves and select Restore from File to '
+        'recover the previous save.',
+        'Recover previous save…',
+        'Recover interrupted restore?',
+        'Restore the Game, Market, portraits and skins from the automatic backup taken before the interruption?',
+        'Keep Game and Market stopped. Cancel leaves this playthrough locked.',
+        'Previous save recovered.',
+        'Checking the original backup and the selected playthrough…',
+        'Recovering the previous playthrough…',
+        'Recovery could not be verified. Keep both services stopped and preserve the backup.',
+        'This playthrough changed. Check your selection and try again.'),
+ 'nl': ('Het herstellen is onderbroken. Laat Game en Market uitgeschakeld. Kies onder Opgeslagen spellen de optie '
+        'Herstellen uit bestand om de vorige versie terug te zetten.',
+        'Vorig spel herstellen…',
+        'Onderbroken herstel hervatten?',
+        'Game, Market, portretten en skins terugzetten uit de automatische back-up van vóór de onderbreking?',
+        'Laat Game en Market uitgeschakeld. Bij annuleren blijft dit spel vergrendeld.',
+        'Vorig spel hersteld.',
+        'De oorspronkelijke back-up en het gekozen spel worden gecontroleerd…',
+        'Het vorige spel wordt hersteld…',
+        'Herstel kon niet worden bevestigd. Laat beide diensten uitgeschakeld en bewaar de back-up.',
+        'Dit spel is gewijzigd. Controleer je keuze en probeer het opnieuw.'),
+ 'de': ('Die Wiederherstellung wurde unterbrochen. Lass Game und Market gestoppt. Wähle unter Spielstände die '
+        'Wiederherstellung aus einer Datei.',
+        'Vorigen Spielstand wiederherstellen…',
+        'Unterbrochene Wiederherstellung fortsetzen?',
+        'Game, Market, Porträts und Skins aus der automatischen Sicherung vor der Unterbrechung wiederherstellen?',
+        'Lass Game und Market gestoppt. Bei Abbruch bleibt dieser Spielstand gesperrt.',
+        'Voriger Spielstand wiederhergestellt.',
+        'Sicherung und gewählten Spielstand prüfen…',
+        'Vorigen Spielstand wiederherstellen…',
+        'Die Wiederherstellung konnte nicht bestätigt werden. Lass beide Dienste gestoppt und bewahre die '
+        'Sicherung auf.',
+        'Dieser Spielstand hat sich geändert. Prüfe deine Auswahl und versuche es erneut.'),
+ 'fr': ('Restauration interrompue. Laissez Game et Market à l’arrêt. Dans Sauvegardes, choisissez la restauration '
+        'depuis un fichier.',
+        'Récupérer la sauvegarde précédente…',
+        'Récupérer la partie après l’interruption ?',
+        'Restaurer Game, Market, les portraits et les apparences à partir de la sauvegarde automatique effectuée '
+        'avant l’interruption ?',
+        'Laissez Game et Market à l’arrêt. Si vous annulez, cette partie restera verrouillée.',
+        'Partie précédente récupérée.',
+        'Vérification de la sauvegarde et de la partie sélectionnée…',
+        'Récupération de la partie précédente…',
+        'La récupération n’a pas pu être vérifiée. Laissez les deux services à l’arrêt et conservez la '
+        'sauvegarde.',
+        'Cette partie a changé. Vérifiez votre sélection et réessayez.'),
+ 'ru': ('Восстановление прервано. Не запускайте Game и Market. В разделе сохранений выберите восстановление из '
+        'файла.',
+        'Вернуть предыдущее сохранение…',
+        'Восстановить игру после прерывания?',
+        'Восстановить Game, Market, портреты и облики из автоматической резервной копии, созданной до прерывания?',
+        'Не запускайте Game и Market. При отмене эта игра останется заблокированной.',
+        'Предыдущее сохранение восстановлено.',
+        'Проверка резервной копии и выбранной игры…',
+        'Восстановление предыдущей игры…',
+        'Не удалось проверить восстановление. Не запускайте обе службы и сохраните резервную копию.',
+        'Эта игра изменилась. Проверьте выбор и повторите попытку.'),
+ 'ja': ('復元が中断されました。Game と Market を停止したまま、セーブ画面でファイルからの復元を選択してください。',
+        '以前のセーブを復元…',
+        '中断前の状態に復元しますか？',
+        '中断前の自動バックアップから Game、Market、ポートレート、スキンを復元しますか？',
+        'Game と Market は停止したままにしてください。キャンセルすると、このプレイデータはロックされたままになります。',
+        '以前のセーブを復元しました。',
+        '元のバックアップと選択したプレイデータを確認しています…',
+        '以前のプレイデータを復元しています…',
+        '復元を確認できませんでした。両方のサービスを停止したまま、バックアップを保管してください。',
+        'プレイデータが変更されました。選択を確認して再試行してください。'),
+ 'zh_CN': ('恢复已中断。请保持 Game 和 Market 停止运行，并在存档页面选择从文件恢复。',
+           '恢复之前的存档…',
+           '恢复中断前的存档？',
+           '要从中断前创建的自动备份中恢复 Game、Market、头像和涂装吗？',
+           '请保持 Game 和 Market 停止运行。取消后，此存档将保持锁定。',
+           '已恢复之前的存档。',
+           '正在检查原始备份和所选存档…',
+           '正在恢复之前的存档…',
+           '无法验证恢复结果。请保持两个服务停止运行并保留备份。',
+           '此存档已更改。请检查选择并重试。'),
+ 'ko': ('복원이 중단되었습니다. Game과 Market을 중지한 상태로 유지하고 저장 화면에서 파일 복원을 선택하세요.',
+        '이전 저장 데이터 복구…',
+        '중단 전 상태로 복구할까요?',
+        '중단 전에 만든 자동 백업에서 Game, Market, 초상화 및 스킨을 복구할까요?',
+        'Game과 Market을 중지한 상태로 유지하세요. 취소하면 이 플레이 기록은 잠긴 상태로 유지됩니다.',
+        '이전 저장 데이터를 복구했습니다.',
+        '원본 백업과 선택한 플레이 기록 확인 중…',
+        '이전 플레이 기록 복구 중…',
+        '복구 결과를 확인하지 못했습니다. 두 서비스를 중지한 상태로 유지하고 백업을 보관하세요.',
+        '플레이 기록이 변경되었습니다. 선택한 항목을 확인하고 다시 시도하세요.')}
+SOURCE_PHRASES = (*SOURCE_PHRASES, *_SAVE_RECOVERY["en"])
+for _code, _lines in _SAVE_RECOVERY.items():
+    if _code != "en":
+        UI_PHRASES_BY_LANGUAGE[_code].update(zip(_SAVE_RECOVERY["en"], _lines, strict=True))
+_ARCHIVE_HINT = {'en': 'These files are for EveJS Classic. For Living Universe, open the Living Universe tab to update or roll back the world and its Market.', 'nl': 'Deze bestanden zijn voor EveJS Classic. Open het tabblad Living Universe om de spelwereld en de markt bij te werken of terug te zetten.', 'de': 'Diese Dateien sind für EveJS Classic. Im Tab Living Universe kannst du die Spielwelt und den Markt aktualisieren oder zurücksetzen.', 'fr': 'Ces fichiers sont destinés à EveJS Classic. Dans l’onglet Living Universe, vous pouvez mettre à jour le monde et son marché ou revenir à la version précédente.', 'ru': 'Эти файлы предназначены для EveJS Classic. На вкладке Living Universe можно обновить мир и рынок или откатить их до предыдущей версии.', 'ja': 'これらのファイルは EveJS Classic 用です。Living Universe のワールドとマーケットを更新したり以前のバージョンに戻したりするには、Living Universe タブを開いてください。', 'zh_CN': '这些文件仅适用于 EveJS Classic。要更新或回滚 Living Universe 的世界及市场，请打开 Living Universe 选项卡。', 'ko': '이 파일은 EveJS Classic용입니다. Living Universe의 월드와 시장을 업데이트하거나 이전 버전으로 되돌리려면 Living Universe 탭을 여세요.'}
+SOURCE_PHRASES = (*SOURCE_PHRASES, _ARCHIVE_HINT["en"])
+for _code, _line in _ARCHIVE_HINT.items():
+    if _code != "en":
+        UI_PHRASES_BY_LANGUAGE[_code][_ARCHIVE_HINT["en"]] = _line
+_OLD_RESTORE = [('Review older restore', 'Ältere Wiederherstellung prüfen', 'Eerdere herstelpoging controleren', 'Vérifier l’ancienne restauration', 'Проверить предыдущее восстановление', '检查早期恢复操作', '以前の復元を確認', '이전 복원 검토'), ('Select the original save backup', 'Ursprüngliche Sicherung auswählen', 'Oorspronkelijke back-up kiezen', 'Choisir la sauvegarde d’origine', 'Выберите исходную резервную копию', '选择原始存档备份', '元のセーブデータのバックアップを選択', '원래 저장 백업 선택'), ('The files differ. Select the original backup ZIP to verify what changed. This check leaves your save untouched.', 'Die Dateien unterscheiden sich. Wähle die ursprüngliche ZIP-Sicherung zum Vergleich. Der Spielstand bleibt unverändert.', 'De bestanden verschillen. Selecteer de oorspronkelijke back-up als ZIP om de verschillen te controleren. Je spel blijft ongewijzigd.', 'Les fichiers diffèrent. Choisissez le ZIP d’origine pour vérifier les différences sans modifier votre partie.', 'Файлы отличаются. Выберите исходный ZIP-архив для проверки. Сохранение не изменится.', '文件不同。请选择原始 ZIP 备份来检查差异。检查不会更改存档。', 'ファイルが異なります。元の ZIP バックアップを選択して差分を確認してください。セーブデータは変更されません。', '파일이 다릅니다. 원본 ZIP 백업을 선택해 차이를 확인하세요. 확인 중에 저장 데이터는 변경되지 않습니다.'), ('The files already match the previous save. Clear the warning without replacing any save files?', 'Die Dateien stimmen mit dem früheren Spielstand überein. Warnung aufheben, ohne Dateien zu ersetzen?', 'De bestanden komen overeen met het eerdere spel. Waarschuwing wissen zonder bestanden te vervangen?', 'Les fichiers correspondent déjà à la sauvegarde précédente. Effacer l’avertissement sans remplacer les fichiers ?', 'Файлы совпадают с предыдущим сохранением. Убрать предупреждение без замены файлов?', '文件与之前的存档一致。要清除警告并保留现有文件吗？', 'ファイルは以前のセーブデータと一致しています。ファイルを置き換えずに警告を解除しますか？', '파일이 이전 저장 데이터와 일치합니다. 파일을 교체하지 않고 경고를 해제할까요?'), ('Restore the previous Game, Market, portraits and skins? A copy of the interrupted save will be kept.', 'Vorheriges Spiel, Markt, Porträts und Skins wiederherstellen? Eine Kopie des unterbrochenen Spielstands bleibt erhalten.', 'Het vorige spel, de markt, portretten en skins herstellen? We bewaren een kopie van het onderbroken spel.', 'Restaurer le jeu, le marché, les portraits et les apparences précédents ? Une copie de la partie interrompue sera conservée.', 'Восстановить прежнюю игру, рынок, портреты и облики? Копия прерванного сохранения останется на диске.', '要恢复之前的游戏、市场、肖像和涂装吗？将保留一份中断时的存档副本。', '以前のゲーム、マーケット、ポートレート、スキンを復元しますか？中断時のセーブデータのコピーは保持されます。', '이전 게임, 시장, 초상화 및 스킨을 복원할까요? 중단된 저장 데이터의 사본이 유지됩니다.'), ('This older restore needs review. Keep Game and Market stopped. Preserve the save folder and backups.', 'Diese frühere Wiederherstellung muss geprüft werden. Spiel und Markt nicht starten. Spielstandordner und Sicherungen aufbewahren.', 'Deze eerdere herstelpoging moet worden gecontroleerd. Laat Game en Market uitgeschakeld. Bewaar de map met spelgegevens en de back-ups.', 'Cette ancienne restauration doit être vérifiée. Laissez le jeu et le marché à l’arrêt. Conservez le dossier de sauvegarde et les copies.', 'Проверьте предыдущее восстановление. Не запускайте игру и рынок. Сохраните папку с игрой и резервные копии.', '需要检查早期恢复操作。请勿启动游戏和市场。请保留存档文件夹及备份。', '以前の復元を確認する必要があります。ゲームとマーケットを停止したまま、セーブフォルダーとバックアップを保管してください。', '이전 복원을 확인해야 합니다. 게임과 시장은 계속 중지하고 저장 폴더와 백업을 보관하세요.')]
+SOURCE_PHRASES = (*SOURCE_PHRASES, *(_row[0] for _row in _OLD_RESTORE))
+for _row in _OLD_RESTORE:
+    for _locale, _label in zip(("de", "nl", "fr", "ru", "zh_CN", "ja", "ko"), _row[1:]):
+        UI_PHRASES_BY_LANGUAGE[_locale][_row[0]] = _label
 SOURCE_PHRASE_SET = frozenset(SOURCE_PHRASES)
 
 
@@ -902,6 +1157,9 @@ def _template_match(source_template: str, text: str) -> dict[str, str] | None:
     if pattern is None:
         return None
     rendered = pattern.fullmatch(text)
+    if (rendered is not None and source_template in _EXIT_TEMPLATES
+            and not re.fullmatch(r"-?[0-9]{1,10}", rendered.group("exit_code"))):
+        return None
     return rendered.groupdict() if rendered is not None else None
 
 

@@ -18,7 +18,8 @@ from .pilot_transaction import need,KEYS
 
 def folder():
     from .. import config
-    return plain(config.CONFIG_DIR/'character-hangar')
+    from .edition_saves import hangar_home
+    return plain(hangar_home()/'character-hangar')
 
 
 def _path(name):
@@ -165,7 +166,7 @@ def _resolve(db,store,backup,record):
 
 def recover(entries,base,record):
     need(len(entries)==1,'Invalid Hangar recovery record.')
-    with tx.locked_worlds(*entries) as (stores,ids,_), _catalog(write=True) as db:
+    with tx.locked_worlds(*entries,template=record.get('storing') is False) as (stores,ids,_), _catalog(write=True) as db:
         need(ids==record['identities'],"The original playthrough is needed to recover this transfer.")
         return _resolve(db,stores[0],base,record)
 
@@ -195,7 +196,17 @@ def _prepare(db,entry,pilots,storing,version,identity,work,market):
                 slot=p.slot
                 d,blob,photo,seal=_get(db,slot)
                 need(hmac.compare_digest(p.seal,seal) and d['origin_version']==p.version,'This stored pilot changed. Refresh and retry.')
-                info=capsule.restore(work,market,blob,version=version)
+                from .edition_saves import living
+                lu=living(entry["settings"])
+                if lu:
+                    from . import pilot_template
+                    need(type(d.get("redesign")) is bool and not d.get("orders_b64")
+                         and d.get("origin")==("New appearance" if d["redesign"] else "Template"),
+                         "For Living Universe, choose Use as template to create a new pilot with a unique ID. Orders stay in the original world.")
+                    body=pilot_template._validated(blob)
+                    need(all(view in ("characters","skills","walletAuthorityState","items")
+                             for view,_,_ in body["rows"]), "Choose a fresh template without mail or orders.")
+                info=capsule.restore(work,market,blob,version=version,lu_template=lu)
                 if d.get('orders_b64'):
                     from .copy_modes import apply_orders
                     info['orders']=apply_orders(d,work,market,version,batch)
@@ -212,7 +223,7 @@ def process(entry,pilots,*,storing,approved=None,progress=lambda _:None,checkpoi
     need(type(storing) is bool and pilots and len({p.char_id for p in pilots})==len(pilots),'Choose distinct pilots.')
     need(not tx.pending(),'Restart the launcher before moving another pilot.')
     progress('Checking playthrough and Character Hangar…')
-    with tx.locked_worlds(entry) as (stores,ids,versions):
+    with tx.locked_worlds(entry,template=not storing) as (stores,ids,versions):
         store=stores[0]
         parent=tx.area()
         parent.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -233,6 +244,8 @@ def process(entry,pilots,*,storing,approved=None,progress=lambda _:None,checkpoi
                 need(db is not None,'The Character Hangar is empty.')
                 paired=not storing and any(_get(db,p.slot)[0].get('orders_b64') for p in pilots)
                 if paired:
+                    from .edition_saves import living
+                    need(not living(entry["settings"]), "Living Universe accepts new templates without market orders only.")
                     from .market_transaction import _stock_mods
                     _stock_mods(Path(entry['settings']['evejs_root']))
                     tx.checked_copy(old/'market',working/'market')

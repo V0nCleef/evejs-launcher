@@ -137,7 +137,7 @@ class Editor(Panel):
     def appearance(self,on):
         if on or self.original.isNull():self.avatar.setText("?")
         else:self.avatar.setPixmap(self.original.scaledToWidth(64,Qt.TransformationMode.SmoothTransformation))
-        self.help.setText("Your new name stays. Launch this pilot in EVE to create their appearance and save a new portrait." if on else "Keep the original appearance. Enable redesign to start fresh on first login.")
+        self.help.setText("On first launch, choose this pilot in EVE and save their new appearance. Auto-login can enter the game after that." if on else "Keep the original appearance. Enable redesign to start fresh on first login.")
 
     def validate(self):
         name=self.name.text().strip()

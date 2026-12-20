@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
+import os
 import shutil
 import ssl
 from urllib.error import URLError
@@ -241,6 +242,19 @@ def run_maintenance(request: LinuxMaintenanceRequest) -> str:
             locks.enter_context(acquire_mod_lifecycle_lease(request.root))
             locks.enter_context(client_launch_lock(timeout_seconds=1))
         # Revalidate after acquiring both locks, including the final live check.
+        from .lu_linux_native import has_binding, build_lu_market
+        if request.action is LinuxMaintenanceAction.RESEED_MARKET:
+            from .lu_seed_tools import held, message
+            if held({}, request.root):
+                raise LinuxSetupError(message())
+        if has_binding(request.root):
+            if request.action is not LinuxMaintenanceAction.BUILD_MARKET:
+                raise LinuxSetupError("Use Living Universe maintenance for this installation.")
+            assert_maintenance_stopped(request)
+            from .lu_installation import setup_environment
+            installation = LinuxInstallation.load(request.root)
+            build_lu_market(installation, setup_environment(installation.root, installation.server_environment()))
+            return "Living Universe Market rebuilt and verified."
         command, root = maintenance_command(request)
         assert_maintenance_stopped(request)
         if request.action is LinuxMaintenanceAction.BUILD_MARKET:
@@ -287,6 +301,9 @@ def installer_command(setup_folder: Path, request: LinuxSetupRequest = LinuxSetu
         if request.root is None or not request.root.is_absolute():
             raise LinuxSetupError('Select the existing EveJS installation first.')
         root = request.root.resolve(strict=True)
+        from .lu_linux_native import has_binding
+        if has_binding(root):
+            raise LinuxSetupError("Use Living Universe maintenance for this installation.")
         if not (root / 'server/index.js').is_file() or not (root / 'config/version.json').is_file():
             raise LinuxSetupError('The selected folder is not an EveJS installation.')
         if (root / '.evejs-linux.conf').exists():

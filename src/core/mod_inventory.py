@@ -47,9 +47,10 @@ class ModInventory:
     registry_conflict: bool = False
     registry_repair_preview: RegistryRepairPreview | None = None
     registry_repair_error: str = ""
+    preload_reviews: dict = field(default_factory=dict)
 
 
-def load_mod_inventory(root: str) -> ModInventory:
+def load_mod_inventory(root: str, *, selected_lu: bool = False) -> ModInventory:
     if not root.strip() or not Path(root).is_dir():
         return ModInventory(root)
     mods = scan_mods(root)
@@ -149,11 +150,14 @@ def load_mod_inventory(root: str) -> ModInventory:
             pass
         except ModManagementError as exc:
             errors[key] = str(exc)
+    from .mod_preload_review import inspect_preload, review_subject
+    reviews = {folder_key(m): review for m in mods if m.valid
+               and (review := inspect_preload(review_subject(m), selected_lu=selected_lu)) is not None}
     return ModInventory(root, tuple(mods), state, state_error, management, errors,
                         local, frozenset(removable), quarantined, registry_error, pending, update_pending,
                         evejs_version, relocation_preview, moved_mod_notice=moved_mod_notice,
                         registry_conflict=registry_conflict, registry_repair_preview=registry_repair_preview,
-                        registry_repair_error=registry_repair_error)
+                        registry_repair_error=registry_repair_error, preload_reviews=reviews)
 
 
 def _moved_mod_notice(root: str, records, mods) -> str:

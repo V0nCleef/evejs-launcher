@@ -163,6 +163,9 @@ class Sources(QObject):
         install_messages()
         import playthrough_error_sources, update_error_sources
         self.adapters = [playthrough_error_sources, update_error_sources]
+        if hasattr(w, '_lu_page'):
+            import lu_error_sources
+            self.adapters.append(lu_error_sources)
         for adapter in self.adapters:
             adapter.install(center)
         self.mod_operations()

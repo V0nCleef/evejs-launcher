@@ -199,13 +199,13 @@ def describe(capsule: bytes) -> dict:
 
 
 @_safe
-def store(game: Path, market: Path, *, version: str, pilot_id: int, account_id: int) -> tuple[dict, bytes]:
+def store(game: Path, market: Path, *, version: str, pilot_id: int, account_id: int, lu_template=False) -> tuple[dict, bytes]:
     _check(version in mapping.GAME and mapping._positive(pilot_id) and mapping._positive(account_id),
            "Select an existing pilot and account in a supported playthrough.")
     with ExitStack() as stack:
         game, market = mapping._paths(game, market)
-        source = mapping._open(stack, game, writer=True, version=version)
-        book = mapping._open(stack, market, market=True)
+        source = mapping._open(stack, game, writer=True, version=version, lu_template=lu_template)
+        book = mapping._open(stack, market, market=True, lu_template=lu_template)
         account = source.execute(f"SELECT {_LOGIN} FROM login_accounts WHERE account_id=?", (account_id,)).fetchone()
         _check(account, "The selected account is missing.")
         stage = _empty(stack, source, account, account_id)
@@ -226,15 +226,15 @@ def store(game: Path, market: Path, *, version: str, pilot_id: int, account_id: 
 
 
 @_safe
-def restore(game: Path, market: Path, capsule: bytes, *, version: str) -> dict:
+def restore(game: Path, market: Path, capsule: bytes, *, version: str, lu_template=False) -> dict:
     _check(version in mapping.GAME, "Select a supported destination playthrough.")
     body = _read(capsule)
     d = body["details"]
     origin, owner, pilot = d["origin_version"], d["source_account_id"], d["pilot_id"]
     with ExitStack() as stack:
         game, market = mapping._paths(game, market)
-        dest = mapping._open(stack, game, writer=True, version=version)
-        book = mapping._open(stack, market, market=True)
+        dest = mapping._open(stack, game, writer=True, version=version, lu_template=lu_template)
+        book = mapping._open(stack, market, market=True, lu_template=lu_template)
         matches = [row for row in dest.execute(f"SELECT {_LOGIN} FROM login_accounts")
                    if _identity(row) == body["identity"]]
         _check(len(matches) == 1, "Use the same existing login with identical privileges in the destination.")

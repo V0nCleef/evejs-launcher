@@ -5,12 +5,13 @@ creates the MainWindow, and enters the Qt event loop.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 import json
 import os
 import sys
 import threading
 import traceback
-from contextlib import nullcontext
 from pathlib import Path
 
 # ── Suppress noisy Qt DPI warning on Windows (must precede QApplication) ──
@@ -70,14 +71,18 @@ def _prefer_portal_file_dialogs() -> None:
         from PyQt6.QtDBus import QDBusConnection
 
         bus = QDBusConnection.sessionBus()
-        iface = bus.interface()
+        iface = bus.interface() if bus.isConnected() else None
+        if iface is None:
+            return
         name = "org.freedesktop.portal.Desktop"
-        if iface is not None and (
-            iface.isServiceRegistered(name).value()
-            or name in iface.activatableServiceNames().value()
-        ):
+        registered = iface.isServiceRegistered(name)
+        available = registered.isValid() and registered.value()
+        if not available:
+            activatable = iface.activatableServiceNames()
+            available = activatable.isValid() and name in activatable.value()
+        if available:
             os.environ["QT_QPA_PLATFORMTHEME"] = "xdgdesktopportal"
-    except (ImportError, RuntimeError, TypeError):
+    except (ImportError, RuntimeError, TypeError, ValueError):
         pass  # The Qt dialog remains available without D-Bus.
 
 
@@ -164,7 +169,10 @@ def _focus_dialog(dialog) -> None:
     dialog.activateWindow()
 
 
-def main() -> int:
+def main(
+    *, window_factory=None, first_run_setup=True, window_ready=None, window_finished=None,
+    prepare_settings=None, single_instance=True,
+) -> int:
     if any(flag in sys.argv[1:] for flag in (
         "--collect-roster-diagnostics", "--list-roster-diagnostic-targets",
     )):
@@ -200,40 +208,71 @@ def main() -> int:
     app.setOrganizationName("NousResearch")
 
     instance_context = nullcontext()
-    if handoff is None and headless is None and runtime_check is None:
-        from src.config import CONFIG_DIR
+    if linux_startup is not None or (
+        single_instance and handoff is None and headless is None and runtime_check is None
+    ):
+        from src.core.host import config_directory
         from orbit_app import connected_instance as LauncherInstance
 
-        instance_context = LauncherInstance(CONFIG_DIR, activate_existing=linux_startup is None)
+        instance_context = LauncherInstance(config_directory(), activate_existing=linux_startup is None)
     with instance_context as instance:
         if instance is not None and not instance.primary:
-            # The Linux update agent needs a new process to complete its handshake.
+            # A Linux update candidate has to start and complete its own handshake.
             return int(linux_startup is not None)
-        return _run_ui(app, handoff, linux_startup, headless, runtime_check, instance)
+        # Apply dark palette before any widget is constructed.
+        app.setPalette(_build_palette())
+
+        # Load fonts + build QSS theme and apply globally.
+        fonts = _load_fonts()
+        try:
+            app.setStyleSheet(theme.build_qss(fonts))
+        except Exception:
+            # QSS failure shouldn't prevent the app from starting.
+            pass
+
+        if prepare_settings is not None and not prepare_settings():
+            return 1
+        return _run_ui(
+            app, handoff, linux_startup, headless, runtime_check, instance,
+            window_factory=window_factory, first_run_setup=first_run_setup,
+            window_ready=window_ready, window_finished=window_finished,
+        )
 
 
-def _run_ui(app, handoff, linux_startup, headless, runtime_check, instance) -> int:
+def _run_ui(
+    app, handoff, linux_startup, headless, runtime_check, instance, *,
+    window_factory, first_run_setup, window_ready, window_finished,
+) -> int:
     from src.utils.logger import setup_logger, _LOG_FILE
     from src.constants import APP_VERSION
-    setup_logger(__name__).info("Launcher startup version=%s log_file=%s", APP_VERSION, _LOG_FILE)
-
-    # Apply dark palette before any widget is constructed.
-    app.setPalette(_build_palette())
-
-    # Load fonts + build QSS theme and apply globally.
-    fonts = _load_fonts()
-    try:
-        app.setStyleSheet(theme.build_qss(fonts))
-    except Exception:
-        # QSS failure shouldn't prevent the app from starting.
-        pass
+    from src import config
+    # A staged Windows agent must not create a private settings directory.
+    # Its existence controls first-start import on the next interactive boot.
+    startup_log = None
+    if handoff is None or config.CONFIG_DIR.is_dir():
+        startup_log = setup_logger(__name__)
+        startup_log.info("Launcher startup version=%s log_file=%s", APP_VERSION, _LOG_FILE)
 
     # Select the persisted UI language before constructing the setup wizard or
     # standalone updater. MainWindow also applies this setting defensively, but
     # those two entry routes exist before MainWindow does.
-    from src import config
-
-    cfg = _initialize_ui_language(QLocale.system().name())
+    if handoff is None:
+        cfg = _initialize_ui_language(QLocale.system().name())
+    else:
+        # config.load can create, migrate or quarantine the configuration.
+        # The independent update window only needs these appearance choices.
+        from src.core.lu_settings_import import read_normal_config
+        from src.i18n import language_for_startup, set_language
+        try:
+            stored = (read_normal_config(config.CONFIG_DIR) or ({}, b""))[0]
+        except (OSError, ValueError, RecursionError):
+            stored = {}
+        language = language_for_startup(
+            has_saved_config="language" in stored, saved_language=stored.get("language"),
+            system_locale=QLocale.system().name(),
+        )
+        set_language(language)
+        cfg = {"language": language, "animations_enabled": stored.get("animations_enabled", True) is True}
 
     if handoff is not None:
         from src.updater.checker import get_current_version
@@ -247,7 +286,8 @@ def _run_ui(app, handoff, linux_startup, headless, runtime_check, instance) -> i
             decorate(window,cfg)
         except Exception:
             # Art must never prevent the trusted handoff from running.
-            setup_logger(__name__).exception("Update artwork unavailable")
+            if startup_log is not None:
+                startup_log.exception("Update artwork unavailable")
         window.show()
         return app.exec()
 
@@ -256,8 +296,7 @@ def _run_ui(app, handoff, linux_startup, headless, runtime_check, instance) -> i
         return 1
 
     # ── First-run setup wizard ────────────────────────────────────────
-    fresh_setup = not cfg.get("evejs_root") and linux_startup is None
-    if fresh_setup and headless is not None:
+    if first_run_setup and not cfg.get("evejs_root") and linux_startup is None:
         from src.wizard import SetupWizard
         wizard = SetupWizard()
         if headless is not None:
@@ -274,10 +313,10 @@ def _run_ui(app, handoff, linux_startup, headless, runtime_check, instance) -> i
 
     # Lazy import so any failure inside MainWindow still surfaces through
     # the fatal handler below with a full traceback.
-    from orbit_app import make_window as MainWindow
+    from src.app import MainWindow
 
-    films_only = headless is not None and headless.films_only
-    window = MainWindow(orbit_first_setup=fresh_setup and headless is None, **({"defer_runtime_startup": True} if linux_startup is not None or films_only else {}))
+    isolated_ui = headless is not None and headless.isolated_ui
+    window = (window_factory or MainWindow)(**({"defer_runtime_startup": True} if linux_startup is not None or isolated_ui else {}))
     from src.core.runtime_handoff import resume_runtime_handoff, ResumeResult
 
     def recover_runtime():
@@ -289,9 +328,16 @@ def _run_ui(app, handoff, linux_startup, headless, runtime_check, instance) -> i
         if recovered.game or recovered.market or recovered.clients or clients:
             window._update_status_bar()
             window._refresh_characters()
-        return recovered
+        return ResumeResult(recovered.game, recovered.market, recovered.clients + clients, recovered.skipped)
 
-    recovered = recover_runtime() if linux_startup is None and not films_only else ResumeResult()
+    def apply_startup_installation(recovered):
+        apply = getattr(window, "apply_startup_installation", None)
+        if apply is not None:
+            apply(recovered)
+
+    recovered = recover_runtime() if linux_startup is None and not isolated_ui else ResumeResult()
+    if linux_startup is None and not isolated_ui:
+        apply_startup_installation(recovered)
     window.show()
     if linux_startup is not None:
         window._set_operation_controls_busy(True)
@@ -301,6 +347,7 @@ def _run_ui(app, handoff, linux_startup, headless, runtime_check, instance) -> i
             # checkpoint untouched, allowing the old build to recover it.
             window._runtime_startup_deferred = False
             accepted_recovery = recover_runtime()
+            apply_startup_installation(accepted_recovery)
             if runtime_check is not None:
                 runtime_check.attach(window, app, accepted_recovery)
             window._set_operation_controls_busy(False)
@@ -325,8 +372,12 @@ def _run_ui(app, handoff, linux_startup, headless, runtime_check, instance) -> i
                 window._tray_controller.restore()
 
         instance.set_restore(restore_launcher)
+    if window_ready is not None:
+        window_ready(window, app)
     result = app.exec()
     code = headless.finish(result) if headless is not None else result
+    if window_finished is not None:
+        code = window_finished(code)
     if code == 0:
         # Close drains the workers. Destroy the closed widget tree while its
         # QApplication is still alive, rather than during Python frame teardown.
@@ -339,7 +390,8 @@ def _run_ui(app, handoff, linux_startup, headless, runtime_check, instance) -> i
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        from orbit_app import make_window
+        sys.exit(main(window_factory=make_window, first_run_setup=False))
     except SystemExit:
         raise
     except Exception as exc:  # noqa: BLE001 — surface everything on fatal

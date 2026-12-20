@@ -7,6 +7,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
+from .evejs_compatibility import SHARED_STORE_APPLICATION_ID, SHARED_STORE_SCHEMA_VERSIONS
+
 
 def _finite_number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
@@ -30,21 +32,21 @@ def _system_label(system: dict) -> str:
 
 def _wallet_balances(con: sqlite3.Connection, char_id: int | None = None) -> dict[str, float]:
     """Read only authoritative personal balances; never load wallet histories."""
-    if (
-        con.execute("PRAGMA application_id").fetchone()[0] == 0x45564744
-        and con.execute("PRAGMA user_version").fetchone()[0] in (35, 36)
-    ):
-        sql = "SELECT character_id, balance_cents / 100.0 FROM character_wallets"
-        identity = "character_id"
+    application, = con.execute("PRAGMA application_id").fetchone()
+    if application == SHARED_STORE_APPLICATION_ID:
+        version, = con.execute("PRAGMA user_version").fetchone()
+        if version not in SHARED_STORE_SCHEMA_VERSIONS:
+            return {}
+        sql = ("SELECT c.key, w.balance_cents / 100.0 FROM characters c "
+               "JOIN character_wallets w ON w.legacy_key = 'character:' || c.key")
     elif con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='walletAuthorityState'").fetchone():
         sql = ("SELECT c.key, json_extract(w.json, '$.balance') FROM characters c "
                "JOIN walletAuthorityState w ON w.key = 'character:' || c.key")
-        identity = "c.key"
     else:
         return {}
     args = ()
     if char_id is not None:
-        sql += f" WHERE {identity} = ?"
+        sql += " WHERE c.key = ?"
         args = (str(char_id),)
     return {str(key): value for key, value in con.execute(sql, args) if _finite_number(value)}
 
@@ -136,6 +138,7 @@ class Character:
     location: str = "—"       # resolved solar system name (or ID as fallback)
     security_status: float = 0.0
     statistics_available: bool = True
+    needs_appearance: bool = False
 
 
 @dataclass
@@ -223,7 +226,7 @@ def _load_accounts_from_database(
     if not db_path.exists():
         return []
 
-    con = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+    con = sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=ro", uri=True)
     try:
         return _read_accounts(con, resolve_location, publish_roster=publish_roster)
     finally:
@@ -264,6 +267,7 @@ def _read_accounts(
         if account is not None:
             character = Character(
                 char_id=int(char_id), name=data.get("characterName", "Unknown"),
+                needs_appearance=data.get("paperDollState") == 2,
                 statistics_available=False,
             )
             details[id(character)] = (str(char_id), data)
@@ -321,7 +325,7 @@ def _get_character_detail_from_database(
     if not db_path.exists():
         return None
 
-    con = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+    con = sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=ro", uri=True)
     cur = con.cursor()
     try:
         con.execute("BEGIN")

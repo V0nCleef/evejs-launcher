@@ -119,8 +119,8 @@ def protect_updater_settings(root, mods) -> bool:
         return True
 
 
-def load_inventory_with_updater_protection(root: str, *, native: bool):
-    inventory = load_mod_inventory(root)
+def load_inventory_with_updater_protection(root: str, *, native: bool, selected_lu: bool = False):
+    inventory = load_mod_inventory(root, selected_lu=selected_lu)
     if native and not inventory.registry_error and inventory.relocation_preview is None:
         try:
             protect_updater_settings(root, inventory.mods)

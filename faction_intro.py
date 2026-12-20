@@ -341,7 +341,6 @@ class ThemeIntro(HoldChoice, QWidget):
         QApplication.instance().removeEventFilter(self)
         self.hide()
         w.theme_intro=None
-        if getattr(w.deck,'film',None):w.deck.film.pending.start()
         w.lyra.picker=None
         w.lyra.doll.setVisible(w.lyra.mascot)
         w.lyra.place()

@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 import time
 from uuid import uuid4
 
-from .evejs_compatibility import EveJSSetupRequired, SHARED_GAME_STORE_RELEASES, require_completed_evejs_setup
+from .evejs_compatibility import EveJSSetupRequired, SHARED_STORE_EVEJS_VERSIONS, require_completed_evejs_setup
 from .mod_evejs_compatibility import installed_evejs_version
 from .mod_lifecycle_lock import acquire_mod_lifecycle_lease
 from .save_migration_storage import SaveMigrationError, bundle_inventory, plain, resolve_storage
@@ -40,12 +40,11 @@ class SaveInstallation:
     name: str
     root: Path
     settings: dict
-    profile_id: str = "default"
 
     @classmethod
     def from_profile(cls, entry):
         settings = entry["settings"].copy()
-        return cls(entry["name"], Path(settings["evejs_root"]), settings, entry["id"])
+        return cls(entry["name"], Path(settings["evejs_root"]), settings)
 
     @property
     def version(self):
@@ -59,7 +58,6 @@ class Transfer:
     move: bool
     carry_market: bool
     fresh_seed: Path | None = None
-    carry_client_settings: bool = False
 
 
 @dataclass(frozen=True)
@@ -67,7 +65,6 @@ class TransferResult:
     backup: Path
     moved: bool
     note: str = ""
-    client_settings_count: int = 0
 
 
 def _contract(root, files):
@@ -110,6 +107,10 @@ def _is_idle_game(db):
         if tuple(row[1:3] for row in db.execute(f'PRAGMA table_info("{table}")')) != (
                 ("key", "TEXT"), ("json", "TEXT")):
             raise SaveMigrationError(f"Unsupported game save layout in {table}.")
+    _require_idle_writer(db, names)
+
+
+def _require_idle_writer(db, names):
     if "_persistence_outbox" in names and db.execute("SELECT 1 FROM _persistence_outbox LIMIT 1").fetchone():
         raise SaveMigrationError("The game save has unfinished writes. Start and cleanly stop Game before retrying.")
     if "_persistence_owners" in names and db.execute(
@@ -180,7 +181,8 @@ def _reset_market_state(db):
     db.commit()
 
 
-def _copy_sqlite(snapshot, name, stage, destination):
+@contextmanager
+def _snapshot_connection(snapshot, name, stage):
     if not (snapshot / name).is_file():
         raise SaveMigrationError(f"The {'game save' if name == 'game' else 'market database'} is missing.")
     if (snapshot / (name + "-journal")).exists():
@@ -190,7 +192,12 @@ def _copy_sqlite(snapshot, name, stage, destination):
     wal = snapshot / (name + "-wal")
     if wal.is_file():
         shutil.copyfile(wal, stage / (name + "-wal"))
-    with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=0)) as source:
+    with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=0)) as connection:
+        yield connection
+
+
+def _copy_sqlite(snapshot, name, stage, destination):
+    with _snapshot_connection(snapshot, name, stage) as source:
         with closing(sqlite3.connect(destination)) as prepared:
             source.backup(prepared)
             prepared.execute("PRAGMA journal_mode=DELETE").fetchone()
@@ -246,18 +253,21 @@ def _prepare_market(request, source, target, incoming, scratch):
 
 
 def _prepare(request, source, target, incoming, scratch, verify_game, source_storage, target_storage):
-    shared = request.source.version in SHARED_GAME_STORE_RELEASES
+    shared = request.source.version in SHARED_STORE_EVEJS_VERSIONS
     # Offline ports alone are insufficient if a stopped or unreachable game
     # still has pending persistence work in the destination database.
-    if (target / "game").is_file():
-        with TemporaryDirectory(dir=scratch) as reference:
-            with TemporaryDirectory(dir=scratch) as stage:
-                _copy_sqlite(target, "game", Path(stage), Path(reference) / "game")
+    if any((target / ("game" + suffix)).exists() for suffix in ("", "-wal", "-journal")):
+        try:
             if shared:
-                target_storage.verify_shared_bundle(Path(reference))
+                with TemporaryDirectory(dir=scratch) as reference, TemporaryDirectory(dir=scratch) as stage:
+                    _copy_sqlite(target, "game", Path(stage), Path(reference) / "game")
+                    target_storage.verify_shared_bundle(Path(reference))
             else:
-                with closing(sqlite3.connect(Path(reference) / "game")) as existing:
-                    _is_idle_game(existing)
+                with TemporaryDirectory(dir=scratch) as stage:
+                    with _snapshot_connection(target, "game", Path(stage)) as game:
+                        _require_idle_writer(game, _tables(game))
+        except (SaveMigrationError, sqlite3.Error) as error:
+            raise SaveMigrationError(f"Destination game save could not be verified. {error}") from error
     elif shared:
         target_storage.verify_shared_bundle(incoming, game=False)
     with TemporaryDirectory(dir=scratch) as stage:
@@ -276,6 +286,25 @@ def _prepare(request, source, target, incoming, scratch, verify_game, source_sto
         source_storage.verify_shared_bundle(incoming, market=True, fresh=not request.carry_market)
 
 
+INCOMPATIBLE_EDITIONS = 'EveJS Classic and Living Universe use different save formats in 261130.2. A fresh market won’t make these saves compatible.'
+LU_TRANSFER_UNAVAILABLE = 'Copy and Move are unavailable between Living Universe worlds on 261130.2. For update backups and rollback options, open the world and check Living Universe → Update or roll back world…'
+
+
+def transfer_issue(source, destination, version):
+    if version != "261130.2":
+        return None
+    from .lu_authors import is_lu_installation
+
+    def living(installation):
+        return (is_lu_installation(installation.settings, installation.root)
+                or (installation.root / "server/src/gameStore/rootSplitStorage.js").is_file())
+
+    left, right = living(source), living(destination)
+    if left and right:
+        return LU_TRANSFER_UNAVAILABLE
+    return INCOMPATIBLE_EDITIONS if left or right else None
+
+
 def _check_routes(request):
     left, right = request.source.root, request.destination.root
     plain(left)
@@ -287,12 +316,15 @@ def _check_routes(request):
     version = request.source.version
     if not version or version != request.destination.version:
         raise SaveMigrationError("Both installations need the same verified EveJS base version for this transfer.")
-    if version in SHARED_GAME_STORE_RELEASES:
+    if version in SHARED_STORE_EVEJS_VERSIONS:
         try:
             require_completed_evejs_setup(left)
             require_completed_evejs_setup(right)
         except EveJSSetupRequired as error:
             raise SaveMigrationError(str(error)) from error
+        issue = transfer_issue(request.source, request.destination, version)
+        if issue:
+            raise SaveMigrationError(issue)
 
 
 def review_transfer(request):
@@ -310,8 +342,7 @@ def _receipt(directory, state, request, **evidence):
     payload = {
         **history, "state": state, "action": "move" if request.move else "copy",
         "source": str(request.source.root), "destination": str(request.destination.root),
-        "market": "bring" if request.carry_market else "fresh",
-        "carry_client_settings": request.carry_client_settings, **evidence,
+        "market": "bring" if request.carry_market else "fresh", **evidence,
     }
     with pending.open("w", encoding="utf-8") as stream:
         json.dump(payload, stream, indent=2)
@@ -342,12 +373,6 @@ def migrate(request, *, progress=lambda _: None, verify_game=verify_stock_game):
         target.require_offline()
 
     with ExitStack() as locks:
-        if request.carry_client_settings:
-            from .overview_patch import is_eve_client_running
-            from .platform import serialize_evejs_client_trust_and_spawn
-            locks.enter_context(serialize_evejs_client_trust_and_spawn())
-            if is_eve_client_running():
-                raise SaveMigrationError("Close EVE clients before copying client settings.")
         for root in sorted((source.root, target.root)):
             locks.enter_context(acquire_mod_lifecycle_lease(root))
         offline()
@@ -395,36 +420,15 @@ def _transfer(request, source, target, backup, offline, progress, verify_game):
         if (incoming / "skins").exists() and "skins" not in target.files:
             raise SaveMigrationError("The destination has no persistent storage for saved ship skin designs.")
         expected = bundle_inventory(incoming, target.files)
-        changes = {}
-        if request.carry_client_settings:
-            from .save_migration_client_settings import capture_client_settings
-            progress("Checking saved client settings…")
-            changes = capture_client_settings(request, original / "game", source, target)
         offline()
         if source.action("inventory") != source_before:
             raise SaveMigrationError("The source save changed during preparation. Stop Game and Market and retry.")
         _receipt(backup, "installing-destination", request, destination_files=target_before, expected=expected)
         progress("Installing the verified save at the destination…")
-        if changes:
-            from .overview_patch import is_eve_client_running
-            if is_eve_client_running():
-                raise SaveMigrationError("Close EVE clients before copying client settings.")
         target.action("replace", incoming, expected=target_before, incoming=expected)
-        if changes:
-            from .save_migration_client_settings import apply_client_settings
-            try:
-                if is_eve_client_running():
-                    raise SaveMigrationError("Close EVE clients before copying client settings.")
-                apply_client_settings(changes, backup / "client-settings")
-            except (OSError, ValueError, RuntimeError) as error:
-                try:
-                    target.action("replace", destination, expected=expected, incoming=target_before)
-                except (OSError, ValueError, RuntimeError) as rollback_error:
-                    raise SaveMigrationError(f"Client settings failed and destination rollback needs attention. {rollback_error}") from error
-                raise SaveMigrationError(f"Client settings could not be copied. The destination save was restored. {error}") from error
         _receipt(backup, "destination-verified", request, destination_files=target_before, installed=expected)
         if not request.move:
-            return TransferResult(backup, False, client_settings_count=len(changes))
+            return TransferResult(backup, False)
         progress("Removing the original save after verification…")
         try:
             offline()
@@ -434,5 +438,5 @@ def _transfer(request, source, target, backup, offline, progress, verify_game):
             after = {name: source_before[name] if name in keep else None for name in source.files}
             source.action("replace", expected=source_before, incoming=after, keep=keep)
         except (ValueError, OSError, RuntimeError) as error:
-            return TransferResult(backup, False, f"The destination copy passed. Source removal stopped. {error}", len(changes))
-        return TransferResult(backup, True, client_settings_count=len(changes))
+            return TransferResult(backup, False, f"The destination copy passed. Source removal stopped. {error}")
+        return TransferResult(backup, True)

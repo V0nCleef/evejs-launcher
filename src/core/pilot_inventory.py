@@ -176,6 +176,10 @@ def native(connection, char_id, schema, hash_text):
 
 
 def expected(schema):
+    if schema == 36:
+        return dict(TABLES,inventory_items=(
+            "9bf1777b41e30583934babd201eb3550bf2aaf84d1efa301cd3991ca2af36871",
+            TABLES["inventory_items"]))
     return TABLES
 
 

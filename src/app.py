@@ -81,7 +81,7 @@ from .core.character_visibility import (
     store_visibility_ids,
     visibility_ids,
 )
-from .core.discovery import resolve_client_tq_path
+from .core.discovery import MISSING_INSTALLATION, installation_folder_present, resolve_client_tq_path
 from .core.dlss5_uninstall import DLSS5UninstallRequest, DLSS5UninstallResult
 from .core.db import (
     Account,
@@ -108,7 +108,9 @@ from .core.groups import (
     save_target_groups,
     select_group,
 )
-from .core.character_order import CharacterOrderError, load_character_order, save_character_order, validate_order
+from .core.character_order import (
+    CharacterOrderError, load_character_order, save_character_order, validate_order,
+)
 from .core.character_creation import (
     normalize_account_name,
     CharacterCreationRequest,
@@ -211,7 +213,7 @@ from .core.service_status import (
     ServiceState,
     derive_service_state,
 )
-from .core.runtime.docker_cli import DockerCommandRunner, redact_docker_diagnostic
+from .core.runtime.docker_cli import DockerCommandRunner
 from .core.runtime.docker_character_creation import (
     DockerCharacterCreationRequest,
     DockerCharacterCreationResult,
@@ -253,8 +255,10 @@ from .core.runtime.data import (
     resolve_docker_data_target,
     native_data_selection,
 )
+from .core import reset_preview
 from .core.runtime.portraits import PortraitTarget
 from .core.runtime.data_diagnostics import DOCKER_MODS_UNAVAILABLE_MESSAGE
+from .core import lu_seed_tools as seed_tools
 from .core.tool_catalog import (
     ResolvedTool,
     ResolvedToolAction,
@@ -373,7 +377,7 @@ class _ModDisableBatchResult:
     failures: tuple[tuple[str, str], ...]
 
 
-def _restore_eve_window(process: LaunchedProcess, timeout: int = 60) -> None:
+def _restore_eve_window(process: LaunchedProcess, timeout: int = 60, client=None, report=None) -> None:
     """Wait for one EVE process window to appear, then restore and focus it.
 
     Runs in a daemon thread.  The EVE client takes 10-15 seconds to
@@ -384,14 +388,25 @@ def _restore_eve_window(process: LaunchedProcess, timeout: int = 60) -> None:
 
     pid = process.pid
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if process.poll() is not None:
-            log.debug("Stopped EVE window restore after pid=%s exited", pid)
+    while process.poll() is None:
+        if time.monotonic() < deadline:
+            if not find_and_focus_eve_window_for_pid(pid) and not has_visible_window_for_pid(pid):
+                time.sleep(2)
+                continue
+        elif client is None:
             return
-        if find_and_focus_eve_window_for_pid(pid):
-            return
-        time.sleep(2)
-    log.debug("EVE window for pid=%s not detected within %ss", pid, timeout)
+        elif not has_visible_window_for_pid(pid):
+            time.sleep(4)
+            continue
+        if client is not None:
+            client.has_seen_window = True
+            try:
+                report.emit()
+            except RuntimeError:
+                pass  # The launcher closed before the client's first window.
+        log.info("EVE window detected pid=%s", pid)
+        return
+    log.debug("Stopped EVE window restore after pid=%s exited", pid)
 
 
 def _perform_client_launch(request: ClientLaunchRequest) -> LaunchedProcess:
@@ -404,7 +419,7 @@ def _perform_client_launch(request: ClientLaunchRequest) -> LaunchedProcess:
     wait_for_client_endpoints(request.launch_context)
     log.info("Client launch stage=endpoints_ready account=%s", request.username)
 
-    if request.client_settings_mode == "shared":
+    if request.client_settings_mode == "shared" or request.previous_profiles_root is not None:
         from .core.platform import serialize_evejs_client_trust_and_spawn
         # Keep shared text initialization and endpoint preparation serialized
         # through spawn across launcher instances. The Windows mutex is reentrant.
@@ -416,10 +431,22 @@ def _perform_client_launch(request: ClientLaunchRequest) -> LaunchedProcess:
 
 
 def _prepare_and_spawn_client(request: ClientLaunchRequest) -> LaunchedProcess:
-    from .core.launcher import prepare_offline_client_launch
-    offline_client_sentry_dsn = prepare_offline_client_launch(
-        request.evejs_root, request.client_path, request.launch_context,
+    from .core.stock_client_3724492 import (
+        stock_client_proxy_port,
+        validate_stock_client_files,
+        verify_stock_client_pair,
     )
+
+    physical_client = Path(request.client_path)
+    stock_client = verify_stock_client_pair(request.evejs_root, physical_client)
+    if stock_client:
+        stock_client_proxy_port(request.launch_context.proxy_url, request.launch_context.game_host)
+        validate_stock_client_files(physical_client)
+    docker_auto_login_probe = None
+    if request.overview_bridge is not None and request.launch_context.target_identity is not None:
+        docker_auto_login_probe = request.docker_auto_login_probe
+        if docker_auto_login_probe is None:
+            raise DockerAutoLoginContextError("The selected Docker launch target could not be verified.")
     if request.require_account_creation:
         from .core.runtime.docker_autologin import require_docker_account_creation
         if request.docker_auto_login_probe is None:
@@ -456,23 +483,27 @@ def _prepare_and_spawn_client(request: ClientLaunchRequest) -> LaunchedProcess:
     else:
         if request.profiles_root != Path(PROFILES_ROOT):
             settings_options = {"settings_dir": get_eve_settings_path(str(profile_path))}
+        if request.previous_profiles_root is not None:
+            from .core.shared_settings_profile import copy_missing_numbered_settings
+            previous = request.previous_profiles_root / request.username / "tq"
+            try:
+                copy_missing_numbered_settings(get_eve_settings_path(str(previous)),
+                    settings_options["settings_dir"], request.account_id, request.character_id)
+            except (OSError, ValueError, RuntimeError):
+                log.warning("Could not carry the previous client UI settings into the shorter profile",
+                            exc_info=True)
         prefill_username(request.username, **settings_options)
-    configure_profile_game_endpoint(
-        request.username,
-        profile_path,
-        host=request.launch_context.game_host,
-        port=request.launch_context.game_port,
-        **settings_options,
-        **({"write_preferences": False} if shared else {}),
-        **({"offline_client_sentry_dsn": offline_client_sentry_dsn} if offline_client_sentry_dsn else {}),
-    )
+    if not stock_client:
+        configure_profile_game_endpoint(
+            request.username,
+            profile_path,
+            host=request.launch_context.game_host,
+            port=request.launch_context.game_port,
+            **settings_options,
+            **({"write_preferences": False} if shared else {}),
+        )
     log.info("Client launch stage=settings_ready account=%s", request.username)
     auto_login = None
-    docker_auto_login_probe = None
-    if request.overview_bridge is not None and request.launch_context.target_identity is not None:
-        docker_auto_login_probe = request.docker_auto_login_probe
-        if docker_auto_login_probe is None:
-            raise DockerAutoLoginContextError("The selected Docker launch target could not be verified.")
     server_password_bypass_verified = False
     # A blank character name is the explicit account-only creation route.
     # Preserve manual fallback for named roster launches whose ID is missing.
@@ -560,7 +591,6 @@ def _prepare_and_spawn_client(request: ClientLaunchRequest) -> LaunchedProcess:
         auto_login=auto_login,
         hide_console=request.hide_console,
         renderer_preference=request.client_renderer,
-        **({"offline_client_sentry_dsn": offline_client_sentry_dsn} if offline_client_sentry_dsn else {}),
         **({"docker_mod_operation": request.docker_mod_operation} if request.docker_mod_operation is not None else {}),
         auto_login_server_password_bypass_verified=(
             server_password_bypass_verified
@@ -576,10 +606,14 @@ def _prepare_and_spawn_client(request: ClientLaunchRequest) -> LaunchedProcess:
 # ═════════════════════════════════════════════════════════════════════════════
 
 
+from .core import character_intent as pilot_context
+
+
 class MainWindow(QMainWindow):
     """Top-level frameless window hosting the entire launcher UI."""
 
     _service_probe_requested = pyqtSignal()
+    _client_window_detected = pyqtSignal()
     _docker_observe_requested = pyqtSignal()
     _service_monitor_stop_requested = pyqtSignal()
     shipboard_caption_requested = pyqtSignal(str)
@@ -980,20 +1014,11 @@ class MainWindow(QMainWindow):
         self._page_reveal = PageReveal(self)
         self._home_page = HomePage()
         self._characters_page = CharactersPage()
-        from .core.save_migration import verify_stock_game
-        from .pages.save_migration_page import SaveMigrationPage
-        self._save_migration_thread = None
-        self._save_migration_page = SaveMigrationPage(
-            verifier=verify_stock_game,
-            can_start=self._can_start_save_migration,
-            installation_label=lambda entry: entry["name"],
-        )
-        self._save_migration_page.busy_changed.connect(self._on_save_migration_busy)
         self._mods_page = ModsPage(defer_inventory=True)
         self._startup_scripts_requested.connect(
             self._mods_page.startup_scripts.start_for_server
         )
-        self._tools_page = ToolsPage(str(self._cfg.get("evejs_root", "")))
+        self._tools_page = ToolsPage(str(self._cfg.get("evejs_root", "")), settings=lambda: self._cfg)
         self._settings_page = SettingsPage()
         from .core.host import IS_LINUX, LINUX_PREVIEW_NOTICE
         if IS_LINUX:
@@ -1005,7 +1030,6 @@ class MainWindow(QMainWindow):
         self._stack.addWidget(self._mods_page)        # Page.MODS = 2
         self._stack.addWidget(self._tools_page)       # Page.TOOLS = 3
         self._stack.addWidget(self._settings_page)    # Page.SETTINGS = 4
-        self._stack.addWidget(self._save_migration_page)  # Page.SAVE_MIGRATION = 5
         content.addWidget(self._stack, 1)
 
         root.addLayout(content, 1)
@@ -1026,8 +1050,7 @@ class MainWindow(QMainWindow):
         # Status bar (bottom)
         self._status_bar = StatusBar(self)
         from .ui.installation_coordinator import InstallationBar
-        self._installation_bar = InstallationBar(self)
-        self._installation_bar.presentation_changed.connect(self._refresh_save_migration_installations)
+        self._installation_bar = self._create_installation_bar()
         self._mods_page._feedback.cue_requested.connect(self._audio_controller.play_mod_cue)
         self._status_bar.set_installation_controls(self._installation_bar)
         root.addWidget(self._status_bar)
@@ -1054,7 +1077,7 @@ class MainWindow(QMainWindow):
             getattr(self, "_title_bar", None),
             getattr(self, "_home_page", None),
             getattr(self, "_characters_page", None),
-            getattr(self, "_save_migration_page", None),
+            getattr(self, "_mods_page", None),
             getattr(self, "_shipboard_caption", None),
         ):
             refresh = getattr(page, "retranslate_ui", None)
@@ -1115,9 +1138,7 @@ class MainWindow(QMainWindow):
         self._page_reveal.finish()
         self._stack.setCurrentIndex(index)
         self._on_page_changed(index)
-        page = self._stack.currentWidget()
-        # A mouse-transparent scan leaves destination controls usable immediately.
-        self._page_reveal.start(page)
+        self._page_reveal.start(self._stack.currentWidget())
 
     def _ask_unsaved_settings(self) -> QMessageBox.StandardButton:
         """Ask how to resolve the visible Settings draft."""
@@ -1163,31 +1184,6 @@ class MainWindow(QMainWindow):
             self._settings_page.refresh_if_clean()
         elif index == int(Page.TOOLS):
             self._tools_page.refresh_tools(str(self._cfg.get("evejs_root", "")))
-        elif index == int(Page.SAVE_MIGRATION):
-            self._refresh_save_migration_installations()
-            self._save_migration_page.retranslate_ui()
-
-    def _refresh_save_migration_installations(self) -> None:
-        from .core.installation_profiles import sync_active_profile, InstallationProfileError
-        if self._save_migration_page.busy:
-            return
-        try:
-            profiles = sync_active_profile(self._cfg)
-        except InstallationProfileError as error:
-            self._save_migration_registry_snapshot = None
-            self._save_migration_page.set_installations([], "")
-            self._save_migration_page._set_status(str(error))
-        else:
-            # Footer presentation updates must not rebuild an open picker or
-            # reread version files when the registry has not changed.
-            snapshot = (profiles["installation_profiles"], profiles["active_installation_profile"])
-            if snapshot == getattr(self, "_save_migration_registry_snapshot", None):
-                return
-            from copy import deepcopy
-            self._save_migration_registry_snapshot = deepcopy(snapshot)
-            self._save_migration_page.set_installations(
-                profiles["installation_profiles"], profiles["active_installation_profile"]
-            )
 
     def _check_playthrough_recovery(self):
         from .core.pilot_transaction import recovery_required
@@ -1199,30 +1195,8 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, "Recovery required", "Keep services stopped. Restart EveJS Launcher to verify the interrupted move or Market rebuild before continuing.")
         return False
 
-    def _can_start_save_migration(self) -> bool:
-        if not self._check_playthrough_recovery():
-            return False
-        from .core.application_operations import active_mutations
-        if (active_mutations(self) or getattr(self, "_close_in_progress", False)
-                or getattr(self, "_pending_settings_intent", None) is not None):
-            QMessageBox.information(self, "Operation In Progress",
-                "Wait for the current operation to finish before transferring a save.")
-            return False
-        if getattr(getattr(self, "_tracker", None), "running_count", 0):
-            QMessageBox.information(self, "Save Migration",
-                "Close tracked EVE clients before transferring a save.")
-            return False
-        return True
-
-    def _on_save_migration_busy(self, worker: object) -> None:
-        # Retain ownership until the worker's terminal GUI continuation runs.
-        self._save_migration_thread = worker
-        if worker is not None:
-            self._cancel_data_loads()
-            self._characters_page.cancel_portrait_loads(invalidate=True)
-        self._set_operation_controls_busy(worker is not None)
-        if worker is None:
-            self._refresh_characters()
+    def _can_start_save_migration(self):
+        return self._check_playthrough_recovery() and self._can_migrate_save()
 
     def _apply_runtime_settings(self) -> None:
         """Apply persisted Home animation preferences without restarting the app."""
@@ -1384,6 +1358,7 @@ class MainWindow(QMainWindow):
             docker_policy=policy,
             compose_file=self._cfg.get("docker_compose_file") or None,
         )
+        current_tools = seed_tools.cards(current_tools, self._cfg, self._cfg.get("evejs_root"))
         canonical_tool = next(
             (
                 resolved
@@ -1414,6 +1389,14 @@ class MainWindow(QMainWindow):
             )
             QMessageBox.warning(self, "Unsupported Tool Action", message)
             return
+
+        if tool_id == reset_preview.TOOL:
+            if action_id != "preview":
+                QMessageBox.warning(self, "Tool Unavailable", translate_ui_phrase(reset_preview.RISK))
+                return
+            if tool != canonical_tool or action != canonical_action:
+                QMessageBox.warning(self, "Tool Unavailable", translate_ui_phrase(reset_preview.STALE))
+                return
 
         if backend is RuntimeBackend.DOCKER_COMPOSE and (
             not isinstance(action, ResolvedToolAction)
@@ -1460,6 +1443,18 @@ class MainWindow(QMainWindow):
             )
             return
 
+        if seed_tools.seeds(canonical_tool, canonical_action) and tool != canonical_tool:
+            QMessageBox.warning(self, "Tool Unavailable", seed_tools.message(changed=True))
+            return
+        review_market = (canonical_action.dispatch_kind is ToolDispatchKind.DOCKER_COMPOSE
+                         and canonical_tool.definition.category == "Market"
+                         and canonical_action.risk_level == "destructive")
+        if review_market:
+            market = seed_tools.selection(self, self._cfg.get("evejs_root"))
+            if market is None:
+                QMessageBox.warning(self, "Tool Unavailable", seed_tools.message(changed=True))
+                return
+
         reviewed_action = canonical_action.action
         if reviewed_action.confirmation_title:
             result = QMessageBox.warning(
@@ -1478,6 +1473,9 @@ class MainWindow(QMainWindow):
                 return
 
         if canonical_action.dispatch_kind is ToolDispatchKind.DOCKER_COMPOSE:
+            if review_market and market != seed_tools.selection(self, self._cfg.get("evejs_root")):
+                QMessageBox.warning(self, "Tool Unavailable", seed_tools.message(changed=True))
+                return
             self._begin_docker_tool(canonical_tool, canonical_action)
             return
         if canonical_action.dispatch_kind is ToolDispatchKind.LINUX_MAINTENANCE:
@@ -1493,6 +1491,9 @@ class MainWindow(QMainWindow):
         """Preserve the reviewed Native wrapper launch boundary unchanged."""
         if not self._update_allows_mutation():
             return
+        if seed_tools.seeds(tool, action) and seed_tools.held(self._cfg, self._cfg.get("evejs_root")):
+            QMessageBox.warning(self, "Tool Unavailable", seed_tools.message())
+            return
         entrypoint = tool.absolute_entrypoint
         if entrypoint is None:
             message = tool.unavailable_reason or "Tool wrapper is unavailable"
@@ -1504,6 +1505,19 @@ class MainWindow(QMainWindow):
             )
             QMessageBox.warning(self, "Tool Unavailable", message)
             return
+
+        if (tool.definition.id == reset_preview.TOOL
+                or entrypoint.name.casefold() == reset_preview.BAT.casefold()):
+            if (self._docker_mode() or tool.definition.id != reset_preview.TOOL
+                    or action.id != "preview" or action.arguments != ("/whatif",)
+                    or not tool.available):
+                QMessageBox.warning(self, "Tool Unavailable", translate_ui_phrase(reset_preview.RISK))
+                return
+            from .core.host import IS_LINUX
+            if IS_LINUX or not reset_preview.verified(self._cfg.get("evejs_root"), entrypoint):
+                QMessageBox.warning(self, "Reset Local Databases",
+                    translate_ui_phrase(reset_preview.UNKNOWN) + "\n\n" + translate_ui_phrase(reset_preview.RISK))
+                return
 
         try:
             process = launch_tool_wrapper(entrypoint, action.arguments)
@@ -1615,6 +1629,9 @@ class MainWindow(QMainWindow):
         action: ResolvedToolAction,
     ) -> bool:
         """Own one managed semantic Tool Deck operation in the lifecycle slot."""
+        if seed_tools.seeds(tool, action) and seed_tools.held(self._cfg, self._cfg.get("evejs_root")):
+            self._docker_unavailable(seed_tools.message())
+            return False
         docker_action = action.docker_action
         if not self._docker_managed() or docker_action is None:
             self._docker_unavailable(self._docker_control_reason())
@@ -1831,6 +1848,11 @@ class MainWindow(QMainWindow):
             return False
         if self._lifecycle_active():
             return False
+        if action not in (DockerLifecycleAction.STOP_GAME, DockerLifecycleAction.STOP_MARKET, DockerLifecycleAction.STOP_ALL):
+            if message := MainWindow._save_recovery_warning(self):
+                if not suppress_failure_dialog:
+                    QMessageBox.warning(self, "Saves", message)
+                return False
         quarantined_targets = getattr(
             self,
             "_docker_mod_quarantined_targets",
@@ -1925,6 +1947,7 @@ class MainWindow(QMainWindow):
                         start_mods,
                         continuation=continue_after_disable,
                         error_title="Docker Game Start",
+                        verification_only=verification_only,
                         docker_target_identity=self._docker_target_identity(),
                         expected_observed_target=expected_target_identity,
                     )
@@ -2031,6 +2054,16 @@ class MainWindow(QMainWindow):
                 }
                 else None
             )
+            from .core.mod_preload_review import capture_docker_check
+            review = (capture_docker_check(
+                target, market_only=action == DockerLifecycleAction.START_MARKET,
+                selected_lu=captured_installations.get("installation_kind") == "living_universe",
+            ) if not verification_only and action in {
+                DockerLifecycleAction.START_MARKET,
+                DockerLifecycleAction.START_GAME, DockerLifecycleAction.START_STACK,
+                DockerLifecycleAction.RESTART_GAME, DockerLifecycleAction.RECREATE_GAME,
+                DockerLifecycleAction.RECREATE_STACK,
+            } else None)
             return ManagedComposeController(
                 target, ComposeInspector(runner), runner,
                 policy=DockerControlPolicy.MANAGED,
@@ -2038,10 +2071,11 @@ class MainWindow(QMainWindow):
                 readiness_timeout_sec=readiness_budget,
                 verification_only=verification_only,
                 installation_profile_id=captured_installations.get("active_installation_profile"),
+                lu_selected=captured_installations.get("installation_kind")=="living_universe",
                 **({"expected_stop_runtimes": dict(expected_stop_runtimes)}
                    if expected_stop_runtimes else {}),
-                **({"before_game_start": preparation, "lifecycle_lease": captured_mod_lease}
-                   if preparation is not None else {}),
+                **({"before_game_start": preparation, "lifecycle_lease": captured_mod_lease,
+                    "preload_review": review} if preparation is not None or review is not None else {}),
             )
 
         if (expected_target_identity is None and docker_mod_apply_result is None
@@ -2773,7 +2807,6 @@ class MainWindow(QMainWindow):
             or update_active(self)
             or getattr(self, "_mod_operation_request", None) is not None
             or getattr(self, "_drone_recovery_request", None) is not None
-            or getattr(self, "_save_migration_thread", None) is not None
             or getattr(self, "_character_rename_thread", None) is not None
         )
 
@@ -3082,6 +3115,7 @@ class MainWindow(QMainWindow):
         error_title: str,
         docker_target_identity: tuple[object, ...] | None = None,
         expected_observed_target: str | None = None,
+        verification_only: bool = False,
     ) -> tuple[str, ModCompatibilityConsent | None]:
         """Resolve the actual-start choice for the exact current runtime modset."""
         from .core.mod_evejs_compatibility import (
@@ -3108,6 +3142,39 @@ class MainWindow(QMainWindow):
             return "cancelled", None
 
         installed_version = installed_evejs_version(evejs_root)
+        from .core.mod_preload_review import active_reviews
+        reviews = list(active_reviews(mods, backend,
+            selected_lu=self._cfg.get("installation_kind") == "living_universe"))
+        restrictions = [r.describe(backend == DOCKER_BACKEND) for r in reviews if r.restriction]
+        if restrictions and not verification_only:
+            self._show_mod_compatibility_message(error_title, "\n".join(restrictions))
+            return "cancelled", None
+        conflicts = [r for r in reviews if r.conflicts]
+        if conflicts and backend == NATIVE_BACKEND:
+            self._show_mod_compatibility_message(error_title, "\n".join(r.describe() for r in conflicts))
+            return "cancelled", None
+        if conflicts and backend == DOCKER_BACKEND and not verification_only:
+            # An OK-only warning goes to Lyra and returns immediately. Local
+            # version approvals cannot acknowledge a new project conflict.
+            from .i18n import translate_ui_phrase as translate_review
+            from .ui.mod_start_compatibility import modset_fingerprint
+            reviewed = modset_fingerprint(mods)
+            detail = "\n".join(r.describe(True) for r in conflicts)
+            answer = QMessageBox.warning(
+                self, translate_review("Docker preload check"),
+                detail + "\n\n" + translate_review('Continue with startup checks this time? This choice does not confirm that the mods work.'),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if answer != QMessageBox.StandardButton.Yes or not selection_matches():
+                return "cancelled", None
+            current = MainWindow._applicable_runtime_mods(evejs_root, backend=backend)
+            if (installed_evejs_version(evejs_root) != installed_version or
+                    modset_fingerprint(current) != reviewed or
+                    [r for r in active_reviews(current, backend) if r.conflicts] != conflicts):
+                self._show_mod_compatibility_message(
+                    error_title, translate_review("Mod selection changed before Docker startup. Refresh Mods."))
+                return "cancelled", None
         compatibility = assess_active_runtime_mods(mods, installed_version)
         unknown = tuple(
             item for item in compatibility
@@ -3338,6 +3405,8 @@ class MainWindow(QMainWindow):
             evejs_root,
             backend=NATIVE_BACKEND,
         )
+        from .core.mod_preload_review import require_native
+        require_native(mods)
         selected = active_loader_names(mods)
         mode = "modded" if selected else "vanilla"
         plan = build_mod_runtime_plan(
@@ -3766,6 +3835,22 @@ class MainWindow(QMainWindow):
         elif getattr(self, "_close_in_progress", False) and self._docker_mode():
             QTimer.singleShot(0, self.close)
 
+    def _create_installation_bar(self):
+        from .ui.installation_coordinator import InstallationBar
+        return InstallationBar(self)
+
+    def _native_start_message(self, error):
+        return "The service startup worker could not be started."
+
+    def _native_service_start_options(self):
+        return {}
+
+    def _native_market_preflight(self, root):
+        return inspect_native_market_database(root)
+
+    def _stack_requires_market(self):
+        return False
+
     def _start_service_sequence(
         self,
         *,
@@ -3778,6 +3863,10 @@ class MainWindow(QMainWindow):
         mod_compatibility_consent: ModCompatibilityConsent | None = None,
     ) -> bool:
         """Start requested services in a worker, waiting Market → Game readiness."""
+        if message := MainWindow._save_recovery_warning(self):
+            self._release_unbound_mod_lifecycle_lease()
+            QMessageBox.warning(self, "Saves", message)
+            return False
         if not self._check_playthrough_recovery():
             self._release_unbound_mod_lifecycle_lease()
             return False
@@ -3944,6 +4033,8 @@ class MainWindow(QMainWindow):
                                 "The mod set or EveJS version changed after the "
                                 "one-start compatibility choice. Game was not started."
                             )
+                    from .core.mod_preload_review import require_native
+                    require_native(self._applicable_runtime_mods(root, backend=NATIVE_BACKEND))
                     return start_game_server(
                         root,
                         mode,
@@ -3974,13 +4065,16 @@ class MainWindow(QMainWindow):
                 start_market=start_market,
                 start_game=start_game,
                 game_port=self._native_game_port(),
-                continue_game_after_market_failure=start_market and start_game,
+                continue_game_after_market_failure=start_market and start_game and not self._stack_requires_market(),
                 start_market_fn=start_market_server,
-                market_preflight_fn=inspect_native_market_database,
+                market_preflight_fn=self._native_market_preflight,
                 start_game_fn=start_planned_game,
                 game_runtime_validator=validate_planned_game,
                 prepare_server_fn=(lambda _root, prepared=preparation: prepared.run_locked()) if preparation is not None else None,
-                market_readiness_timeout_sec=MARKET_READINESS_TIMEOUT_SEC,
+                **{
+                    "market_readiness_timeout_sec": MARKET_READINESS_TIMEOUT_SEC,
+                    **self._native_service_start_options(),
+                },
             )
             worker.phase_changed.connect(
                 lambda _role, phase, token=start_token: self._on_native_startup_phase(token, phase)
@@ -3998,7 +4092,7 @@ class MainWindow(QMainWindow):
                     token,
                 ),
             )
-        except Exception:
+        except Exception as error:
             self._lifecycle_start_scope = (False, False)
             self._lifecycle_start_token = None
             self._startup_started_ns = None
@@ -4010,12 +4104,9 @@ class MainWindow(QMainWindow):
                 self._release_mod_lifecycle_lease()
             if start_market:
                 self._market_intent = None
-            log.exception("Could not start the Native service lifecycle worker")
-            QMessageBox.critical(
-                self,
-                error_title,
-                "The service startup worker could not be started.",
-            )
+            message = self._native_start_message(error)
+            log.error("Native startup failed: %s", message)
+            QMessageBox.critical(self, error_title, message)
             return False
         if (start_game or preparation is not None) and not self._lifecycle_active():
             # Defensive cleanup for a worker launcher that failed to retain its
@@ -4321,6 +4412,7 @@ class MainWindow(QMainWindow):
         on_complete: Callable[[], None] | None,
         voice_event: VoiceEvent | None = None,
         allow_force_game_kill: bool = True,
+        restart_process: object | None = None,
     ) -> bool:
         """Stop launcher-owned Game then Market processes in a worker."""
         corrective_mod_stop = (
@@ -4336,16 +4428,25 @@ class MainWindow(QMainWindow):
                 self._release_unbound_mod_lifecycle_lease()
             log.info("Ignored service stop while another lifecycle operation is active")
             return False
-        game_process = (
-            self._server_proc
-            if stop_game and self._server_process_alive()
-            else None
-        )
+        # Do not silently skip a Game exit during mod validation. Only
+        # the worker can classify the captured process's final status.
+        if restart_process is not None:
+            if not stop_game or self._server_proc is not restart_process:
+                QMessageBox.critical(
+                    self,
+                    "Restart Server Error",
+                    "The Game process changed during restart checks. Review Home and retry.",
+                )
+                return False
+            game_process = restart_process
+        else:
+            game_process = self._server_proc if stop_game and self._server_process_alive() else None
         market_process = (
             self._market_proc
             if stop_market
             and self._market_proc is not None
-            and self._market_proc.poll() is None
+            and ((getattr(self._market_proc, "linux_lu_market", False) is True or isinstance(getattr(self._market_proc, "stock_market_image", None), Path))
+                 or self._market_proc.poll() is None)
             else None
         )
         if game_process is None and market_process is None:
@@ -4396,6 +4497,8 @@ class MainWindow(QMainWindow):
     @pyqtSlot(object)
     def _on_service_stop_completed(self, result: ServiceStopResult) -> None:
         """Apply background shutdown results without touching external services."""
+        from .translations_installations import market_stop_detail
+        market_detail = market_stop_detail(result.market_error)
         stop_game, stop_market = getattr(
             self,
             "_lifecycle_stop_scope",
@@ -4425,7 +4528,7 @@ class MainWindow(QMainWindow):
                 market_reachable = False
             else:
                 self._market_intent = None
-                self._market_error = result.market_error
+                self._market_error = market_detail
 
         self._service_reachability = (game_reachable, market_reachable)
         self._lifecycle_stop_scope = (False, False)
@@ -4456,14 +4559,14 @@ class MainWindow(QMainWindow):
             self._close_in_progress = False
             diagnostics = [
                 message
-                for message in (result.game_error, result.market_error)
+                for message in (result.game_error, market_detail)
                 if message
             ]
             QMessageBox.critical(
                 self,
                 "Service Shutdown Failed",
                 "\n\n".join(diagnostics)
-                + "\n\nUse the Game Console or Market Console button on Home for details.",
+                + "\n\n" + translate_ui_phrase("Use the Game Console or Market Console button on Home for details."),
             )
             if getattr(self, "_character_creation_request", None) is not None:
                 self._character_creation_request = None
@@ -4491,7 +4594,18 @@ class MainWindow(QMainWindow):
         self._lifecycle_result_received = True
         self._finish_lifecycle_if_complete()
 
+    def _save_recovery_warning(self) -> str:
+        root = getattr(self, "_cfg", {}).get("evejs_root")
+        if root:
+            from .core.evejs_compatibility import restore_pending
+            if restore_pending(Path(root)):
+                return translate_ui_phrase('A save restore was interrupted. Keep Game and Market stopped. Open Saves and select Restore from File to recover the previous save.')
+        return ""
+
     def _start_server(self) -> None:
+        if message := MainWindow._save_recovery_warning(self):
+            QMessageBox.warning(self, "Saves", message)
+            return
         if self._docker_mode():
             if self._docker_managed():
                 self._begin_docker_lifecycle(DockerLifecycleAction.START_GAME)
@@ -4619,15 +4733,37 @@ class MainWindow(QMainWindow):
             )
             return
 
+        from .core.mod_review_target import Review
+        review = Review.capture(self, self._mods_page, registration.evejs_root)
+
+        def unchanged(*, after_stop=False):
+            if (review is None or (review.live_game, review.live_market) != (owns_game, owns_market)
+                    or not review.current(self, self._mods_page, after_stop=after_stop)):
+                return False
+            try:
+                return read_managed_mod_registration(candidate) == registration
+            except (OSError, ValueError, ModManagementError):
+                return False
+
+        def changed():
+            QMessageBox.warning(self, "Mod Operation", "The selected installation, service or mod changed. Refresh Mods and try again.")
+
+        if not review or not review.current(self, self._mods_page):
+            return changed()
         policy = self._ask_mod_removal_policy(registration)
         if policy is None:
             return
+        if (not unchanged() or (not owns_game and self._native_game_running(fail_closed=True))
+                or (not owns_market and is_server_running(port=int(Ports.MARKET_RPC)))):
+            return changed()
         request = ManagedModRemovalRequest(
             registration=registration,
             policy=policy,
         )
 
         def remove_after_stop() -> None:
+            if not unchanged(after_stop=True):
+                return changed()
             self._begin_managed_mod_removal(request)
 
         try:
@@ -5158,9 +5294,6 @@ class MainWindow(QMainWindow):
 
         if not succeeded:
             failure = "Docker did not recreate the Game server successfully."
-            detail = getattr(result, "error", None)
-            if detail:
-                failure += "\n\n" + redact_docker_diagnostic(detail)
         elif not isinstance(plan, ModRuntimePlan):
             failure = "The Docker mod runtime plan was lost before verification."
         elif (
@@ -5440,6 +5573,7 @@ class MainWindow(QMainWindow):
         mode = mode_override or resolved_mode
 
         owns_server = self._server_process_alive()
+        restart_process = self._server_proc if owns_server else None
         if not owns_server and self._native_game_running():
             QMessageBox.information(
                 self,
@@ -5460,6 +5594,8 @@ class MainWindow(QMainWindow):
                 str(evejs_root),
                 backend=NATIVE_BACKEND,
             )
+            from .core.mod_preload_review import require_native
+            require_native(restart_mods)
             if mod_compatibility_consent is None:
                 outcome, mod_compatibility_consent = (
                     self._prepare_mod_start_compatibility(
@@ -5528,6 +5664,7 @@ class MainWindow(QMainWindow):
                     stop_game=True,
                     stop_market=False,
                     on_complete=start_after_stop,
+                    restart_process=restart_process,
                     allow_force_game_kill=allow_force_game_kill,
                 )
             except Exception:
@@ -5539,6 +5676,9 @@ class MainWindow(QMainWindow):
         start_after_stop()
 
     def _start_market(self) -> None:
+        if message := MainWindow._save_recovery_warning(self):
+            QMessageBox.warning(self, "Saves", message)
+            return
         if self._docker_mode():
             if self._docker_managed():
                 self._begin_docker_lifecycle(DockerLifecycleAction.START_MARKET)
@@ -5571,7 +5711,10 @@ class MainWindow(QMainWindow):
             else:
                 self._docker_unavailable(self._docker_control_reason())
             return
-        if self._market_proc is not None and self._market_proc.poll() is None:
+        if self._market_proc is not None and (
+            (getattr(self._market_proc, "linux_lu_market", False) is True or isinstance(getattr(self._market_proc, "stock_market_image", None), Path))
+            or self._market_proc.poll() is None
+        ):
             self._run_stop_sequence(
                 stop_game=False,
                 stop_market=True,
@@ -5603,6 +5746,9 @@ class MainWindow(QMainWindow):
 
     def _start_all_servers(self) -> None:
         """Start Market then Game server (both auto-discover each other)."""
+        if message := MainWindow._save_recovery_warning(self):
+            QMessageBox.warning(self, "Saves", message)
+            return
         if self._docker_mode():
             if self._docker_managed():
                 self._begin_docker_lifecycle(DockerLifecycleAction.START_STACK)
@@ -5662,6 +5808,8 @@ class MainWindow(QMainWindow):
         snapshot: RuntimeSnapshot | None = None,
     ) -> tuple[ClientLaunchContext | None, str]:
         """Resolve one authoritative client context without mutating profiles."""
+        if message := MainWindow._save_recovery_warning(self):
+            return None, message
         if not self._docker_mode():
             try:
                 return (
@@ -5920,6 +6068,7 @@ class MainWindow(QMainWindow):
             lambda: self._begin_overview_patch(OverviewPatchAction.RESTORE)
         )
         dialog.finished.connect(self._on_new_character_dialog_finished)
+        pilot_context.bind(self, dialog)
         dialog._roster_scope = (self._data_settings_identity(), self._cfg.get("client_path"),
                                 self._current_observed_docker_target_identity())
         self._new_character_dialog = dialog
@@ -5936,6 +6085,10 @@ class MainWindow(QMainWindow):
         dialog = self._new_character_dialog
         if (dialog is None and not from_settings) or self._overview_patch_thread is not None:
             return
+        if dialog is not None and not pilot_context.matches_dialog(self, dialog):
+            dialog.show_error(pilot_context.CHANGED)
+            return
+
         def report_error(message):
             if from_settings:
                 QMessageBox.warning(self, "EVE Client Overview Patch", message)
@@ -5975,6 +6128,9 @@ class MainWindow(QMainWindow):
             return
 
         if not self._update_allows_mutation():
+            return
+        if dialog is not None and not pilot_context.matches_dialog(self, dialog):
+            dialog.show_error(pilot_context.CHANGED)
             return
         if (str(self._cfg.get("client_path", "")) != client_path
                 or active_mutations(self) or self._close_in_progress or self._lifecycle_active()):
@@ -6057,8 +6213,8 @@ class MainWindow(QMainWindow):
                 message = "The original EVE client archive has been restored."
             elif dialog is None:
                 message = (
-                    "The overview bridge is installed.\n\nLaunch the source character "
-                    "once to capture its overview, then use Copy overview once in Settings."
+                    "The overview bridge is installed. Launch the source character "
+                    "once to capture its overview."
                 )
             else:
                 message = (
@@ -6079,6 +6235,11 @@ class MainWindow(QMainWindow):
         dialog = self._new_character_dialog
         if dialog is None or self._close_in_progress:
             return
+        if self.sender() not in (None, dialog):
+            return
+        if not pilot_context.matches_dialog(self, dialog):
+            dialog.show_error(pilot_context.CHANGED)
+            return
         if self._lifecycle_active() or self._mod_removal_conflict_active():
             dialog.show_error("Wait for the current launcher operation to finish.")
             return
@@ -6089,12 +6250,17 @@ class MainWindow(QMainWindow):
                 "numbers, dots, dashes, or underscores."
             )
             return
+        target = dialog._character_target
         dialog.accept()
-        self._on_character_launch(username, "")
+        if target.current(self):
+            self._on_character_launch(username, "")
+        else:
+            QMessageBox.warning(self, "New Character", pilot_context.CHANGED)
 
     def _on_new_character_create(self, draft: NewCharacterDraft) -> None:
         dialog = self._new_character_dialog
-        if dialog is None or not isinstance(draft, NewCharacterDraft):
+        if (dialog is None or not isinstance(draft, NewCharacterDraft)
+                or self.sender() not in (None, dialog)):
             return
         if any(
             (
@@ -6112,6 +6278,13 @@ class MainWindow(QMainWindow):
             dialog.show_error("Close every EVE client before creating a character.")
             return
 
+        if pilot_context.offline_blocked(self):
+            dialog.show_error(pilot_context.UNSUPPORTED)
+            return
+        bound = pilot_context.Intent.capture(self, draft)
+        if bound is None or not bound.current(self):
+            dialog.show_error(pilot_context.CHANGED)
+            return
         client_path = str(self._cfg.get("client_path", ""))
         if draft.overview_source_character_id is not None:
             patch_status = inspect_overview_patch(client_path)
@@ -6121,7 +6294,7 @@ class MainWindow(QMainWindow):
                 return
 
         if self._docker_mode():
-            self._begin_docker_character_creation(draft)
+            self._begin_docker_character_creation(draft, bound)
             return
 
         game_active = self._native_game_running(fail_closed=True)
@@ -6164,6 +6337,9 @@ class MainWindow(QMainWindow):
 
         if not self._update_allows_mutation():
             return
+        if not bound.current(self) or is_eve_client_running():
+            dialog.show_error(pilot_context.CHANGED)
+            return
         request = CharacterCreationRequest(
             evejs_root=str(self._cfg.get("evejs_root", "")),
             username=draft.username,
@@ -6171,19 +6347,21 @@ class MainWindow(QMainWindow):
             is_gm=draft.is_gm,
             overview_source_character_id=draft.overview_source_character_id,
         )
+        self._character_creation_intent = bound
         self._character_creation_request = request
         self._character_creation_restart_game = game_owned
         self._character_creation_restart_market = market_owned
         self._character_creation_restart_mode = restart_mode
         dialog.show_error("")
         dialog.set_busy(True, "CREATING & VERIFYING…")
+        if not bound.current(self, reserved=True):
+            return self._cancel_changed_creation(request)
         if not self._run_stop_sequence(
             stop_game=game_owned,
             stop_market=market_owned,
-            on_complete=self._begin_character_creation_worker,
+            on_complete=lambda: self._begin_character_creation_worker(request),
         ):
-            self._character_creation_request = None
-            dialog.set_busy(False)
+            self._cancel_changed_creation(request)
             dialog.show_error("The EveJS services could not be prepared for creation.")
 
     def _docker_character_context_is_current(
@@ -6198,6 +6376,8 @@ class MainWindow(QMainWindow):
         return (
             expected_token is not None
             and (token is None or token is expected_token)
+            and getattr(self, "_docker_character_intent", None) is not None
+            and self._docker_character_intent.target.current(self)
             and self._docker_managed()
             and (
                 allow_closing
@@ -6211,7 +6391,7 @@ class MainWindow(QMainWindow):
             and self._current_observed_docker_target_identity() == expected_target
         )
 
-    def _begin_docker_character_creation(self, draft: NewCharacterDraft) -> None:
+    def _begin_docker_character_creation(self, draft: NewCharacterDraft, bound) -> None:
         """Sequence stop -> one transactional helper -> prior-state restore."""
         dialog = self._new_character_dialog
         if dialog is None:
@@ -6281,7 +6461,14 @@ class MainWindow(QMainWindow):
             if reply != QMessageBox.StandardButton.Yes:
                 return
 
+        if (not bound.current(self) or is_eve_client_running()
+                or self._current_observed_docker_target_identity() != observed_target
+                or (snapshot.game, snapshot.market) !=
+                   (self._docker_cached_snapshot().game, self._docker_cached_snapshot().market)):
+            dialog.show_error(pilot_context.CHANGED)
+            return
         token = object()
+        self._docker_character_intent = bound
         self._docker_character_token = token
         self._docker_character_generation = getattr(self, "_monitor_generation", 0)
         self._docker_character_target = self._docker_target_identity()
@@ -6321,11 +6508,13 @@ class MainWindow(QMainWindow):
         succeeded: bool,
     ) -> None:
         """Continue only after the retained lifecycle worker has been released."""
+        if token is not getattr(self, "_docker_character_token", None):
+            return
         if not self._docker_character_context_is_current(
             token,
             allow_closing=True,
         ):
-            self._clear_docker_character_creation()
+            self._abort_docker_character_creation(pilot_context.CHANGED)
             return
         if not succeeded:
             self._finish_docker_character_without_mutation(
@@ -6399,6 +6588,9 @@ class MainWindow(QMainWindow):
             )
             return
 
+        if not self._docker_character_intent.current(self, reserved=True, stopped=True) or is_eve_client_running():
+            self._abort_docker_character_creation(pilot_context.CHANGED)
+            return
         helper_directory = Path(__file__).resolve().parent / "core" / "helpers"
         backup_directory = (
             config.CONFIG_DIR / "backups" / "docker_character_creation"
@@ -6438,10 +6630,12 @@ class MainWindow(QMainWindow):
         dialog = self._new_character_dialog
         if dialog is not None:
             dialog.set_busy(True, "CREATING & VERIFYING…")
-        self._begin_lifecycle_worker(
-            worker,
-            self._on_docker_character_creation_completed,
-        )
+        def deliver(result):
+            if (token is getattr(self, "_docker_character_token", None)
+                    and self._docker_character_result is None):
+                self._on_docker_character_creation_completed(result)
+
+        self._begin_lifecycle_worker(worker, deliver)
 
     @pyqtSlot(object)
     def _on_docker_character_creation_completed(self, result: object) -> None:
@@ -6459,7 +6653,8 @@ class MainWindow(QMainWindow):
         if current:
             self._docker_character_result = result
             self._lifecycle_after_thread_callback = (
-                self._after_docker_character_creation_worker
+                lambda: self._after_docker_character_creation_worker()
+                if self._docker_character_result is result else None
             )
         else:
             dialog = getattr(self, "_new_character_dialog", None)
@@ -6485,7 +6680,7 @@ class MainWindow(QMainWindow):
                 allow_closing=True,
             )
         ):
-            self._clear_docker_character_creation()
+            self._abort_docker_character_creation(pilot_context.CHECK)
             return
 
         restart_safe = (
@@ -6539,6 +6734,8 @@ class MainWindow(QMainWindow):
         restore_succeeded: bool | None,
     ) -> None:
         """Publish one current result after all authorized restoration is done."""
+        if result is not getattr(self, "_docker_character_result", None):
+            return
         token = getattr(self, "_docker_character_token", None)
         current = (
             self._docker_character_context_is_current(
@@ -6551,6 +6748,9 @@ class MainWindow(QMainWindow):
         source_id = getattr(self, "_docker_character_overview_source_id", None)
         overview_scope = getattr(self, "_docker_character_overview_scope", None)
         closing = bool(getattr(self, "_close_in_progress", False))
+        if not current and not closing:
+            self._abort_docker_character_creation(pilot_context.CHECK)
+            return
         self._clear_docker_character_creation()
         if not current or request is None or closing:
             if closing:
@@ -6618,12 +6818,15 @@ class MainWindow(QMainWindow):
     def _abort_docker_character_creation(self, message: str) -> None:
         """Release a not-yet-mutating request and keep the dialog actionable."""
         dialog = self._new_character_dialog
+        intent = getattr(self, "_docker_character_intent", None)
         self._clear_docker_character_creation()
-        if dialog is not None and not getattr(self, "_close_in_progress", False):
+        if (dialog is not None and (intent is None or intent.dialog is dialog)
+                and not getattr(self, "_close_in_progress", False)):
             dialog.set_busy(False)
             dialog.show_error(message)
 
     def _clear_docker_character_creation(self) -> None:
+        self._docker_character_intent = None
         self._docker_character_token = None
         self._docker_character_generation = None
         self._docker_character_target = None
@@ -6635,11 +6838,26 @@ class MainWindow(QMainWindow):
         self._docker_character_restore_game = False
         self._docker_character_restore_market = False
 
-    def _begin_character_creation_worker(self) -> None:
-        request = self._character_creation_request
-        dialog = self._new_character_dialog
-        if request is None:
+    def _cancel_changed_creation(self, request):
+        if request is not self._character_creation_request:
             return
+        self._character_creation_request = None
+        self._character_creation_intent = None
+        self._character_creation_restart_game = False
+        self._character_creation_restart_market = False
+        self._character_creation_restart_mode = None
+        dialog = self._new_character_dialog
+        if dialog is not None:
+            dialog.set_busy(False)
+            dialog.show_error(pilot_context.CHANGED)
+
+    def _begin_character_creation_worker(self, request=None) -> None:
+        if request is None or self._character_creation_request is not request:
+            return
+        dialog = self._new_character_dialog
+        bound = getattr(self, "_character_creation_intent", None)
+        if bound is None or not bound.current(self, reserved=True, stopped=True) or is_eve_client_running():
+            return self._cancel_changed_creation(request)
         if self._native_game_running(fail_closed=True) or is_server_running(
             port=int(Ports.MARKET_RPC)
         ):
@@ -6654,6 +6872,10 @@ class MainWindow(QMainWindow):
             self._character_creation_restart_mode = None
             return
 
+        if not bound.current(self, reserved=True, stopped=True):
+            return self._cancel_changed_creation(request)
+        self._character_creation_target = bound.target
+        self._character_creation_intent = None
         worker_factory = getattr(self, "_character_creation_worker_factory", None)
         worker = (
             worker_factory(request)
@@ -6663,8 +6885,13 @@ class MainWindow(QMainWindow):
         thread = QThread(self)
         move_worker_to_thread(worker, thread)
         thread.started.connect(worker.run)
-        worker.completed.connect(self._on_character_creation_completed)
-        worker.failed.connect(self._on_character_creation_failed)
+        def deliver(value, callback):
+            if (self._character_creation_request is request
+                    and self._character_creation_outcome is None):
+                callback(value)
+
+        worker.completed.connect(lambda value: deliver(value, self._on_character_creation_completed))
+        worker.failed.connect(lambda value: deliver(value, self._on_character_creation_failed))
         thread.finished.connect(
             self._on_character_creation_thread_finished,
             Qt.ConnectionType.QueuedConnection,
@@ -6708,7 +6935,28 @@ class MainWindow(QMainWindow):
         if thread is not None:
             thread.deleteLater()
 
-        if self._close_in_progress:
+        target = getattr(self, "_character_creation_target", None)
+        self._character_creation_target = None
+        if target is not None and not target.current(self):
+            self._character_creation_restart_game = False
+            self._character_creation_restart_market = False
+            self._character_creation_restart_mode = None
+            if self._close_in_progress:
+                QTimer.singleShot(0, self.close)
+                return
+            message = translate_ui_phrase(pilot_context.CHECK)
+            if getattr(outcome, "message", ""):
+                message += "\n\n" + outcome.message
+            dialog = getattr(self, "_new_character_dialog", None)
+            if dialog is not None and getattr(dialog, "_character_target", None) == target:
+                dialog.set_busy(False)
+                dialog.show_error(message)
+            else:
+                QMessageBox.warning(self, "Selection Changed", message)
+            return
+        restart_safe = (isinstance(outcome, CharacterCreationResult) or
+                        (isinstance(outcome, CharacterCreationFailure) and outcome.restart_safe is True))
+        if self._close_in_progress or not restart_safe:
             self._character_creation_restart_game = False
             self._character_creation_restart_market = False
             self._character_creation_restart_mode = None
@@ -6782,9 +7030,14 @@ class MainWindow(QMainWindow):
                         created_message,
                     )
         else:
+            message = outcome.message
+            if not restart_safe:
+                message = translate_ui_phrase('The launcher could not verify the save. Keep Game and Market stopped and review the backup before restarting.') + "\n\n" + message
             if dialog is not None:
                 dialog.set_busy(False)
-                dialog.show_error(outcome.message)
+                dialog.show_error(message)
+            elif not self._close_in_progress:
+                QMessageBox.critical(self, "New Character", message)
 
         if self._close_in_progress:
             QTimer.singleShot(0, self.close)
@@ -6860,6 +7113,10 @@ class MainWindow(QMainWindow):
         if self._docker_mode() and not self._docker_managed():
             QMessageBox.information(self, title, "Managed Docker mode is required; Connect-only mode is read-only.")
             return
+        if pilot_context.offline_blocked(self):
+            QMessageBox.warning(self, title, pilot_context.UNSUPPORTED)
+            return
+        bound = pilot_context.Target.capture(self)
         target = self._character_rename_target()
         identity = self._character_action_identity(username, character_name, character_id)
         if target is None or identity is None:
@@ -6880,7 +7137,8 @@ class MainWindow(QMainWindow):
         if not accepted or new_name == character_name:
             return
         if (
-            self._character_rename_target() != target
+            bound is None or not bound.current(self) or pilot_context.offline_blocked(self)
+            or self._character_rename_target() != target
             or self._character_action_identity(username, character_name, character_id) != identity
         ):
             QMessageBox.warning(self, title, "The selected account or character changed. Refresh and try again.")
@@ -6917,6 +7175,7 @@ class MainWindow(QMainWindow):
         progress.setCancelButton(None)
         progress.setWindowModality(Qt.WindowModality.WindowModal)
         self._character_rename_thread = thread
+        self._character_rename_target_bound = bound
         self._character_rename_worker = worker
         self._character_rename_progress = progress
         self._set_operation_controls_busy(True)
@@ -6947,6 +7206,16 @@ class MainWindow(QMainWindow):
         self._character_rename_progress = None
         thread.deleteLater()
         self._set_operation_controls_busy(False)
+        bound = getattr(self, "_character_rename_target_bound", None)
+        self._character_rename_target_bound = None
+        if bound is not None and not bound.current(self):
+            message = translate_ui_phrase(pilot_context.CHECK)
+            if isinstance(outcome, CharacterRenameError):
+                message += "\n\n" + translate_ui_phrase(str(outcome))
+                if outcome.backup_path:
+                    message += "\n\n" + format_ui_phrase("Backup: {path}", path=str(outcome.backup_path))
+            QMessageBox.warning(self, "Selection Changed", message)
+            return
         self._refresh_characters()
         title = "Rename Character…"
         if isinstance(outcome, CharacterRenameResult):
@@ -7046,6 +7315,18 @@ class MainWindow(QMainWindow):
             )
             return
 
+        if pilot_context.offline_blocked(self):
+            QMessageBox.warning(self, "Delete Character or Account", pilot_context.UNSUPPORTED)
+            return
+        from .core.character_confirmation import Confirmation
+        bound = Confirmation.capture(self, username, character_id, character_name)
+
+        def unchanged():
+            return (bound is not None and bound.current(self)
+                    and not pilot_context.offline_blocked(self) and not is_eve_client_running())
+
+        if not unchanged():
+            return self._cancel_changed_deletion()
         game_active = self._native_game_running(fail_closed=True)
         market_active = self._is_market_running()
         game_owned = self._server_process_alive()
@@ -7090,6 +7371,8 @@ class MainWindow(QMainWindow):
             character_count=len(account.characters),
             services_owned=game_owned or market_owned,
         )
+        if not unchanged():
+            return self._cancel_changed_deletion()
         reply = QMessageBox.question(
             self,
             "Confirm EveJS Deletion",
@@ -7099,6 +7382,8 @@ class MainWindow(QMainWindow):
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
+        if not unchanged():
+            return self._cancel_changed_deletion()
         expected = f"DELETE {confirmation_target}"
         typed, accepted = QInputDialog.getText(
             self,
@@ -7117,8 +7402,13 @@ class MainWindow(QMainWindow):
 
         if not self._update_allows_mutation():
             return
+        if not unchanged():
+            return self._cancel_changed_deletion()
+        directory = bound.review.selection[0]
         request = CharacterDeletionRequest(
-            evejs_root=str(self._cfg.get("evejs_root", "")),
+            evejs_root=str(directory[0]),
+            reviewed_directory=directory,
+            reviewed_roster=bound.identity[2],
             username=username,
             account_id=account.account_id,
             character_id=character_id,
@@ -7126,6 +7416,7 @@ class MainWindow(QMainWindow):
             scope=scope,
         )
         self._character_deletion_request = request
+        self._character_deletion_confirmation = bound
         self._character_deletion_restart_game = game_owned
         self._character_deletion_restart_market = market_owned
         self._character_deletion_restart_mode = restart_mode
@@ -7141,12 +7432,16 @@ class MainWindow(QMainWindow):
         progress.setAutoClose(False)
         progress.show()
         self._character_deletion_progress = progress
+        if (self._character_deletion_request is not request or not bound.current(self, reserved=True)
+                or is_eve_client_running()):
+            return self._cancel_changed_deletion(request)
         if not self._run_stop_sequence(
             stop_game=game_owned,
             stop_market=market_owned,
-            on_complete=self._begin_character_deletion_worker,
+            on_complete=lambda: self._begin_character_deletion_worker(request),
         ):
             self._character_deletion_request = None
+            self._character_deletion_confirmation = None
             self._character_deletion_restart_game = False
             self._character_deletion_restart_market = False
             self._character_deletion_restart_mode = None
@@ -7160,10 +7455,31 @@ class MainWindow(QMainWindow):
                 "changes were made.",
             )
 
-    def _begin_character_deletion_worker(self) -> None:
-        request = self._character_deletion_request
-        if request is None:
+    def _cancel_changed_deletion(self, request=None):
+        if request is not None:
+            if self._character_deletion_request is not request:
+                return
+            progress = self._character_deletion_progress
+            self._character_deletion_progress = None
+            self._character_deletion_request = None
+            self._character_deletion_confirmation = None
+            self._character_deletion_restart_game = False
+            self._character_deletion_restart_market = False
+            self._character_deletion_restart_mode = None
+            if progress is not None:
+                progress.close()
+                progress.deleteLater()
+        QMessageBox.warning(
+            self, "Selection Changed",
+            "The selected account or character changed. Refresh and try again.",
+        )
+
+    def _begin_character_deletion_worker(self, request=None) -> None:
+        if request is None or self._character_deletion_request is not request:
             return
+        bound = getattr(self, "_character_deletion_confirmation", None)
+        if bound is None or not bound.current(self, reserved=True, stopped=True) or is_eve_client_running():
+            return self._cancel_changed_deletion(request)
         if self._native_game_running(fail_closed=True) or is_server_running(
             port=int(Ports.MARKET_RPC)
         ):
@@ -7173,6 +7489,7 @@ class MainWindow(QMainWindow):
                 progress.close()
                 progress.deleteLater()
             self._character_deletion_request = None
+            self._character_deletion_confirmation = None
             self._character_deletion_restart_game = False
             self._character_deletion_restart_market = False
             self._character_deletion_restart_mode = None
@@ -7188,6 +7505,15 @@ class MainWindow(QMainWindow):
                 translate_ui_phrase("Backing up, deleting, and verifying...")
             )
 
+        # Modal progress updates can process input events.
+        if (self._character_deletion_request is not request
+                or not bound.current(self, reserved=True, stopped=True) or is_eve_client_running()):
+            return self._cancel_changed_deletion(request)
+        target = pilot_context.Target.capture(self)
+        if target is None or target.selection != bound.review.selection or pilot_context.offline_blocked(self):
+            return self._cancel_changed_deletion(request)
+        self._character_deletion_target = target
+        self._character_deletion_confirmation = None
         worker_factory = getattr(self, "_character_deletion_worker_factory", None)
         worker = (
             worker_factory(request)
@@ -7197,8 +7523,13 @@ class MainWindow(QMainWindow):
         thread = QThread(self)
         move_worker_to_thread(worker, thread)
         thread.started.connect(worker.run)
-        worker.completed.connect(self._on_character_deletion_completed)
-        worker.failed.connect(self._on_character_deletion_failed)
+        def deliver(value, callback):
+            if (self._character_deletion_request is request
+                    and self._character_deletion_outcome is None):
+                callback(value)
+
+        worker.completed.connect(lambda value: deliver(value, self._on_character_deletion_completed))
+        worker.failed.connect(lambda value: deliver(value, self._on_character_deletion_failed))
         thread.finished.connect(
             self._on_character_deletion_thread_finished,
             Qt.ConnectionType.QueuedConnection,
@@ -7247,7 +7578,23 @@ class MainWindow(QMainWindow):
             progress.close()
             progress.deleteLater()
 
-        if self._close_in_progress:
+        target = getattr(self, "_character_deletion_target", None)
+        self._character_deletion_target = None
+        if target is not None and not target.current(self):
+            self._character_deletion_restart_game = False
+            self._character_deletion_restart_market = False
+            self._character_deletion_restart_mode = None
+            if self._close_in_progress:
+                QTimer.singleShot(0, self.close)
+                return
+            message = translate_ui_phrase(pilot_context.CHECK)
+            if getattr(outcome, "message", ""):
+                message += "\n\n" + outcome.message
+            QMessageBox.warning(self, "Selection Changed", message)
+            return
+        restart_safe = (isinstance(outcome, CharacterDeletionResult) or
+                        (isinstance(outcome, CharacterDeletionFailure) and outcome.restart_safe is True))
+        if self._close_in_progress or not restart_safe:
             self._character_deletion_restart_game = False
             self._character_deletion_restart_market = False
             self._character_deletion_restart_mode = None
@@ -7343,11 +7690,8 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(
                 self,
                 "Deletion Failed",
-                f"{outcome.message}\n\n"
-                + translate_ui_phrase(
-                    "The launcher attempted automatic rollback; no unverified deletion "
-                    "was accepted."
-                ),
+                translate_ui_phrase('The original save was preserved.' if restart_safe else 'The launcher could not verify the save. Keep Game and Market stopped and review the backup before restarting.')
+                + "\n\n" + outcome.message,
             )
 
         if self._close_in_progress:
@@ -7432,7 +7776,7 @@ class MainWindow(QMainWindow):
             return None
 
         auto_login_enabled = bool(
-            self._cfg.get("auto_login_enabled", False)
+            self._cfg.get("auto_login_enabled", True)
         )
         docker = self._docker_mode()
         overview_bridge = None
@@ -7572,13 +7916,22 @@ class MainWindow(QMainWindow):
     ) -> None:
         """Track a successfully created process and start its window restorer."""
         request = result.request
-        tracked = self._tracker.add(
+        from .core.host import IS_WINDOWS
+
+        client = self._tracker.add(
             request.username,
             request.character_name,
             result.process,
         )
-        if tracked is not None:
-            tracked.character_id = request.character_id
+        window_args = (result.process,)
+        if IS_WINDOWS:
+            client.watch_first_window = True
+            if not getattr(self, "_client_window_signal_connected", False):
+                self._client_window_detected.connect(self._refresh_character_views, Qt.ConnectionType.QueuedConnection)
+                self._client_window_signal_connected = True
+            window_args = (result.process, 60, client, self._client_window_detected)
+        if client is not None:
+            client.character_id = request.character_id
         sessions = getattr(self, "_client_sessions", None)
         if sessions is not None:
             sessions.save(self._tracker, self._cfg)
@@ -7592,7 +7945,7 @@ class MainWindow(QMainWindow):
         )
         threading.Thread(
             target=_restore_eve_window,
-            args=(result.process,),
+            args=window_args,
             daemon=True,
         ).start()
 
@@ -7985,11 +8338,14 @@ class MainWindow(QMainWindow):
         gate.deleteLater()
         queue.item_finished(True)
 
-    def _can_launch_row(self, username, character_name, character_id):
+    def _can_launch_row(self, username, character_name, character_id, *, account_id=None):
         if character_id is None:
-            return True  # Explicit account login does not select a character.
-        return any(a.username == username and c.name == character_name and c.char_id == character_id
-                   for a in self._picker_accounts() for c in a.characters)
+            return account_id is None  # Explicit account login has no selected pilot.
+        return any(
+            a.username == username and (account_id is None or a.account_id == account_id)
+            and c.name == character_name and c.char_id == character_id
+            for a in self._picker_accounts() for c in a.characters
+        )
 
     def _on_character_launch(
         self,
@@ -8258,6 +8614,9 @@ class MainWindow(QMainWindow):
         return "No visible accounts available"
 
     def _launch_all(self) -> None:
+        if message := MainWindow._save_recovery_warning(self):
+            QMessageBox.warning(self, "Saves", message)
+            return
         """Queue the selected group (or All Visible) serially."""
         if self.__dict__.get("_data_load_error") and self.__dict__.get("_accounts"):
             return
@@ -8294,7 +8653,9 @@ class MainWindow(QMainWindow):
                 and account.username
                 not in getattr(self, "_pending_client_launches", set())
             ):
-                candidates.append((account, character))
+                # Roster refreshes can mutate these rows while services start or
+                # the queue waits for the preceding client's window.
+                candidates.append((replace(account, characters=[]), replace(character)))
         if not candidates:
             if not launch_rows:
                 QMessageBox.information(self, "Launch All", self._empty_batch_launch_reason(selected_group))
@@ -8336,15 +8697,23 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "Invalid Configuration", context_error)
             return
         stagger_seconds = max(0, int(self._cfg.get("stagger_delay_sec", 3)))
-        queue = AsyncClientLaunchQueue(
-            candidates,
-            lambda candidate: self._start_client_launch(
-                candidate[0].username,
-                candidate[1].name,
-                character_id=candidate[1].char_id,
+        def launch_current(candidate):
+            account, pilot = candidate
+            if not self._can_launch_row(account.username, pilot.name, pilot.char_id,
+                                        account_id=account.account_id):
+                log.info("Skipped queued pilot after roster or visibility changed")
+                return False
+            return self._start_client_launch(
+                account.username,
+                pilot.name,
+                character_id=pilot.char_id,
                 launch_context=launch_context,
                 from_queue=True,
-            ),
+            )
+
+        queue = AsyncClientLaunchQueue(
+            candidates,
+            launch_current,
             stagger_ms=stagger_seconds * 1_000,
             parent=self,
         )
@@ -8662,7 +9031,7 @@ class MainWindow(QMainWindow):
 
     def _refresh_characters(self) -> None:
         """Schedule one serialized account refresh outside the GUI thread."""
-        if (self.__dict__.get("_save_migration_thread") is not None
+        if (self.__dict__.get("_save_migration_worker") is not None
                 or self.__dict__.get("_evejs_update_dialog") is not None):
             return
         if self._close_in_progress or vars(self).get("_runtime_startup_deferred", False):
@@ -8671,22 +9040,7 @@ class MainWindow(QMainWindow):
         if activity_timer is not None:
             activity_timer.stop()
 
-        evejs_root = str(self._cfg.get("evejs_root", ""))
-        if not evejs_root:
-            self._account_request_token = None
-            self._last_roster_token = None
-            self._pending_account_request = None
-            self._account_start_scheduled = False
-            if self._account_worker is not None:
-                self._account_worker.request_cancel()
-            self._cancel_detail_load()
-            self._data_selection = None
-            self._clear_data_load_error()
-            self._accounts = []
-            self._group_target_identity = None
-            self._group_storage_identity = None
-            self._group_state = TargetGroupState()
-            self._refresh_character_views()
+        if self._clear_unavailable_roster():
             return
 
         self._cancel_detail_load()
@@ -8702,6 +9056,30 @@ class MainWindow(QMainWindow):
             self._account_worker.request_cancel()
             return
         self._schedule_account_load()
+
+    def _clear_unavailable_roster(self) -> bool:
+        root = str(self._cfg.get("evejs_root") or "")
+        if installation_folder_present(root):
+            return False
+        self._cancel_data_loads()
+        self._data_selection = None
+        self._clear_data_load_error()
+        if root.strip():
+            self._data_load_error = MISSING_INSTALLATION
+        self._accounts = []
+        self._group_target_identity = None
+        self._group_storage_identity = None
+        self._group_state = TargetGroupState()
+        self._character_order = ()
+        self._character_order_writable = False
+        clear = getattr(self.__dict__.get("_settings_page"), "set_shared_profile_accounts", None)
+        if callable(clear):
+            clear([], "")
+        invalidate = getattr(self.__dict__.get("_characters_page"), "invalidate_portrait_target", None)
+        if callable(invalidate):
+            invalidate()
+        self._refresh_character_views()
+        return True
 
     def _data_settings_identity(self) -> tuple[object, ...]:
         """Return the exact settings tuple that authorizes one data result."""
@@ -8814,11 +9192,20 @@ class MainWindow(QMainWindow):
         if request is None:
             return
         token, selection_factory = request
-        if token is not self._account_request_token:
+        if token is not self._account_request_token or not self._data_token_is_current(token):
             return
+        if self._clear_unavailable_roster():
+            return
+        root = self._cfg.get("evejs_root")
+
+        def selected_source():
+            if not installation_folder_present(root):
+                from .core.runtime.data import DataSourceError
+                raise DataSourceError("missing_installation", MISSING_INSTALLATION)
+            return selection_factory()
 
         thread = QThread(self)
-        worker = AccountLoader(selection_factory, token=token)
+        worker = AccountLoader(selected_source, token=token)
         move_worker_to_thread(worker, thread)
         thread.started.connect(worker.run)
         worker.roster_ready.connect(self._on_account_load_completed)
@@ -8846,6 +9233,7 @@ class MainWindow(QMainWindow):
             self._close_in_progress
             or token is not self._account_request_token
             or not self._data_token_is_current(token)
+            or self._clear_unavailable_roster()
             or not self._docker_data_selection_is_current(result.selection)
         ):
             return
@@ -8877,6 +9265,8 @@ class MainWindow(QMainWindow):
             or not self._data_token_is_current(failure.token)
         ):
             return
+        if self._clear_unavailable_roster():
+            return
         diagnostic = getattr(failure, "diagnostic", None)
         from src.core.runtime.data_diagnostics import DataDiagnostic
         log.warning("Character account load failed (%s) %s", failure.code,
@@ -8888,16 +9278,12 @@ class MainWindow(QMainWindow):
         self._data_load_warning = ""
         cached = self.__dict__.get("_last_roster_token")
         token = failure.token
-        if (failure.code in {"export_timeout", "roster_timeout", "mod_lifecycle_busy"}
+        if (failure.code in {"export_timeout", "roster_timeout"}
                 and cached is not None and cached.settings_identity == token.settings_identity
                 and self._accounts and cached.target_identity == token.target_identity
                 and (not self._docker_mode() or (cached.target_identity is not None
                      and cached.target_identity == self._current_observed_docker_target_identity()))):
-            self._data_load_error = (
-                "Docker mod preparation is in progress. Showing the last loaded roster."
-                if failure.code == "mod_lifecycle_busy"
-                else "Character refresh timed out. Showing the last loaded roster."
-            )
+            self._data_load_error = "Character refresh timed out. Showing the last loaded roster."
         else:
             self._last_roster_token = None
             self._data_load_error = failure.message or "Character data could not be loaded."
@@ -9094,6 +9480,9 @@ class MainWindow(QMainWindow):
         )
         if not callable(creation_setter):
             return
+        if self.__dict__.get("_data_load_error") == MISSING_INSTALLATION:
+            creation_setter(False, MISSING_INSTALLATION)
+            return
         if not self._cfg.get("evejs_root", "") or not self._cfg.get(
             "client_path",
             "",
@@ -9197,7 +9586,7 @@ class MainWindow(QMainWindow):
                 self._accounts,
                 list(hidden),
                 self._tracker,
-                "" if self._docker_mode() else evejs_root,
+                "" if self._docker_mode() or self._data_load_error == MISSING_INSTALLATION else evejs_root,
                 portrait_target=self._current_portrait_target(),
             )
         except Exception:
@@ -10264,7 +10653,7 @@ class MainWindow(QMainWindow):
 
     def _close_console_for_target_change(self) -> None:
         panel = getattr(self, "_console_panel", None)
-        if panel is not None and not panel.isHidden():
+        if panel is not None and panel.isVisible():
             panel.stop()
         else:
             self._stop_docker_log_stream()
@@ -10332,7 +10721,7 @@ class MainWindow(QMainWindow):
             return
         get_console = get_server_console_log if name == "server" else get_market_console_log
         self._set_console_service(name)
-        self._console_panel.tail(get_console(evejs_root), title=name.title())
+        self._console_panel.tail(get_console(evejs_root), title=f"{name.title()} Console")
 
     # ── Event filter: resize cursors + click-outside-console ──────────
 
@@ -10717,8 +11106,6 @@ class MainWindow(QMainWindow):
     def _settings_save_rejection(self, draft: dict) -> str | None:
         """Reject unsafe Native endpoint changes before Settings writes disk."""
         from .core.application_operations import update_active
-        if getattr(self, "_save_migration_thread", None) is not None:
-            return "Wait for the current operation to finish before transferring a save."
         if getattr(self, "_drone_recovery_request", None) is not None:
             return "Wait for the active operation to finish before recovering drone groups."
         if update_active(self):
@@ -10998,9 +11385,6 @@ class MainWindow(QMainWindow):
         if getattr(self, "_character_rename_thread", None) is not None:
             event.ignore()
             return
-        if getattr(self, "_save_migration_thread", None) is not None:
-            event.ignore()
-            return
         if getattr(self, "_drone_recovery_request", None) is not None:
             event.ignore()
             return
@@ -11172,7 +11556,7 @@ class MainWindow(QMainWindow):
         owns_market = (
             self._market_proc is not None and self._market_proc.poll() is None
         )
-        if owns_game or owns_market:
+        if owns_game or owns_market or (getattr(self._market_proc, "linux_lu_market", False) is True or isinstance(getattr(self._market_proc, "stock_market_image", None), Path)):
             self._close_in_progress = True
             self._close_after_lifecycle = True
             if self._run_stop_sequence(

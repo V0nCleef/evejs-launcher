@@ -114,6 +114,11 @@ def watch(center, dialog):
 
         after(dialog, "show_error", save_error)
     elif kind == "SetupWizard":
+        def guarded_save(save):
+            gate = getattr(center.host, "editions", None)
+            if gate is None or gate.allow():
+                return save()
+        around(dialog, "_save_and_accept", guarded_save)
         def wizard_status(label, text, state="idle", **kwargs):
             if label is dialog._docker_status and state == "error" and not dialog._close_after_docker_preflight:
                 center.observed("Docker setup", text)

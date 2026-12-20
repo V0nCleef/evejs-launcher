@@ -2,6 +2,24 @@
 
 ## Changelog
 
+## v2.1.0 · EveJS Classic and Living Universe
+
+- Choose EveJS Classic or Living Universe and keep existing Classic playthroughs.
+- Set up a new public LU world with sandbox options or link an existing Native setup.
+- Set up 10,000 AI pilots by default. Choose 5,000, 15,000 or the experimental 20,000 before first launch.
+- Use Install from file with the official LU package and its matching checksum. Setup may still need additional downloads.
+- Prepare matching EVE records for Docker’s first database build. Keep the game client and graphics cache outside containers.
+- Check the Linux client certificate before creating the Docker world and request SELinux labels on project files.
+- Use experimental character templates with a new ID on compatible LU worlds under the same account. Back up first. Market orders stay behind.
+- Pause a downloaded LU installation before running setup and return to step 3 after closing the launcher.
+- Recognize newer public LU patches on Managed Docker even when the bundle number stays the same.
+- Create a dedicated TQ folder from a matching client in either direction. Keep one shared ResFiles cache.
+- Link an existing Linux installation using the client location recorded by Linux Setup.
+- Handle linked Linux configuration directories during startup.
+- Check the official public LU releases with the same certificate verification as the launcher updater.
+- Give LU more time to prepare a new world before reporting a startup timeout.
+- Include the missing Market build helper for the affected LU Dockerfile and recognize the empty folders supplied by its image.
+
 ## v2.0.0 — Faction themes, Lyra and a new Home
 
 - Choose a faction on first launch and change it later under Appearance. Each Home scene plays once and holds its final frame.

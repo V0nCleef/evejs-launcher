@@ -1,4 +1,4 @@
-"""EveJS treatment of stock dialogs."""
+"""EveJS treatment of stock dialogs. Offline rehearsals never contact an updater."""
 from types import SimpleNamespace
 from PyQt6.QtCore import QEvent,QObject,Qt,QTimer
 from PyQt6.QtWidgets import QDialog,QLabel,QApplication,QPushButton

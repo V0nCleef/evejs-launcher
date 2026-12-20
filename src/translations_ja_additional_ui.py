@@ -43,6 +43,7 @@ ADDITIONAL_JA_UI_PHRASES: dict[str, str] = {
     "Inspect capsule telemetry, organise launch groups, and deploy a pilot.": "カプセルのテレメトリを確認し、起動グループを整理してパイロットを展開します。",
     "LAUNCH {target} ({count})": "{target}を起動（{count}）",
     "LAUNCHING": "起動中",
+    "WINDOW PENDING": "ウィンドウ待機中",
     "LAUNCHING{label} {attempted} OF {total}…": "起動中{label} {attempted}/{total}…",
     "Launch every eligible visible account": "対象となる表示中の全アカウントを起動",
     "Launch every ready character in this group": "このグループで準備済みの全キャラクターを起動",

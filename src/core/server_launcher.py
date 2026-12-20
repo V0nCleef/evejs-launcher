@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import socket
 import subprocess
@@ -19,7 +20,7 @@ import threading
 import time
 import tomllib
 from pathlib import Path
-from .host import IS_LINUX
+from .host import IS_LINUX, external_process_environment
 
 from ..constants import Ports
 from ..config import CONFIG_DIR
@@ -33,12 +34,10 @@ from .mod_runtime_state import (
     validate_mod_runtime_plan,
 )
 from .evejs_compatibility import (
-    SHARED_GAME_STORE_RELEASES,
-    EveJSSetupRequired,
+    SHARED_STORE_EVEJS_VERSIONS,
     inspect_evejs_runtime,
     require_completed_evejs_setup,
 )
-from .mod_evejs_compatibility import installed_evejs_version
 from .native_config_preflight import (
     NativeConfigPreflightError,
     validate_native_server_config,
@@ -198,6 +197,8 @@ def inspect_native_market_database(
             ))
 
         database_uri = f"{database_path.resolve(strict=True).as_uri()}?mode=ro"
+        from .lu_playthrough_gate import checked_preflight_uri
+        database_uri = checked_preflight_uri(evejs_root, database_path, database_uri)
         # Connection's own context manager controls transactions, not its
         # lifetime. Explicit closing releases Windows file handles on every path.
         with closing(sqlite3.connect(database_uri, uri=True, timeout=0.0)) as connection:
@@ -729,21 +730,32 @@ def ensure_native_game_dependencies(server_dir: Path) -> None:
     _append_game_console(console, "Native Game dependencies repaired and verified.")
 
 
-def _require_release_node(
-    version: str | None, server_dir: Path, *, node: str = "node", env: dict[str, str] | None = None,
-) -> None:
-    if version not in SHARED_GAME_STORE_RELEASES:
-        return
-    probe = _run_game_dependency_command(
-        [node, "--version"], server_dir, purpose="check the EveJS Node.js version",
-        timeout_sec=10, capture_output=True, env=env,
+def _verify_shared_store_node(server_dir: Path, env: dict[str, str]) -> str:
+    """Verify the Node and SQLite runtime installed by this release's Setup."""
+    path = next((value for key, value in env.items() if key.upper() == "PATH"), "")
+    executable = shutil.which("node", path=path)
+    requirement = "This EveJS release requires Node.js 26.13.1 or a newer Node 26 release."
+    if not executable:
+        raise RuntimeError(f"{requirement} Install it through EveJS Setup and reopen the launcher.")
+    version = _run_game_dependency_command(
+        [executable, "--version"], server_dir, purpose="verify the selected EveJS Node.js runtime",
+        timeout_sec=NATIVE_GAME_PROBE_TIMEOUT_SEC, capture_output=True, env=env,
     )
-    match = re.fullmatch(r"v26\.(\d+)\.(\d+)", (probe.stdout or "").strip())
-    if probe.returncode != 0 or match is None or tuple(map(int, match.groups())) < (13, 1):
+    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", (version.stdout or "").strip())
+    if version.returncode or not match or int(match[1]) != 26 or (int(match[2]), int(match[3])) < (13, 1):
+        raise RuntimeError(f"{requirement} Install it through EveJS Setup and reopen the launcher.")
+
+    sqlite = _run_game_dependency_command(
+        [executable, "-e", _BETTER_SQLITE3_PROBE_SCRIPT], server_dir,
+        purpose="verify the selected EveJS SQLite dependency",
+        timeout_sec=NATIVE_GAME_PROBE_TIMEOUT_SEC, env=env,
+    )
+    if sqlite.returncode:
         raise RuntimeError(
-            f"EveJS {version} requires Node.js 26.13.1 or later in the "
-            "26.x series. Check the Node.js executable selected for this installation."
+            "The selected EveJS SQLite dependency is unavailable. Open the Game Console for details "
+            "and use SetupEveJSGui.bat to finish or repair setup."
         )
+    return executable
 
 
 def _prepare_native_game_store_environment(
@@ -751,9 +763,9 @@ def _prepare_native_game_store_environment(
     server_dir: Path,
     env: dict[str, str],
     *,
-    node: str = "node",
+    shared_store_node: str | None = None,
 ) -> None:
-    """Check shared saves and preserve older releases' GameStore selection."""
+    """Select the GameStore with the selected release's validation contract."""
     local_root = evejs_root / "_local"
     legacy_store = local_root / "newDatabase"
     canonical_store = local_root / "gameStore"
@@ -761,33 +773,21 @@ def _prepare_native_game_store_environment(
     # Never inherit an override that belongs to another selected installation.
     env.pop("EVEJS_GAMESTORE_DATA_DIR", None)
 
-    shared_store_check = server_dir / "src/gameStore/startupSharedStore.js"
-    release = installed_evejs_version(evejs_root)
-    if release in SHARED_GAME_STORE_RELEASES or shared_store_check.is_file():
-        if canonical_data.is_dir():
-            env["EVEJS_GAMESTORE_DATA_DIR"] = str(canonical_data.resolve())
-        if release in SHARED_GAME_STORE_RELEASES:
-            checker = shared_store_check.resolve()
-            if not checker.is_relative_to(evejs_root.resolve()) or not checker.is_file():
-                raise EveJSSetupRequired("The selected EveJS release has no verified local GameStore format checker.")
-            check_env = {
-                key: value for key, value in env.items()
-                if key.upper() not in {"NODE_OPTIONS", "NODE_PATH"}
-            }
-            try:
-                check = _run_game_dependency_command(
-                    [node, str(checker), "--check"],
-                    server_dir, purpose="check the EveJS save format", timeout_sec=30, env=check_env,
-                )
-                if check.returncode != 0:
-                    raise RuntimeError(f"EveJS save format check exited with code {check.returncode}.")
-            except RuntimeError as exc:
-                _append_game_console(get_server_console_log(evejs_root), str(exc))
-                raise EveJSSetupRequired(
-                    "The selected EveJS save could not be verified for startup. "
-                    "See the Game Console for details and complete the release's "
-                    "Game save format step with both services stopped."
-                ) from exc
+    if shared_store_node is not None:
+        check_script = (server_dir / "src/gameStore/startupSharedStore.js").resolve()
+        if not check_script.is_relative_to(evejs_root.resolve()) or not check_script.is_file():
+            raise RuntimeError("The selected EveJS save check is missing. Verify this installation with EveJS Setup.")
+        result = _run_game_dependency_command(
+            [shared_store_node, str(check_script.resolve()), "--check"], server_dir,
+            purpose="check the selected EveJS shared save",
+            timeout_sec=NATIVE_GAME_PROBE_TIMEOUT_SEC, env=env,
+        )
+        if result.returncode:
+            raise RuntimeError(
+                "The selected EveJS release could not open this save in its shared database format. "
+                "See the Game Console for details. With Game and Market stopped, "
+                "use SetupEveJSGui.bat to finish the upgrade or recover the save from its backup."
+            )
         return
 
     migration_script = (
@@ -902,10 +902,24 @@ def start_game_server(
     console = get_server_console_log(runtime_root)
     console.parent.mkdir(parents=True, exist_ok=True)
     console.write_text("", encoding="utf-8")
-    _require_release_node(layout.evejs_version, server_dir)
-    ensure_native_game_dependencies(server_dir)
-
+    shared_store_node = None
     env = os.environ.copy()
+    if layout.evejs_version in SHARED_STORE_EVEJS_VERSIONS:
+        if not layout.config_preflight_supported:
+            raise RuntimeError("The selected EveJS release could not verify its config manager. Repair the installation with EveJS Setup.")
+        env = {
+            key: value for key, value in external_process_environment(env).items()
+            if key.upper() not in {"NODE_OPTIONS", "NODE_PATH"}
+        }
+        shared_store_node = _verify_shared_store_node(server_dir, env)
+    else:
+        if (server_dir / "src/gameStore/startupSharedStore.js").is_file():
+            raise RuntimeError(
+                "This EveJS installation has a shared save format but its release could not be verified. "
+                "Check that the server and version metadata came from the same EveJS release."
+            )
+        ensure_native_game_dependencies(server_dir)
+
     env["EVEJS_PROXY_LOCAL_INTERCEPT"] = "1"
     # Never let an inherited data-root selection route this install's writes
     # into another EveJS root. The layout resolved above uses EveJS's default
@@ -930,7 +944,10 @@ def start_game_server(
     else:
         _append_game_console(console, "Native EveJS config preflight is unavailable; continuing with the legacy startup check.")
 
-    _prepare_native_game_store_environment(runtime_root, server_dir, env)
+    if shared_store_node is None:
+        _prepare_native_game_store_environment(runtime_root, server_dir, env)
+    else:
+        _prepare_native_game_store_environment(runtime_root, server_dir, env, shared_store_node=shared_store_node)
 
     if mod_runtime_plan is None:
         cmd = build_game_server_command(evejs_root, mode)
@@ -941,6 +958,8 @@ def start_game_server(
             mod_runtime_plan=mod_runtime_plan,
         )
         stage_shared_menu(runtime_root, mod_runtime_plan.shared_menu)
+    if shared_store_node is not None:
+        cmd[0] = shared_store_node
 
     # Dependency checks and legacy-store migration can write arbitrary launcher
     # diagnostics to the normal Game console.  The attestation input begins
@@ -991,6 +1010,7 @@ def start_market_server(evejs_root: str) -> subprocess.Popen:
     Stdout and stderr write directly to a temp log file so the launcher's
     console panel can tail Market without owning its output lifecycle.
     """
+    require_completed_evejs_setup(Path(evejs_root))
     if IS_LINUX:
         from .linux_services import start_market
         return start_market(evejs_root)
@@ -998,7 +1018,6 @@ def start_market_server(evejs_root: str) -> subprocess.Popen:
     cargo_toml = market_dir / "Cargo.toml"
     if not cargo_toml.exists():
         raise FileNotFoundError(f"Market server project not found: {cargo_toml}")
-    require_completed_evejs_setup(Path(evejs_root))
 
     # Use the pre-built binary if available, otherwise cargo run
     binary = market_dir / "target" / "release" / get_market_binary_name()
@@ -1015,6 +1034,21 @@ def start_market_server(evejs_root: str) -> subprocess.Popen:
             "serve",
         ]
 
+    from .lu_authors import lu_source_registration
+    from .mod_evejs_compatibility import installed_evejs_version
+    # Cargo is a compiler/wrapper, not the retained Market executable.
+    private_market = (
+        cmd[0] != "cargo"
+        and lu_source_registration(str(Path(evejs_root).absolute())) is not None
+        and installed_evejs_version(Path(evejs_root)) == "261130.2"
+    )
+    if private_market:
+        from .living_universe import inspect_path
+        market_image = inspect_path(
+            Path(evejs_root).absolute(), "externalservices/market-server/target/release/market-server.exe"
+        ).resolve(strict=True)
+    from .stock_market_stop import windows_image
+    stock_image = windows_image(evejs_root) if not private_market and cmd[0] != "cargo" else None
     env = os.environ.copy()
 
     console = get_market_console_log(evejs_root)
@@ -1029,7 +1063,7 @@ def start_market_server(evejs_root: str) -> subprocess.Popen:
             cwd=str(market_dir),
             env=env,
             stdin=subprocess.DEVNULL,
-            **get_hidden_process_flags(),
+            **(get_graceful_server_process_flags() if private_market else get_hidden_process_flags()),
         )
     except Exception as exc:
         _append_market_console_marker(
@@ -1039,6 +1073,10 @@ def start_market_server(evejs_root: str) -> subprocess.Popen:
         )
         raise
     _append_market_console_marker(console, f"Market process started with PID {proc.pid}.")
+    if private_market:
+        proc.lu_market_console = market_image
+    elif stock_image is not None:
+        proc.stock_market_image = stock_image
     if cmd[0] == "cargo":
         proc.market_cargo_wrapper = True
 

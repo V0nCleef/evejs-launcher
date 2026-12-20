@@ -53,6 +53,9 @@ class MusicMeter(QObject):
             self.output = None
 
     def eventFilter(self, obj, event):
+        from PyQt6 import sip
+        if sip.isdeleted(self.owner.window):
+            return False
         if obj is self.button:
             if event.type() == QEvent.Type.Wheel:
                 self.adjust_volume(event)

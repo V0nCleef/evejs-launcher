@@ -101,13 +101,72 @@ function capture(entries, bundle, hostOwner) {
   return before;
 }
 
+// Older launchers staged every changed member before renaming the first one.
+// Require the full multiset of remnants beside the selected files, including
+// the displaced original at a rename boundary. Never remove these directories.
+function legacyEvidence(entries, previous, incoming) {
+  const live = inventory(entries);
+  const changes = entries.filter(([k]) => previous[k] !== incoming[k]);
+  const expected = new Map();
+  let published = false;
+  let untouched = false;
+  let stopped = false;
+  let between = false;
+  for (const [k, file] of changes) {
+    const parent = path.dirname(file);
+    const before = previous[k], after = incoming[k];
+    if (!expected.has(parent)) expected.set(parent, []);
+    let pair;
+    if (!stopped && live[k] === after) {
+      pair = [before, null];
+      published = true;
+    } else if (live[k] === before) {
+      pair = [null, after];
+      stopped = untouched = true;
+    } else if (!stopped && !live[k] && before && after) {
+      pair = [before, after];
+      between = stopped = true;
+    } else {
+      throw Error("The current files do not match an interrupted restore.");
+    }
+    expected.get(parent).push(JSON.stringify(pair));
+  }
+  if (!between && !(published && untouched)) throw Error("No partial swap could be verified.");
+  for (const [name] of entries) {
+    if (previous[name] === incoming[name] && live[name] !== previous[name]) {
+      throw Error("Another save member changed.");
+    }
+  }
+  for (const [parent, needed] of expected) {
+    const seen = [];
+    for (const name of fs.readdirSync(parent)) {
+      if (!name.startsWith(".evejs-save-migration-")) continue;
+      if (!/^\.evejs-save-migration-[a-zA-Z0-9]{6}$/.test(name) || seen.length >= needed.length) {
+        throw Error("Extra restore staging data needs manual review.");
+      }
+      const dir = path.join(parent, name);
+      plain(dir);
+      if (!stat(dir)?.isDirectory() || fs.readdirSync(dir).some(key => !["original","incoming"].includes(key))) {
+        throw Error("Unrecognized restore staging data.");
+      }
+      seen.push(JSON.stringify([fingerprint(path.join(dir,"original")),fingerprint(path.join(dir,"incoming"))]));
+    }
+    if (JSON.stringify(seen.sort()) !== JSON.stringify(needed.sort())) {
+      throw Error("Missing or changed files from the interrupted restore.");
+    }
+  }
+  if (!same(live, inventory(entries))) throw Error("The save changed during review.");
+  return live;
+}
+
+
 function renameSaveMember(from, to) {
   for (let retry = 0; ; retry++) {
     try {
       fs.renameSync(from, to);
       return;
     } catch (error) {
-      if (process.platform !== "win32" || error.code !== "EPERM" || retry === 3) throw error;
+      if (process.platform !== "win32" || !["EPERM", "EBUSY"].includes(error.code) || retry === 3) throw error;
       // Give brief Windows sharing conflicts time to clear inside the transaction.
       Atomics.wait(renamePause, 0, 0, 50 * 2 ** retry);
     }
@@ -200,6 +259,7 @@ try {
   if (bundle) plain(bundle);
   let result;
   if (operation === "inventory") result = inventory(entries);
+  else if (operation === "legacy") result = legacyEvidence(entries, expected, incoming);
   else if (operation === "capture") result = capture(entries, bundle, hostOwner);
   else if (operation === "replace") result = replace(entries, bundle, expected, incoming, keep, docker);
   else throw Error("Unsupported transfer action.");

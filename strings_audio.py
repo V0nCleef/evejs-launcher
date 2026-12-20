@@ -1,4 +1,4 @@
-"""EveJS appearance, startup preferences, companion and sound controls."""
+"""EveJS Lab appearance, startup preferences, companion and sound controls."""
 
 ROWS = r'''
 Settings|Einstellungen|Instellingen|Paramètres|Настройки|设置|設定|설정
@@ -20,17 +20,22 @@ Hover over Settings or click it to choose a section.|Zeige auf Einstellungen ode
 APPEARANCE|ERSCHEINUNGSBILD|UITERLIJK|APPARENCE|ОФОРМЛЕНИЕ|外观|外観|외관
 View Home|Zur Startseite|Naar startpagina|Voir l’accueil|На главную|查看主页|ホームを表示|홈 보기
 Applies to the interface and backgrounds.|Gilt für die Oberfläche und die Hintergründe.|Geldt voor de interface en achtergronden.|S’applique à l’interface et aux arrière-plans.|Применяется к интерфейсу и фонам.|应用于界面和背景。|画面と背景に適用されます。|인터페이스와 배경에 적용됩니다.
+Applies to the interface and backgrounds in both editions.|Gilt für die Oberfläche und die Hintergründe beider Editionen.|Geldt voor de interface en achtergronden van beide edities.|S’applique à l’interface et aux arrière-plans des deux éditions.|Применяется к интерфейсу и фонам в обеих версиях.|应用于两个版本的界面和背景。|両エディションの画面と背景に適用されます。|두 에디션 모두의 인터페이스와 배경에 적용됩니다.
 Reduce motion|Bewegung reduzieren|Minder beweging|Réduire les animations|Меньше анимации|减少动态效果|動きを減らす|동작 줄이기
 {faction} / FACTION THEME|{faction} / FRAKTIONSDESIGN|{faction} / FACTIETHEMA|{faction} / THÈME DE FACTION|{faction} / ТЕМА ФРАКЦИИ|{faction} / 势力主题|{faction} / 勢力テーマ|{faction} / 세력 테마
 {faction} interface and backgrounds|Oberfläche und Hintergründe von {faction}|Interface en achtergronden van {faction}|Interface et arrière-plans de {faction}|Интерфейс и фоны фракции {faction}|{faction} 界面和背景|{faction} の画面と背景|{faction} 인터페이스와 배경
 {faction} ship|Schiff der Fraktion {faction}|Schip van {faction}|Vaisseau de la faction {faction}|Корабль фракции {faction}|{faction} 舰船|{faction} の艦船|{faction} 함선
+{faction} station|Station der Fraktion {faction}|Station van {faction}|Station de la faction {faction}|Станция фракции {faction}|{faction} 空间站|{faction} のステーション|{faction} 정거장
 STARTUP|STARTVERHALTEN|OPSTARTEN|DÉMARRAGE|ЗАПУСК|启动|起動|시작
 STARTUP / {playthrough}|STARTVERHALTEN / {playthrough}|OPSTARTEN / {playthrough}|DÉMARRAGE / {playthrough}|ЗАПУСК / {playthrough}|启动 / {playthrough}|起動 / {playthrough}|시작 / {playthrough}
 Auto-start server|Server automatisch starten|Server automatisch starten|Démarrage auto du serveur|Автозапуск сервера|自动启动服务器|サーバーを自動起動|서버 자동 시작
 Auto-start market|Markt automatisch starten|Markt automatisch starten|Démarrage auto du marché|Автозапуск рынка|自动启动市场|マーケットを自動起動|마켓 자동 시작
 Auto-login character|Charakter automatisch anmelden|Personage automatisch aanmelden|Connexion auto du personnage|Автовход в игру|自动登录角色|キャラクターの自動ログイン|캐릭터 자동 로그인
 Close button|Schließen-Schaltfläche|Sluitknop|Bouton Fermer|Кнопка закрытия|关闭按钮|閉じるボタン|닫기 버튼
+Changes save automatically. Startup switches apply to this Lab playthrough only. No services or clients will start.|Änderungen werden automatisch gespeichert. Die Startoptionen gelten nur für diesen Lab-Spielstand. Es werden keine Dienste oder Clients gestartet.|Wijzigingen worden automatisch opgeslagen. De opstartopties gelden alleen voor deze speelwereld in het Lab. Er worden geen diensten of clients gestart.|Les modifications sont enregistrées automatiquement. Les options de démarrage ne concernent que cette partie du Lab. Aucun service ni client ne sera lancé.|Изменения сохраняются автоматически. Настройки запуска действуют только для этого мира стенда. Службы и клиенты не запустятся.|更改会自动保存。启动选项仅适用于当前 Lab 存档。不会启动任何服务或客户端。|変更は自動保存されます。起動設定はこの Lab のプレイデータにのみ適用されます。サービスもクライアントも起動しません。|변경 사항은 자동으로 저장됩니다. 시작 설정은 실험실의 이 플레이 기록에만 적용됩니다. 서비스와 클라이언트는 시작되지 않습니다.
+Launcher on startup|Launcher beim Start|Launcher bij opstarten|Lanceur au démarrage|Лаунчер при запуске|启动时使用的启动器|起動時のランチャー|시작 시 실행할 런처
 Ask every time|Jedes Mal fragen|Elke keer vragen|Toujours demander|Всегда спрашивать|每次询问|毎回確認する|매번 묻기
+Applies to all playthroughs. Click the EveJS logo to switch anytime.|Gilt für alle Spielstände. Zum Wechseln jederzeit auf das EveJS-Logo klicken.|Geldt voor alle speelwerelden. Klik op het EveJS-logo om op elk moment te wisselen.|S’applique à toutes les parties. Cliquez sur le logo EveJS pour changer à tout moment.|Действует для всех миров. Для переключения в любой момент нажмите на логотип EveJS.|适用于所有存档。点击 EveJS 标志可随时切换。|すべてのプレイデータに適用されます。EveJS ロゴをクリックするといつでも切り替えられます。|모든 플레이 기록에 적용됩니다. EveJS 로고를 클릭하면 언제든지 전환할 수 있습니다.
 Pause music|Musik pausieren|Muziek pauzeren|Mettre la musique en pause|Приостановить музыку|暂停音乐|音楽を一時停止|음악 일시 정지
 Play music|Musik abspielen|Muziek afspelen|Écouter la musique|Включить музыку|播放音乐|音楽を再生|음악 재생
 Only the soundtrack is affected.|Dies betrifft nur die Musik.|Dit heeft alleen invloed op de muziek.|Seule la musique est concernée.|Влияет только на музыку.|仅影响背景音乐。|BGM にのみ適用されます。|배경 음악에만 적용됩니다.
@@ -54,6 +59,7 @@ Check the selected audio device|Ausgewähltes Audiogerät prüfen|Controleer het
 Missing audio · {filename}|Audiodatei fehlt · {filename}|Audiobestand ontbreekt · {filename}|Fichier audio manquant · {filename}|Нет аудиофайла · {filename}|缺少音频文件 · {filename}|音声ファイルがありません · {filename}|오디오 파일 없음 · {filename}
 Check the launcher message.|Sieh dir die Meldung im Launcher an.|Bekijk de melding in de launcher.|Consulte le message du lanceur.|Проверь сообщение в лаунчере.|请查看启动器消息。|ランチャーのメッセージを確認してね。|런처 메시지를 확인하세요.
 Quiet on the bridge.|Ruhe auf der Brücke.|Stilte op de brug.|Silence sur la passerelle.|Тишина на мостике.|舰桥上请保持安静。|艦橋ではお静かに。|함교에서는 조용히 하세요.
+Sample pilots loaded|Beispielpiloten geladen|Voorbeeldpiloten geladen|Pilotes de démonstration chargés|Примеры пилотов загружены|已加载示例飞行员|サンプルパイロットを読み込みました|예시 파일럿을 불러왔습니다
 LYRA · Sound & companion|LYRA · Ton und Begleiterin|LYRA · Geluid en metgezel|LYRA · Son et assistante|LYRA · Звук и помощница|LYRA · 声音与伙伴|LYRA · サウンドとパートナー|LYRA · 사운드 및 도우미
 Play or pause {track}|{track} abspielen oder pausieren|{track} afspelen of pauzeren|Lire ou mettre en pause {track}|Воспроизвести или приостановить {track}|播放或暂停《{track}》|「{track}」を再生または一時停止|{track} 재생 또는 일시 정지
 L A U N C H E R V O I C E|LAUNCHER-STIMME|STEM VAN DE LAUNCHER|VOIX DU LANCEUR|ГОЛОС ЛАУНЧЕРА|启动器语音|ランチャーの音声|런처 음성

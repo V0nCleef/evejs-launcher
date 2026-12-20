@@ -18,20 +18,33 @@ MetadataStatus = Literal["valid", "missing", "invalid_or_conflicting"]
 
 _MAX_SOURCE_BYTES = 2 * 1024 * 1024
 _VERSION_METADATA_PATHS = (Path("package.json"), Path("config/version.json"))
-SHARED_GAME_STORE_RELEASES = frozenset({"261125.3", "261126.2", "261130.2"})
-STOCK_CLIENT_BUILD = "3724492"
+SHARED_STORE_EVEJS_VERSIONS = frozenset({"261125.3", "261126.2", "261130.2"})
+SHARED_STORE_APPLICATION_ID = 0x45564744
+SHARED_STORE_SCHEMA_VERSIONS = (35, 36)
 CONFIG_PREFLIGHT_VERSIONS = frozenset({
-    "0.12.9", "261018.1", "261108.1", "261115.2", *SHARED_GAME_STORE_RELEASES,
+    "0.12.9", "261018.1", "261108.1", "261115.2", *SHARED_STORE_EVEJS_VERSIONS,
 })
 
 
 class EveJSSetupRequired(RuntimeError):
-    """The selected EveJS installation has unfinished setup or update work."""
+    """The selected release is waiting for upstream setup or update work."""
 
 
 def require_completed_evejs_setup(root: Path) -> None:
-    """Keep managed starts out of the upstream updater's pending setup state."""
-    if not root.is_dir() or installed_evejs_version(root) not in SHARED_GAME_STORE_RELEASES:
+    """Block launcher starts after an incomplete file or volume swap."""
+    if restore_pending(root):
+        raise EveJSSetupRequired('A save restore was interrupted. Keep Game and Market stopped. Open Saves and select Restore from File to recover the previous save.')
+    require_completed_update(root)
+
+
+def restore_pending(root: Path) -> bool:
+    from .restore_history import restore_state
+    return restore_state(root)[0] != "clear"
+
+
+def require_completed_update(root: Path) -> None:
+    """Check the existing upstream setup state, also during explicit rollback."""
+    if not root.is_dir() or installed_evejs_version(root) not in SHARED_STORE_EVEJS_VERSIONS:
         return
     relative = Path("_local/setup-state.json")
     setup_file = root / relative
@@ -49,7 +62,7 @@ def require_completed_evejs_setup(root: Path) -> None:
             or not isinstance(state.get("pendingVersion"), str)
         ):
             raise ValueError
-    except (ValueError, TypeError):
+    except (TypeError, ValueError):
         raise EveJSSetupRequired(
             "The selected EveJS setup state could not be verified. Open its setup tool "
             "and finish or recover setup before starting services."

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from math import cos, pi, sin
 
+from PyQt6 import sip
 from PyQt6.QtCore import (
     QAbstractAnimation,
     QEvent,
@@ -225,7 +226,7 @@ class StatusSection(QFrame):
         # Pulsing animation for "Starting..." state
         self._opacity_effect = QGraphicsOpacityEffect(self.dot)
         self.dot.setGraphicsEffect(self._opacity_effect)
-        self._pulse = QPropertyAnimation(self._opacity_effect, b"opacity")
+        self._pulse = QPropertyAnimation(self._opacity_effect, b"opacity", self)
         self._pulse.setDuration(1000)
         self._pulse.setStartValue(0.5)
         self._pulse.setEndValue(1.0)
@@ -275,13 +276,17 @@ class StatusSection(QFrame):
         self._sync_pulse()
 
     def is_animating(self) -> bool:
-        return self._pulse.state() == QAbstractAnimation.State.Running
+        return not sip.isdeleted(self._pulse) and self._pulse.state() == QAbstractAnimation.State.Running
 
     def _on_motion_policy_changed(self, _reduced: bool) -> None:
         self._sync_pulse()
 
     def _sync_pulse(self) -> None:
-        should_run = self._pulse_requested and self._motion.animations_enabled and self._motion_gate.allowed
+        # A late Hide can reach the live section after Qt has retired a child.
+        if sip.isdeleted(self) or sip.isdeleted(self._pulse) or sip.isdeleted(self._opacity_effect):
+            return
+        should_run = (self._pulse_requested and not sip.isdeleted(self._motion)
+                      and self._motion.animations_enabled and self._motion_gate.allowed)
         if should_run:
             if not self.is_animating():
                 self._pulse.start()
@@ -664,11 +669,10 @@ class StatusBar(QFrame):
         self.language_changed.emit(normalized)
 
     def retranslate_ui(self) -> None:
-        """Refresh the footer labels and accessible text."""
+        """Refresh the footer-owned language control."""
         language_tooltip = translate("nav.language_tooltip")
         self.language_combo.setAccessibleName(language_tooltip)
         self.language_combo.setToolTip(language_tooltip)
-        set_translatable_accessible_name(self.version_label, "Launcher version")
         for section in (
             self.server_section,
             self.market_section,

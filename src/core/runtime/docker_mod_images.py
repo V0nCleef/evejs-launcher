@@ -128,20 +128,29 @@ def validate_image_record(value):
             or any(not isinstance(value[k], str) or not _HASH.fullmatch(value[k]) for k in ("sourceSha256", "artifactSha256", "manifestSha256", "baseInputsSha256"))):
         raise DockerModImageError("Image registry contains an invalid deployment binding.")
 
-def stage_image(descriptor, target, inspector, runner, *, transaction_id=None):
+def stage_image(descriptor, target, inspector, runner, *, transaction_id=None, recovery=False):
     """Build immutable candidate image while every selected writer is stopped."""
     try:
         with pause_docker_offline_exports(target.project_directory):
-            return _stage_image(descriptor, target, inspector, runner, transaction_id)
+            return _stage_image(descriptor, target, inspector, runner, transaction_id, recovery)
     except DockerOfflineExportBusyError as exc:
         raise DockerModImageError(str(exc)) from None
 
 
-def _stage_image(descriptor, target, inspector, runner, transaction_id):
+def _stage_image(descriptor, target, inspector, runner, transaction_id, recovery):
     spec = descriptor.docker.image
     root = Path(descriptor.root).resolve(strict=True)
     if root != target.project_directory.resolve(strict=True):
         raise DockerModImageError("Image contribution targets a different installation.")
+    registry_path = root / ".evejs-launcher" / "docker-images.json"
+    registry = _registry(root)
+    registry_before = registry_path.read_bytes() if registry_path.exists() else None
+    if not recovery:
+        from ..mod_preload_review import require_safe_support
+        try:
+            require_safe_support(descriptor, docker=True)
+        except ValueError as exc:
+            raise DockerModImageError(str(exc)) from exc
     registry_path = root / ".evejs-launcher" / "docker-images.json"
     registry = _registry(root)
     registry_before = registry_path.read_bytes() if registry_path.exists() else None

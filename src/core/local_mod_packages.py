@@ -833,8 +833,16 @@ class LocalModPackages:
                         preview.mod_id, preview.package_kind, preview.has_loader, preview.public_descriptor):
                     raise LocalModPackageError("The package identity changed during import; retry.")
                 self._collision(preview.folder_name, preview.mod_id, allow_duplicate_id=preview.public_descriptor)
+                from .mod_preload_review import buyers_restriction, is_buyers
+                if is_buyers(staged_preview) and (reason := buyers_restriction(self.root)):
+                    from ..i18n import translate_ui_phrase
+                    raise LocalModPackageError(translate_ui_phrase(reason))
                 # Only the staged copy is normalized; the user's source is untouched.
                 if preview.has_loader:
+                    if enabled and staged_preview.public_descriptor:
+                        from .mod_api_manifest import read_api_manifest
+                        from .mod_preload_review import require_candidate
+                        require_candidate(read_api_manifest(self.root, stage))
                     staged = Mod(preview.folder_name, stage, preview.active, evejs_root=self.root)
                     set_mod_active_locked(staged, enabled)
                 destination = self._path(Path("mods") / preview.folder_name)

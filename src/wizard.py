@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6.QtCore import QSize, QThread, Qt, pyqtSlot
+from PyQt6.QtCore import QDir, QSize, QThread, Qt, pyqtSlot
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -417,8 +417,9 @@ class _WizardPage(QWidget):
 class SetupWizard(QDialog):
     """Modal wizard shown when no EveJS root is configured."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, lu_client_sources=()) -> None:
         super().__init__(parent)
+        self._lu_client_sources = lu_client_sources
         self.setObjectName("setupWizard")
         self.setWindowTitle("EveJS Launcher — Setup")
         self.resize(820, 720)
@@ -586,6 +587,11 @@ class SetupWizard(QDialog):
         server_hint.setWordWrap(True)
         self._allow_label_shrink(server_hint)
         p1.content.addWidget(server_hint)
+        if self._lu_client_sources:
+            from .widgets.client_copy_dialog import client_copy_panel
+            panel, self._copy_from_lu = client_copy_panel(for_lu=False)
+            self._copy_from_lu.clicked.connect(self._copy_lu_client)
+            p1.content.addWidget(panel)
 
         self._docker_fields = QFrame()
         self._docker_fields.setProperty("class", "wizardSection")
@@ -920,7 +926,7 @@ class SetupWizard(QDialog):
         )
 
     def _refresh_review_summary(self) -> None:
-        """Render reviewed framing while leaving paths and project names intact."""
+        """Render native path separators without changing stored paths or project names."""
         if self._review_route == "docker":
             explicit_compose = self._compose_input.text().strip()
             compose_path = (
@@ -940,14 +946,14 @@ class SetupWizard(QDialog):
             project = self._project_input.text().strip()
             if not project:
                 project = translate_ui_phrase("Automatic")
-            client_path = self._client_path or translate_ui_phrase(
+            client_path = QDir.toNativeSeparators(self._client_path) if self._client_path else translate_ui_phrase(
                 "(not detected)"
             )
             self._results.setText(
                 format_ui_phrase(
                     _DOCKER_REVIEW_TEMPLATE,
-                    evejs_root=self._evejs_root,
-                    compose_path=compose_path,
+                    evejs_root=QDir.toNativeSeparators(self._evejs_root),
+                    compose_path=QDir.toNativeSeparators(compose_path),
                     compose_suffix=compose_suffix,
                     policy=policy,
                     project=project,
@@ -960,9 +966,9 @@ class SetupWizard(QDialog):
             self._results.setText(
                 format_ui_phrase(
                     _NATIVE_REVIEW_TEMPLATE,
-                    evejs_root=self._evejs_root,
+                    evejs_root=QDir.toNativeSeparators(self._evejs_root),
                     client_path=(
-                        self._client_path
+                        QDir.toNativeSeparators(self._client_path)
                         or translate_ui_phrase("(not detected)")
                     ),
                 )
@@ -990,6 +996,38 @@ class SetupWizard(QDialog):
         )
         if path:
             self._compose_input.setText(path)
+
+    def _copy_lu_client(self) -> None:
+        from .core.discovery import get_ca_cert_path
+        from .widgets.client_copy_dialog import ClientCopyDialog
+
+        root = Path(self._path_input.text().strip()).expanduser()
+        folder = root.with_name(root.name + '-Client') if root.name and root.is_absolute() else (
+            Path.home() / 'EveJS-Client')
+        ca = get_ca_cert_path(str(root)) if not IS_LINUX and root.is_absolute() else None
+        from .core.lu_client_guard import world_build
+        from .core.lu_setup_pair import client_build
+        from PyQt6.QtWidgets import QMessageBox
+        try:
+            if not root.is_absolute():
+                raise ValueError("Choose your EveJS Classic server folder first.")
+            expected = world_build(root)
+            sources = []
+            for source in self._lu_client_sources:
+                try:
+                    if client_build(source.tq) == expected:
+                        sources.append(source)
+                except (ValueError, OSError):
+                    continue
+            if not sources:
+                raise ValueError(f"No matching Living Universe TQ was found. Classic needs EVE build {expected}.")
+        except (ValueError, OSError) as exc:
+            QMessageBox.information(self, "Create Classic TQ", str(exc))
+            return
+        dialog = ClientCopyDialog(sources, folder, for_lu=False,
+                                  certificate=ca if ca and ca.is_file() else None, parent=self)
+        if dialog.exec() and dialog.result_path is not None:
+            self._client_input.setText(str(dialog.result_path))
 
     def _browse_client(self) -> None:
         """Browse for the copied client and display its canonical tq folder."""
@@ -1386,6 +1424,17 @@ class SetupWizard(QDialog):
         if IS_LINUX and not self._docker_mode():
             from .core.linux_installation import imported_settings
             cfg.update(imported_settings(self._evejs_root))
+        from .core.edition_clients import reject_other_edition
+        from .core.lu_authors import lu_source_registration
+        from PyQt6.QtWidgets import QMessageBox
+        try:
+            if lu_source_registration(self._evejs_root):
+                raise ValueError("This is a Living Universe server. Choose Use existing LU setup in the Living Universe installer.")
+            if cfg.get("client_path"):
+                reject_other_edition(load(), cfg["client_path"], False)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "EveJS Classic setup", str(exc))
+            return
         save(cfg)
         self.accept()
 

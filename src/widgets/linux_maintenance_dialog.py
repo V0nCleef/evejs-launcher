@@ -9,9 +9,10 @@ from PyQt6.QtWidgets import (
     QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
+from src.core import lu_seed_tools as seed_tools
 from src.core.linux_maintenance import (
     LinuxMaintenanceAction as Action, LinuxMaintenanceRequest,
-    LinuxSetupMode, LinuxSetupRequest, SETUP_VERSION, run_installer, run_maintenance,
+    LinuxSetupMode, LinuxSetupRequest, run_installer, run_maintenance,
 )
 from src.widgets.localized_dialogs import (
     LocalizedFileDialog as QFileDialog, LocalizedMessageBox as QMessageBox,
@@ -43,6 +44,8 @@ class LinuxMaintenanceDialog(QDialog):
         self.setWindowTitle('Linux installation and maintenance')
         self.resize(760, 580)
         self.root = Path(root).expanduser().absolute() if root else None
+        self._seed_owner = parent
+        self._seed_target = seed_tools.selection(parent, self.root)
         self._thread = None
         self._worker = None
         self._result = None
@@ -96,6 +99,9 @@ class LinuxMaintenanceDialog(QDialog):
         layout.addWidget(self.form)
         self.run_button = QPushButton('Run selected operation')
         self.run_button.clicked.connect(self._run_selected)
+        self._seed_notice = QLabel(seed_tools.message(), self)
+        self._seed_notice.setWordWrap(True)
+        layout.addWidget(self._seed_notice)
         layout.addWidget(self.run_button)
         self.setup_mode = QComboBox()
         self.setup_mode.addItem('New EveJS installation', LinuxSetupMode.INSTALL)
@@ -104,7 +110,7 @@ class LinuxMaintenanceDialog(QDialog):
             self.setup_mode.addItem('Select or reuse its Proton prefix', LinuxSetupMode.PREFIX)
         layout.addWidget(self.setup_mode)
         self.install_button = QPushButton('Open Linux Setup…')
-        self.install_button.setToolTip(f'Downloads the verified Linux Setup v{SETUP_VERSION} wizard and opens it in a terminal.')
+        self.install_button.setToolTip('Downloads the verified Linux Setup v1.19 wizard and opens it in a terminal.')
         self.install_button.clicked.connect(self._install)
         layout.addWidget(self.install_button)
         self.output = QPlainTextEdit()
@@ -142,8 +148,21 @@ class LinuxMaintenanceDialog(QDialog):
         self.release.parentWidget().setEnabled(action in (Action.PREVIEW_UPDATE, Action.UPDATE))
         self.backup.setEnabled(action in (Action.RESTORE, Action.RESTORE_PROGRAM, Action.RESTORE_DATA))
         self.keep.setEnabled(action is Action.PRUNE_BACKUPS)
-        self.seed.setEnabled(action is Action.RESEED_MARKET)
-        self.run_button.setEnabled(self.root is not None)
+        seeding = action is Action.RESEED_MARKET
+        hold = seeding and seed_tools.held(getattr(self._seed_owner, "_cfg", {}), self.root)
+        self._seed_notice.setVisible(hold)
+        self.seed.setEnabled(seeding and not hold)
+        self.run_button.setEnabled(self.root is not None and not hold)
+
+    def _seed_allowed(self):
+        if seed_tools.held(getattr(self._seed_owner, "_cfg", {}), self.root):
+            self._sync_action()
+            self.output.setPlainText(seed_tools.message())
+            return False
+        if not self._seed_target or self._seed_target != seed_tools.selection(self._seed_owner, self.root):
+            self.output.setPlainText(seed_tools.message(changed=True))
+            return False
+        return True
 
     def _browse_release(self):
         filename, _ = QFileDialog.getOpenFileName(self, 'Select EveJS release ZIP', '', 'ZIP archives (*.zip)')
@@ -154,6 +173,8 @@ class LinuxMaintenanceDialog(QDialog):
         if self._thread is not None or self.root is None:
             return
         action = self.action.currentData()
+        if action is Action.RESEED_MARKET and not self._seed_allowed():
+            return
         backup = self.backup.currentData() or ''
         if action in (Action.RESTORE, Action.RESTORE_PROGRAM, Action.RESTORE_DATA) and not backup:
             self.output.setPlainText('Select the exact backup to restore.')
@@ -177,6 +198,8 @@ class LinuxMaintenanceDialog(QDialog):
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
                 return
+        if action is Action.RESEED_MARKET and not self._seed_allowed():
+            return
         # Only the frozen request crosses to the worker, never GUI controls.
         self._start(lambda: run_maintenance(request), mutating=request.mutates)
 
@@ -188,7 +211,7 @@ class LinuxMaintenanceDialog(QDialog):
         scope = str(self.root) if request.root is not None else 'A new destination chosen in the wizard'
         if QMessageBox.question(self, 'Open Linux Setup?',
             self.setup_mode.currentText() + '\n' + scope + '\n\n'
-            f'Download the verified Linux Setup v{SETUP_VERSION} wizard and open it in a terminal? '
+            'Download the verified Linux Setup v1.19 wizard and open it in a terminal? '
             'It asks before installing system dependencies. Close all EveJS services and EVE clients first.',
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel) == QMessageBox.StandardButton.Yes:

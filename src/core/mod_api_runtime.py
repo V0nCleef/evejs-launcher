@@ -26,7 +26,7 @@ from types import MappingProxyType
 from typing import Callable, Iterable, Mapping
 import uuid
 
-from ..constants import APP_VERSION
+from ..constants import MOD_COMPATIBILITY_VERSION
 from . import platform as platform_api
 from .mod_api_manifest import (
     ModApiDescriptor, NOTIFICATION_ACTIONS, ENABLED_UPDATE_ACTIONS,
@@ -203,7 +203,7 @@ def _captured_context(descriptor: ModApiDescriptor, context: ModSettingsContext,
         raise ModApiRuntimeError("This Docker action must run through the captured container helper.")
     if action == "prepare_host" and context.client_root is None:
         raise ModApiRuntimeError("Host preparation requires a captured physical EVE client.")
-    if tuple(map(int, api.min_launcher_version.split("."))) > tuple(map(int, APP_VERSION.split("."))):
+    if tuple(map(int, api.min_launcher_version.split("."))) > tuple(map(int, MOD_COMPATIBILITY_VERSION.split("."))):
         raise ModApiRuntimeError(f"This mod requires launcher {api.min_launcher_version} or later.")
     if action == "prepare_profile" or action in NOTIFICATION_ACTIONS:
         if not context.profile_id or context.profile_root is None or context.profile_settings_root is None:
@@ -551,6 +551,11 @@ def run_mod_helper(descriptor: ModApiDescriptor, action: str, context: ModSettin
 def run_mod_helper_locked(descriptor: ModApiDescriptor, action: str, context: ModSettingsContext, *, backend: str = "native", timeout: float | None = None, runner: Callable | None = None, event: dict | None = None, update: dict | None = None) -> ModHelperResult:
     """Caller holds helper_coordination_root's lease through the terminal result."""
     context = _captured_context(descriptor, context, action, backend)
+    from .mod_preload_review import require_safe_action
+    try:
+        require_safe_action(descriptor, action, docker=backend == "docker")
+    except ValueError as exc:
+        raise ModApiRuntimeError(str(exc)) from exc
     if action in ENABLED_UPDATE_ACTIONS:
         validate_enabled_update_context(descriptor, context, update, backend)
     elif update is not None:

@@ -7,6 +7,11 @@ from PyQt6.QtCore import QObject, QTimer
 from PyQt6.QtWidgets import QDialog
 from src.i18n import translate_ui_phrase as tr
 from src.core.application_operations import active_mutations
+from src.core.discovery import MISSING_INSTALLATION, installation_folder_present
+from src.core.mod_inventory import ModInventory, folder_key
+from src.core.mod_review_target import Review
+from src.core.local_mod_packages import LocalModPackages
+from src.core.mod_loader_state import resolve_loader_state
 from src.core.mod_manifest import ActivationKind
 from src.core.managed_mod_update import host_helper
 from src.core.managed_market_update import eligible as market_helper
@@ -22,6 +27,31 @@ log = logging.getLogger(__name__)
 DOCKER_UPDATE_UNAVAILABLE = 'This mod does not support in-launcher Docker updates.'
 
 
+
+UPDATE_CHANGED = 'The selected installation, mod or update changed. Refresh Mods and review the update again.'
+
+
+def _reviewed_paths(context, mod):
+    """Cheap identity checks on the UI thread. Leave package scans to the worker."""
+    def identity(path, *, folder=False):
+        if path is None:
+            raise ValueError(UPDATE_CHANGED)
+        resolved = path.resolve(strict=True)
+        info = resolved.stat()
+        if not info.st_ino or (resolved != path or resolved.is_dir() != folder):
+            raise ValueError(UPDATE_CHANGED)
+        content = () if folder else (info.st_size, info.st_mtime_ns)
+        return resolved, info.st_dev, info.st_ino, content
+
+    entries = [identity(mod.path, folder=True), identity(mod.manifest_path)]
+    if context.client_root is not None:
+        entries.append(identity(context.client_root, folder=True))
+    if mod.activation_kind is ActivationKind.LOADER_RENAME:
+        state = resolve_loader_state(mod.path, root=context.evejs_root)
+        entries.append(identity(state.selected_path))
+    return tuple(entries)
+
+
 class ModUpdateController(QObject):
     def __init__(self, coordinator):
         super().__init__(coordinator)
@@ -30,6 +60,7 @@ class ModUpdateController(QObject):
         self.checked = {}
         self.pending = []
         self.checked_roots = set()
+        self._missing_root = None
         self.poll_timer = QTimer(self)
         self.poll_timer.setInterval(60_000)
         self.poll_timer.timeout.connect(self.check)
@@ -47,6 +78,7 @@ class ModUpdateController(QObject):
                 self.host._page._runtime_backend if (host_helper(mod.api_descriptor) or market_helper(mod.api_descriptor)) else None)
 
     def inventory_ready(self):
+        self._missing_root = None
         page = self.host._page
         page.recover_update_btn.setVisible(page._inventory.update_recovery_pending)
         self.refresh_offers()
@@ -79,12 +111,37 @@ class ModUpdateController(QObject):
                         for mod in self.host._page.mods())
             navigation.set_mod_update_count(count)
 
+    def skip_missing(self, *, manual=False):
+        page = self.host._page
+        root = page._evejs_root
+        if installation_folder_present(root):
+            return False
+        self._missing_root = root
+        self.checked_roots.discard(root)
+        self.pending = []
+        for cache in (self.offers, self.checked):
+            for key in tuple(cache):
+                if key[0] == root:
+                    cache.pop(key)
+        page._mod_runtime_snapshot = None
+        page.show_inventory(ModInventory(root, registry_error=tr(MISSING_INSTALLATION)))
+        page.recover_update_btn.setVisible(False)
+        self.update_badge()
+        if manual:
+            QMessageBox.warning(self.host.window, tr('Mod update'), tr(MISSING_INSTALLATION))
+        return True
+
     def check(self, *, manual=False):
         host, page = self.host, self.host._page
         if (host._token is not None or not page or not page._evejs_root
                 or active_mutations(host.window)
                 or getattr(host, '_guided_import_pending', None) is not None
                 or getattr(host.window, '_close_in_progress', False)):
+            return
+        if self.skip_missing(manual=manual):
+            return
+        if page._inventory.root != page._evejs_root or self._missing_root == page._evejs_root:
+            host.refresh()
             return
         mods = [mod for mod in page.mods() if mod.valid and mod.api_descriptor and mod.api_descriptor.updates]
         # Descriptor contains author dictionaries, so use an immutable repr key.
@@ -94,6 +151,15 @@ class ModUpdateController(QObject):
         root = page._evejs_root
         backend = page._runtime_backend
         def operation():
+            if not installation_folder_present(root):
+                return None
+            try:
+                return query()
+            except OSError:
+                if installation_folder_present(root):
+                    raise
+                return None
+        def query():
             evejs_version = installed_evejs_version(root)
             def one(mod):
                 try:
@@ -104,9 +170,14 @@ class ModUpdateController(QObject):
                     return mod, None, str(exc)
             with ThreadPoolExecutor(max_workers=4) as pool:
                 results = list(pool.map(one, due))
-            return results, pending_updates(root)
+            return (results, pending_updates(root)) if installation_folder_present(root) else None
         def present(result):
             if root != page._evejs_root or backend != page._runtime_backend:
+                return
+            if self.skip_missing(manual=manual):
+                return
+            if result.success and result.value is None:
+                host._refresh_pending = True
                 return
             if not result.success:
                 if manual:
@@ -162,6 +233,44 @@ class ModUpdateController(QObject):
         except Exception as exc:
             QMessageBox.warning(self.host.window, tr('Mod update'), str(exc))
             return
+
+        page, window = self.host._page, self.host.window
+        review = Review.capture(window, page, context.evejs_root)
+        if review is None or not review.current(window, page):
+            return QMessageBox.warning(window, tr('Mod update'), tr(UPDATE_CHANGED))
+        try:
+            original_paths = _reviewed_paths(context, mod)
+            record = page._inventory.local_records.get(folder_key(mod))
+            version = page._inventory.evejs_version
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return QMessageBox.warning(window, tr('Mod update'), tr(UPDATE_CHANGED))
+
+        def same_target():
+            try:
+                return (self.host._page is page and self.offers.get(self.key(mod)) == offer
+                        and Review.capture(window, page, context.evejs_root) == review
+                        and _reviewed_paths(context, mod) == original_paths)
+            except (OSError, RuntimeError, TypeError, ValueError):
+                return False
+
+        def check_original(current):
+            # Only the mod worker owns the current reservation. A different
+            # mutation can appear while a release is downloading.
+            if active_mutations(window, exclude=('mod_operation',)):
+                raise RuntimeError(tr('Wait for the active operation to finish before changing mods.'))
+            # This worker already holds the UI reservation. Review.current()
+            # would see our own busy state. Recheck the selection and owner
+            # before download and before changing the original, never during
+            # the intentional swap or rollback.
+            if (not same_target() or current.active != mod.active
+                    or installed_evejs_version(context.evejs_root) != version):
+                raise RuntimeError(tr(UPDATE_CHANGED))
+            records = LocalModPackages(context.evejs_root).records()
+            installed = [item for item in records if item.status == 'installed'
+                         and (context.evejs_root / item.relative_path) == mod.path]
+            if installed != ([] if record is None else [record]):
+                raise RuntimeError(tr(UPDATE_CHANGED))
+
         dialog = ModUpdateDialog(mod, offer, self.host.window)
         needs_review = context.backend == 'docker' and (host_helper(mod.api_descriptor) or market_helper(mod.api_descriptor))
         if needs_review:
@@ -182,8 +291,6 @@ class ModUpdateController(QObject):
                 return
 
         def completed(result):
-            if not result.success:
-                self.host._page.suppress_next_inventory_feedback()
             self.offers.pop(self.key(mod), None)
             self.checked.pop(self.key(mod), None)
             self.update_badge()
@@ -192,6 +299,10 @@ class ModUpdateController(QObject):
 
         def start():
             if dialog.running:
+                return
+            if not review.current(window, page) or not same_target():
+                dialog.reject()
+                QMessageBox.warning(window, tr('Mod update'), tr(UPDATE_CHANGED))
                 return
             reason = self._offer_blocked_reason(mod)
             if reason:
@@ -212,7 +323,9 @@ class ModUpdateController(QObject):
             options = {'approved_host_release': dialog.approved_host_release} if needs_review else {}
             def operation():
                 guard()
-                return install_release(mod, offer, context, guard=guard, progress=progress, **options)
+                check_original(context.current(mod))
+                return install_release(mod, offer, context, guard=guard, progress=progress,
+                                       check_original=check_original, **options)
 
             launched = self.host.run(operation, completed)
             if not launched:
@@ -230,8 +343,19 @@ class ModUpdateController(QObject):
             QMessageBox.warning(self.host.window, tr('Mod update'), str(exc))
             return
         def operation():
+            from src.core.mod_updates import RestoredDisabled
+            notes = []
             for journal, data in pending_updates(context.evejs_root):
-                recover_update(journal, context, guard=lambda: self.guard(
-                    backend=context.backend, client_package=data.get('packageKind') == 'client-package',
-                ))
+                try:
+                    result = recover_update(journal, context, guard=lambda: self.guard(
+                        backend=context.backend, client_package=data.get('packageKind') == 'client-package',
+                    ))
+                except Exception as error:
+                    if notes:
+                        raise RuntimeError("\n".join([*notes, str(error)])) from error
+                    raise
+                if isinstance(result, RestoredDisabled):
+                    notes.append(result.message)
+            if notes:
+                return RestoredDisabled("\n".join(notes))
         self.host.run(operation, self.host._operation_result)

@@ -13,12 +13,12 @@ from contextlib import closing
 
 from . import platform
 from .host import IS_LINUX, external_process_environment
-from .runtime.docker_cli import DockerCommandRunner, pin_docker_runner
+from .runtime.docker_cli import DockerCommandRunner
 from .runtime.docker_compose import parse_compose_config
 from .runtime.docker_setup import DockerSetupDraft, build_compose_target
 from .save_migration_storage import (
     SaveMigrationError, SaveStorage, bundle_inventory, plain, _compose_layout, _mount_string,
-    _require_local, _verify_image_definitions, _GAME_DEFINITIONS, _MARKET_DEFINITIONS, _ID,
+    _local_connection, _verify_image_definitions, _GAME_DEFINITIONS, _MARKET_DEFINITIONS, _ID,
 )
 
 GAME = ("game", "game-wal", "game-shm", "game-journal")
@@ -98,7 +98,8 @@ class _Plan:
 
 def _plan(runner, root, target):
     def one(*args):
-        reply = runner.run(args, cwd=root)
+        # A cold Docker engine can take longer to answer its first identity probe.
+        reply = runner.run(args, cwd=root, timeout=45 if args[0] == "info" else 10)
         _require(not reply.truncated, "Incomplete Docker identity response.")
         return reply.stdout.strip()
 
@@ -199,8 +200,7 @@ class PilotDockerStore:
             str(root), str(compose), settings.get("docker_project_name", ""), "managed",
             settings.get("docker_keep_running_on_exit", True), settings.get("client_path", "")))
         runner = DockerCommandRunner()
-        self._endpoint = _require_local(runner, root)
-        self._runner = pin_docker_runner(runner, self._endpoint)
+        self._endpoint, self._runner = _local_connection(runner, root)
         self._plan = self._inspect()
         for image, definitions in zip(self._plan.images, (_GAME_DEFINITIONS, _MARKET_DEFINITIONS)):
             _verify_image_definitions(self._runner, root, image, definitions)

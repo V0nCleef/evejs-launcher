@@ -1,4 +1,4 @@
-"""Orbit error handoff. No log reads, recovery actions or diagnostics in the bubble."""
+"""Private Orbit error handoff. No log reads, recovery actions or diagnostics in the bubble."""
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
@@ -55,10 +55,11 @@ class Incident:
     hint: str
     runtime: str
     stamp: str
+    sample_log: str | None = None
     scope: tuple = ()
 
     def log(self):
-        return _read_launcher_log()
+        return self.sample_log if self.sample_log is not None else _read_launcher_log()
 
 
 def _font(size, weight=500, tracking=0):
@@ -293,6 +294,8 @@ class Details(QDialog):
         self.more.setVisible(n > 1)
         item = self.item
         context = [item.runtime, item.stamp]
+        if item.sample_log is not None:
+            context.insert(0, tr("Offline rehearsal"))
         if n > 1 or self.alerts.reviewed:
             context.append(tr("{current} of {total}", current=1+self.alerts.reviewed,
                               total=n+self.alerts.reviewed))
@@ -464,20 +467,21 @@ class ErrorCenter(QObject):
         if self.pending and not self.reader and not self.stopped:
             self.defer.start(0)
 
-    def report(self, title, detail, hint=_GENERIC, *, scope=None):
+    def report(self, title, detail, hint=_GENERIC, sample_log=None, *, scope=None):
         if self.stopped or self.host._close_in_progress:
             return
         title = _clean(title or tr("Launcher error"))
         detail = _clean(detail or tr("An error occurred. Check the launcher log for details."))
         scope = scope or self.scope()
         runtime = "Docker" if scope[1] else "Native"
-        item = Incident(title, detail, hint, runtime, datetime.now().strftime("%H:%M:%S"), scope)
+        item = Incident(title, detail, hint, runtime, datetime.now().strftime("%H:%M:%S"), sample_log, scope)
         # Repeated reports from a monitor must neither restart the animation nor
         # overwrite the error or log someone is currently reading.
-        if any((e.title, e.detail, e.scope) ==
-               (title, detail, scope) for e in self.pending):
+        if any((e.title, e.detail, e.scope, e.sample_log is None) ==
+               (title, detail, scope, sample_log is None) for e in self.pending):
             return
-        self.recent.append((monotonic(), detail, scope))
+        if sample_log is None:
+            self.recent.append((monotonic(), detail, scope))
         self.pending.append(item)
         if self.reader:
             self.reader.count()
@@ -499,7 +503,8 @@ class ErrorCenter(QObject):
         if not w.isVisible() or w.window().isMinimized():
             self.hide_messages()
             return
-        if (lyra.picker is not None or getattr(w, 'tour_active', False)):
+        if (lyra.picker is not None or any(getattr(w, name, None) and getattr(w, name).isVisible()
+                for name in ('teaser', 'connected_selector')) or getattr(w, 'tour_active', False)):
             self.hide_messages()
             self.defer.start(170)
             return
@@ -552,6 +557,30 @@ class ErrorCenter(QObject):
             self.pending.popleft()
         self.reviewed = 0
         self.refresh()
+
+    def rehearse(self):
+        if not self.host.lab_mode:
+            raise RuntimeError("Only the offline Lab offers error rehearsals.")
+        deck = self.host.deck
+        # A rehearsal only affects the in-memory service display of this Lab.
+        # Match the deck's own Stop preview semantics if a flight is underway.
+        if deck.flight.stage or deck.flight.running:
+            deck.flight.clear()
+        deck.simulated[0] = False
+        deck.controls()
+        deck.record("Game server couldn’t start")
+        docker = self.host._docker_mode()
+        reason = tr("Port 26000 is already in use.")
+        hint = tr("Check for another container using this port, then try again." if docker else
+                  "Check for another server using this port, then try again.")
+        t = datetime.now().strftime("%H:%M:%S")
+        source = "Docker Compose" if docker else "Native"
+        line = "bind 127.0.0.1:26000: address already in use" if docker else "listen EADDRINUSE 127.0.0.1:26000"
+        sample = (f"{t}  INFO   {tr('Offline rehearsal')}\n"
+                  f"{t}  INFO   {source} | Game | start\n"
+                  f"{t}  ERROR  {source} | {line}\n"
+                  f"{t}  ERROR  {reason}")
+        self.report(tr("Game server couldn’t start"), reason+"\n\n"+hint+"\n\n"+line, _SERVER, sample)
 
 
 class OrbitMessages(LocalizedMessageBox):

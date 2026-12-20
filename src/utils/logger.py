@@ -42,7 +42,7 @@ class _DiagnosticFormatter(logging.Formatter):
 def setup_logger(name: str) -> logging.Logger:
     """Return a logger that uses the shared rotating root handler.
 
-    The logger writes to ``%APPDATA%/EveJS-Launcher/logs/launcher.log``.
+    The log lives under the current edition’s state directory.
     Multiple calls with the same *name* return the same logger instance
     without adding duplicate handlers.
     """
@@ -56,14 +56,28 @@ def setup_logger(name: str) -> logging.Logger:
             for handler in root.handlers
         )
         if not found:
-            handler = RotatingFileHandler(
-                _LOG_FILE, maxBytes=_MAX_BYTES, backupCount=_BACKUP_COUNT,
-                encoding="utf-8",
-            )
-            handler._evejs_launcher_log = True
-            handler.setLevel(logging.INFO)
-            handler.setFormatter(_DiagnosticFormatter(_FORMAT, datefmt=_DATE_FORMAT))
-            root.addHandler(handler)
+            try:
+                handler = RotatingFileHandler(
+                    _LOG_FILE, maxBytes=_MAX_BYTES, backupCount=_BACKUP_COUNT,
+                    encoding="utf-8",
+                )
+            except PermissionError:
+                # A reader may still hold the previous log during handoff.
+                # Do not try another path, relax permissions or leak diagnostics
+                # to stderr. A later setup call will retry this exact file.
+                if not any(getattr(h, "_evejs_waiting_for_log", False) for h in root.handlers):
+                    quiet = logging.NullHandler()
+                    quiet._evejs_waiting_for_log = True
+                    root.addHandler(quiet)
+            else:
+                handler._evejs_launcher_log = True
+                handler.setLevel(logging.INFO)
+                handler.setFormatter(_DiagnosticFormatter(_FORMAT, datefmt=_DATE_FORMAT))
+                root.addHandler(handler)
+                for old in list(root.handlers):
+                    if getattr(old, "_evejs_waiting_for_log", False):
+                        root.removeHandler(old)
+                        old.close()
         root.setLevel(logging.INFO)
     logger = logging.getLogger(name)
     logger.setLevel(logging.INFO)

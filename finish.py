@@ -24,10 +24,10 @@ class Sky(QWidget):
         return False
     def repaint_sky(self):
         f=self.w.deck
-        band=f.rail
+        band=f.strip_y if f.lab else f.rail
         self.update(0,0,self.width(),int(band)+1)
     def tick(self):
-        film=getattr(self.w.deck,'film',None)
+        film = getattr(self.w.deck, "film", None)
         if self.hero and not (film and film.name) and self.w.isActiveWindow() and self.isVisible() and not getattr(self.w,'_pref_reduced',False) and not self.w.isMinimized():
             self.watch.start()
         else:self.watch.stop()
@@ -55,7 +55,7 @@ class Sky(QWidget):
             p.setPen(QPen(QColor(192,225,249,45),1));p.drawLine(0,H-1,W,H-1)
             return
         if not t:return
-        band=f.rail
+        band=getattr(f,'strip_y',int(H*.64)) if f.lab else f.rail
         p.setClipRect(0,0,W,round(band))
         for i in range(40):
             x=(W*(i*.618033+.012)+t*(.9+i%3))%W
@@ -95,18 +95,45 @@ def mount(w):
     w.script_add_button.setCursor(Qt.CursorShape.PointingHandCursor)
     w.script_add_button.setToolTip("Choose a .bat file" if __import__('os').name=='nt' else "Choose a .sh file")
     row.addWidget(w.script_add_button)
-    box.insertLayout(box.indexOf(scripts),row)
-    scripts.add_button.hide()
-    scripts.title_label.hide()
-    def add():
-        tab.setChecked(True)
-        if scripts.add_button.isEnabled():scripts.add_button.click()
-    w.script_add_button.clicked.connect(add)
+    if w.lab_mode:
+        demo=w.effects_demo=QPushButton("Replay removal && warp")
+        demo.setToolTip("Preview both effects using one sample row. Files stay untouched.")
+        demo.setMinimumHeight(30)
+        row.addWidget(demo)
+        preview=w.rehearse_button=QPushButton("Rehearse mod update")
+        preview.setMinimumHeight(30)
+        row.addWidget(preview)
+        from updates import rehearsal
+        preview.clicked.connect(lambda:rehearsal(w,True))
+        box.insertLayout(box.indexOf(scripts),row)
+        restore=w.effects_timer=QTimer(demo,interval=1550,singleShot=True)
+        def reset():
+            page.refresh_mods()
+            demo.setEnabled(True)
+        def replay():
+            from dataclasses import replace
+            if restore.isActive() or not page._rows:return
+            page._scroll.verticalScrollBar().setValue(0)
+            inventory=page._inventory
+            if len(inventory.mods)<2 or inventory.root!=page._evejs_root:return
+            demo.setEnabled(False)
+            restore.start()
+            page.show_inventory(replace(inventory,mods=inventory.mods[1:]))
+        restore.timeout.connect(reset)
+        demo.clicked.connect(replay)
+    else:
+        box.insertLayout(box.indexOf(scripts),row)
+        scripts.add_button.hide()
+        scripts.title_label.hide()
+        def add():
+            tab.setChecked(True)
+            if scripts.add_button.isEnabled():scripts.add_button.click()
+        w.script_add_button.clicked.connect(add)
     def toggle(show):
         scripts.setVisible(show)
         active=sum(r.auto_toggle.isChecked() for r in scripts.rows.values())
         tab.setText(('▾' if show else '▸')+'    '+tr('Startup scripts    ·    {enabled} of {total} on',enabled=active,total=len(scripts.rows)))
-        w.script_add_button.setEnabled(scripts.isEnabled() and scripts.add_button.isEnabled())
+        if not w.lab_mode:w.script_add_button.setEnabled(scripts.isEnabled() and scripts.add_button.isEnabled())
     tab.toggled.connect(toggle)
     tab.setChecked(True)
     w.scripts_toggle=tab

@@ -43,11 +43,11 @@ def personal(game,market,version,p,photo,origin):
     return Snapshot(dict(d,origin=origin),blob,photo,orders)
 
 
-def _capture(entry,pilots,progress):
+def _capture(entry,pilots,progress,*,for_template=False):
     need(not tx.recovery_required(),"Finish launcher recovery before copying pilots.")
     if not entry:return tuple(stored(p) for p in pilots)
     progress("Reading the stopped playthrough and checking its Market…")
-    with tx.locked_worlds(entry) as (stores,ids,versions):
+    with tx.locked_worlds(entry,template=for_template) as (stores,ids,versions):
         parent=tx.area()
         parent.mkdir(mode=0o700,parents=True,exist_ok=True)
         with TemporaryDirectory(dir=parent,prefix='pilot-copy-') as name:
@@ -61,7 +61,14 @@ def _capture(entry,pilots,progress):
             for p in pilots:
                 try:
                     progress("Checking "+p.name+"…")
-                    results.append(personal(game,market,versions[0],p,photos.get(p.char_id,b''),entry['name']))
+                    from .edition_saves import living
+                    if for_template and living(entry['settings']):
+                        info,blob=capsule.store(game,market,version=versions[0],pilot_id=p.char_id,
+                                                account_id=p.account,lu_template=True)
+                        need(info["name"]==p.name,"Pilot changed. Refresh and retry.")
+                        results.append(Snapshot(info,blob,photos.get(p.char_id,b''),b''))
+                    else:
+                        results.append(personal(game,market,versions[0],p,photos.get(p.char_id,b''),entry['name']))
                 except (ValueError,RuntimeError) as exc:raise tx.SaveMigrationError(f"{p.name}\n{exc}") from exc
             need(stores[0].inventory()==before,"The playthrough changed. Start over.")
             return tuple(results)
@@ -74,7 +81,7 @@ def _reserved(db):
 
 
 def prepare(entry,pilot,progress=lambda _:None):
-    snap,=_capture(entry,[pilot],progress)
+    snap,=_capture(entry,[pilot],progress,for_template=True)
     with hs._catalog() as db:
         return snap,template.propose(snap.blob,reserved=_reserved(db))
 

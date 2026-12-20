@@ -9,11 +9,15 @@ import uuid
 
 from .client_renderer import CLIENT_RENDERER_PREFERENCES
 
+
 WORLD_DEFAULTS = {
     "evejs_root": "", "client_path": "", "runtime_backend": "native",
+    "installation_kind": "evejs", "lu_source_mode": "downloaded",
     "proxy_url": "http://127.0.0.1:26002", "game_port": 26000,
     "docker_compose_file": "", "docker_project_name": "",
     "docker_control_policy": "connect_only", "docker_keep_running_on_exit": True,
+    "lu_docker_previous_root": "", "lu_docker_previous_image": "",
+    "lu_docker_transaction_id": "",
     "server_mode": "modded", "server_start_preference": "ask",
     "auto_start_server": False, "auto_start_market": False,
     "auto_login_enabled": True, "stagger_delay_sec": 3,
@@ -61,6 +65,8 @@ def _settings(values):
             value = value if isinstance(value,dict) else {}
         result[key] = value
     for key, options in (("runtime_backend", {"native","docker_compose"}),
+                         ("installation_kind", {"evejs","living_universe"}),
+                         ("lu_source_mode", {"downloaded","existing"}),
                          ("docker_control_policy", {"managed","connect_only"}),
                          ("client_settings_mode", {"shared","separate"}),
                          ("client_renderer", CLIENT_RENDERER_PREFERENCES),

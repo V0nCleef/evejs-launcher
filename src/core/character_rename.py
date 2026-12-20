@@ -11,7 +11,7 @@ import socket
 import subprocess
 from uuid import uuid4
 
-from .evejs_compatibility import EveJSSetupRequired, SHARED_GAME_STORE_RELEASES, require_completed_evejs_setup
+from .evejs_compatibility import EveJSSetupRequired, SHARED_STORE_EVEJS_VERSIONS, require_completed_evejs_setup
 from .host import IS_LINUX, external_process_environment
 from .mod_evejs_compatibility import installed_evejs_version
 from .mod_lifecycle_lock import acquire_mod_lifecycle_lease
@@ -21,11 +21,11 @@ from .runtime.data import docker_project_identity
 from .runtime.docker_cli import DockerCommandRunner
 from .runtime.docker_compose import ComposeInspector, ComposeTarget, parse_compose_config
 from .save_migration_storage import (
-    SaveStorage, StorageMount, _mount_string, _native, _pin_runner, _require_local, plain,
+    SaveStorage, StorageMount, _mount_string, _native, _require_local, plain,
 )
 
 
-_REVIEWED_VERSIONS = frozenset({"261115.2", *SHARED_GAME_STORE_RELEASES})
+_REVIEWED_VERSIONS = frozenset({"261115.2", *SHARED_STORE_EVEJS_VERSIONS})
 _HELPERS = Path(__file__).resolve().with_name("helpers")
 _BACKUP = ".launcher-character-renames"
 _STORE = PurePosixPath("/var/lib/evejs/gameStore")
@@ -210,7 +210,7 @@ def _native_call(request: CharacterRenameRequest, root: Path, operation: str) ->
     if not storage.files["game"].is_file():
         raise CharacterRenameError(_ERROR_MESSAGES["UNSUPPORTED_LAYOUT"])
     _require_native_offline(storage, root)
-    if IS_LINUX and installed_evejs_version(root) in SHARED_GAME_STORE_RELEASES:
+    if IS_LINUX and installed_evejs_version(root) in SHARED_STORE_EVEJS_VERSIONS:
         # Offline shared-store maintenance already resolved the Native Node executable.
         node, inherited = storage.node, external_process_environment()
     else:
@@ -379,8 +379,7 @@ def _docker_call(request: CharacterRenameRequest, root: Path, operation: str) ->
         raise CharacterRenameError("Character rename requires a verified Managed Docker project.")
     for file in (target.compose_file, *target.override_files):
         plain(file)
-    runner = DockerCommandRunner()
-    runner = _pin_runner(runner, _require_local(runner, root))
+    runner = _require_local(DockerCommandRunner(), root)
     plan = _docker_plan(runner, target, expected, root)
     _require_docker_offline(runner, root, plan)
     if _docker_plan(runner, target, expected, root) != plan:

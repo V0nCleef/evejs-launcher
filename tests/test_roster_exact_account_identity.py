@@ -44,6 +44,8 @@ def test_actual_duplicate_identity_still_fails_closed(field):
 
 def test_real_readonly_sql_projection_matches_native_exact_key_reader(tmp_path):
     exported = reported_shape()
+    exported["players"][0]["paperDollState"] = 2
+    exported["players"][-1]["paperDollState"] = 0
     database = tmp_path/"gamestore.sqlite"
     with sqlite3.connect(database) as db:
         db.execute("CREATE TABLE accounts (key TEXT PRIMARY KEY, json TEXT NOT NULL)")
@@ -74,6 +76,8 @@ vm.runInNewContext(JSON.parse(fs.readFileSync(0,'utf8')), {
     native = load_accounts_from_game_store(tmp_path)
     project = lambda accounts: {a.username:(a.account_id, sorted(c.char_id for c in a.characters)) for a in accounts}
     assert project(docker) == project(native)
+    for roster in (docker, native):
+        assert [c.char_id for a in roster for c in a.characters if c.needs_appearance] == [140000001]
     assert len(docker) == 11 and sum(len(a.characters) for a in docker) == 12
     assert database.read_bytes() == before
 
@@ -112,6 +116,36 @@ def test_launch_request_preserves_exact_username_account_and_profile_scope(tmp_p
     assert [r.username for r in requests] == ["Pilot","pilot"]
     assert [r.account_id for r in requests] == [1,2]
     assert requests[0].profiles_root != requests[1].profiles_root
+
+
+@pytest.mark.parametrize("docker", [False, True])
+def test_template_launch_uses_new_pilot_id_on_same_account(tmp_path, monkeypatch, docker):
+    from src import app as application
+    from src.core.client_autologin import AutoLoginLaunch, build_auto_login_arguments
+    from src.core.launcher import ClientLaunchContext
+
+    monkeypatch.setattr(application, "PROFILES_ROOT", tmp_path / "Profiles")
+    monkeypatch.setattr(application, "pending_overview_source", lambda *_args, **_kw: None)
+    client = tmp_path / "client"
+    client.mkdir()
+    account = Account("Pilot", 1, "0", False)
+    original = SimpleNamespace(name="Original", char_id=140000005)
+    template = SimpleNamespace(name="New pilot", char_id=140010001)
+    account.characters.extend([original, template])
+    window = SimpleNamespace(
+        _cfg=dict(evejs_root=str(tmp_path / "world"), client_path=str(client),
+                  runtime_backend="docker_compose" if docker else "native"),
+        _resolve_client_launch_context=lambda: (ClientLaunchContext.native(), ""),
+        _resolve_configured_client_path=lambda *_: client,
+        _tracker=SimpleNamespace(is_account_running=lambda _: False),
+        _pending_client_launches=set(), _docker_mode=lambda: docker,
+        _accounts=[account], _overview_kwargs=lambda: {})
+    for pilot in (template, original, template):
+        req = application.MainWindow._make_client_launch_request(
+            window, account.username, pilot.name, pilot.char_id)
+        assert req.auto_login_enabled and req.character_id == pilot.char_id
+        args = build_auto_login_arguments(AutoLoginLaunch(req.username, req.character_id))
+        assert args[-1].endswith(str(pilot.char_id))
 
 
 def test_shared_launch_captures_common_storage_despite_account_isolation_and_server_upgrade(tmp_path, monkeypatch):

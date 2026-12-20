@@ -29,6 +29,7 @@ ntdll = ctypes.windll.ntdll
 
 _CREATE_SUSPENDED = 0x00000004
 _ATTACH_PARENT_PROCESS = 0xFFFFFFFF
+_CTRL_C_EVENT = 0
 _CTRL_BREAK_EVENT = 1
 _CLIENT_TRUST_SPAWN_MUTEX_NAME = "Local\\EveJSLauncherClientTrustSpawnV1"
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
@@ -537,6 +538,27 @@ def request_graceful_server_shutdown(pid: int) -> bool:
     owned Node tree).  If source mode already has a console, it is restored
     through a retained peer process before returning.
     """
+    return _request_console_shutdown(pid)
+
+
+def request_lu_market_shutdown(process) -> bool:
+    """Tokio listens for Ctrl+C. Deliver it only on our dedicated EXE console."""
+    from .process_identity_win import capture_process_identity
+    image = getattr(process, "lu_market_console", None)
+    if (not isinstance(image, Path) or not image.is_absolute()
+            or image.name.lower() != get_market_binary_name().lower()
+            or getattr(process, "market_cargo_wrapper", False)):
+        return False
+
+    def owns_target():
+        identity = capture_process_identity(process)
+        return (identity.pid == process.pid and Path(identity.image) == image
+                and process.poll() is None)
+
+    return owns_target() and _request_console_shutdown(process.pid, market_check=owns_target)
+
+
+def _request_console_shutdown(pid: int, *, market_check: Callable[[], bool] | None = None) -> bool:
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         raise ValueError("Graceful server shutdown requires a positive PID.")
 
@@ -565,16 +587,21 @@ def request_graceful_server_shutdown(pid: int) -> bool:
             if not kernel32.AttachConsole(wintypes.DWORD(pid)):
                 return False
             attached_target = True
-            if pid not in _console_process_ids():
+            members = set(_console_process_ids())
+            if pid not in members or (market_check is not None and members != {own_pid, pid}):
                 # The retained PID exited or did not own the console that was
                 # attached.  Never broadcast a control event in that case.
                 return False
             if not kernel32.SetConsoleCtrlHandler(_ignore_console_control, True):
                 return False
             ignore_console_control = True
-            signalled = bool(
-                kernel32.GenerateConsoleCtrlEvent(_CTRL_BREAK_EVENT, 0)
-            )
+            event = _CTRL_BREAK_EVENT
+            if market_check is not None:
+                # A nonzero group cannot target Ctrl+C. Never broadcast to peers.
+                if not market_check() or set(_console_process_ids()) != {own_pid, pid}:
+                    return False
+                event = _CTRL_C_EVENT
+            signalled = bool(kernel32.GenerateConsoleCtrlEvent(event, 0))
             if signalled:
                 # Console events are dispatched asynchronously.  Keep the
                 # launcher attached and handling the event briefly so Windows can
@@ -975,6 +1002,12 @@ def center_tool_window_for_process_tree(
     )
 
 
+def _is_client_window(hwnd: int) -> bool:
+    """Recognize the game window and exclude the executable startup console."""
+    title = _get_window_title(hwnd).strip().casefold()
+    return title in {"eve", "eve online"} or title.startswith(("eve - ", "eve online - "))
+
+
 def has_visible_window_for_pid(pid: int) -> bool:
     """Return whether one process owns a visible application-sized window."""
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
@@ -990,7 +1023,7 @@ def has_visible_window_for_pid(pid: int) -> bool:
             return True
         owner_pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner_pid))
-        if int(owner_pid.value) != pid:
+        if int(owner_pid.value) != pid or not _is_client_window(hwnd):
             return True
         left, top, right, bottom = _get_window_rect(hwnd)
         if (right - left) > 200 and (bottom - top) > 200:
@@ -1022,7 +1055,7 @@ def find_and_focus_eve_window_for_pid(pid: int) -> bool:
             return True
         owner_pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner_pid))
-        if int(owner_pid.value) != pid:
+        if int(owner_pid.value) != pid or not _is_client_window(hwnd):
             return True
         left, top, right, bottom = _get_window_rect(hwnd)
         if (right - left) <= 200 or (bottom - top) <= 200:
@@ -1158,7 +1191,12 @@ def run_updater(
     extract_dir = staging_root / "staged"
 
     _notify_update_status(status_callback, "download", "Downloading update…")
-    if not download_asset(download_url, zip_path, progress_callback=progress_callback):
+    try:
+        downloaded = download_asset(download_url, zip_path, progress_callback=progress_callback)
+    except Exception:
+        shutil.rmtree(staging_root, ignore_errors=True)
+        raise
+    if not downloaded:
         shutil.rmtree(staging_root, ignore_errors=True)
         return False
 

@@ -356,25 +356,25 @@ _ADDITIONAL_JA_MODAL_ITEMS: tuple[tuple[str, str], ...] = (
     ("EVE build {build} is not supported for automatic login.", "EVE ビルド {build} は自動ログインに対応していません。"),
     ("EveJS local password bypass is disabled or could not be verified.", "EveJS のローカルパスワード回避が無効か、検証できませんでした。"),
     (
-        "Legacy overview bridge v1/v2 detected. Restore the original, then install the current bridge.",
-        "従来のオーバービューブリッジ v1/v2 を検出しました。オリジナルを復元してから、現在のブリッジをインストールしてください。",
+        "Legacy overview bridge v1/v2/v3 detected. Restore the original, then install the current bridge.",
+        "従来のオーバービューブリッジ v1/v2/v3 を検出しました。オリジナルを復元してから、現在のブリッジをインストールしてください。",
     ),
-    ("Overview copy bridge v3 installed; original backup verified.", "オーバービューコピーブリッジ v3 がインストールされ、オリジナルのバックアップも検証済みです。"),
+    ("Overview copy bridge v4 installed; original backup verified.", "オーバービューコピーブリッジ v4 がインストールされ、オリジナルのバックアップも検証済みです。"),
     ("Select a valid EveJS root.", "有効な EveJS ルートを選択してください。"),
     ("Select the copied EVE client tq folder.", "コピー済み EVE クライアントの tq フォルダーを選択してください。"),
     ("Select the copied EVE client tq folder first.", "先にコピー済み EVE クライアントの tq フォルダーを選択してください。"),
     ("Supported — copied EVE build {build}; no client patch required.", "対応済み — コピー済み EVE ビルド {build}。クライアントパッチは不要です。"),
     (
-        "Supported EVE build 3396210; ready to install the optional overview bridge.",
-        "対応する EVE ビルド 3396210 です。任意のオーバービューブリッジをインストールできます。",
+        "Supported EVE build {build}; ready to install the optional overview bridge.",
+        "対応する EVE ビルド {build} です。任意のオーバービューブリッジをインストールできます。",
     ),
     ("The account username is not safe for automatic login.", "このアカウントのユーザー名は自動ログインに安全に使用できません。"),
     ("The build {build} login modules are missing or modified.", "ビルド {build} のログインモジュールが見つからないか、変更されています。"),
     ("The copied client build could not be identified.", "コピー済みクライアントのビルドを特定できませんでした。"),
     ("The copied client does not expose the required no-console mode.", "コピー済みクライアントは、必要なコンソールなしモードを提供していません。"),
     (
-        "This code.ccp is modified or does not match the proven build 3396210 archive.",
-        "この code.ccp は変更されているか、検証済みのビルド 3396210 アーカイブと一致しません。",
+        "This code.ccp is modified or does not match the proven build {build} archive.",
+        "この code.ccp は変更されているか、検証済みのビルド {build} アーカイブと一致しません。",
     ),
 )
 

@@ -739,7 +739,8 @@ def parse_compose_config(payload: Mapping[str, Any]) -> ComposeConfig:
     missing = _REQUIRED_SERVICES - set(services)
     if missing:
         raise ComposeValidationError(f"Effective Compose config is missing required services: {', '.join(sorted(missing))}.")
-    endpoints = _resolve_endpoints(publications)
+    image_target = _lu_image_target(raw_services["server"].get("environment"), publications)
+    endpoints = _resolve_endpoints(publications, image_target=image_target)
     effective_config_digest = hashlib.sha256(
         json.dumps(
             payload,
@@ -916,19 +917,54 @@ def _parse_port(value: Any) -> Endpoint | None:
         raise ComposeValidationError("Compose port publication is invalid.") from exc
 
 
-def _resolve_endpoints(publications: Iterable[Endpoint]) -> RuntimeEndpoints:
+
+def _lu_image_target(environment, publications):
+    """Recognize only LU's generated, matching loopback publication.
+
+    Older fixed targets remain readable for stop, recovery and return.
+    Never infer a service from an arbitrary port or contact a supplied URL.
+    """
+    if isinstance(environment, list):
+        values = {}
+        for entry in environment:
+            if isinstance(entry, str):
+                key, _, value = entry.partition("=")
+                if key in values and key in ("EVEJS_IMAGE_SERVER_URL", "EVEJS_LU_MONITOR_BRIDGE_HANDSHAKE"):
+                    raise ComposeValidationError("Duplicate Docker image or LU bridge settings.")
+                values[key] = value
+        environment = values
+    if not isinstance(environment, Mapping) or environment.get("EVEJS_LU_MONITOR_BRIDGE_HANDSHAKE") != "/var/lib/evejs/luMonitor/bridge.json":
+        return 26001
+    raw = environment.get("EVEJS_IMAGE_SERVER_URL")
+    if raw is None:
+        return 26001
+    match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/?", raw) if isinstance(raw, str) else None
+    if not match:
+        raise ComposeValidationError("The LU Docker image URL must be a plain local loopback URL.")
+    number = int(match[1])
+    if not 1024 <= number <= 65535 or number in (5222, 8443, 26000, 26002, 26003, 26400, 40110, 40111):
+        raise ComposeValidationError("Invalid LU Docker image port.")
+    images = [item for item in publications if item.service == "server" and item.target in (26001, number)]
+    if (len(images) != 1 or images[0].host != "127.0.0.1" or images[0].port != number
+            or images[0].protocol != "tcp"):
+        raise ComposeValidationError("The LU image URL and Docker loopback publication do not match.")
+    return images[0].target
+
+
+def _resolve_endpoints(publications: Iterable[Endpoint], *, image_target=26001) -> RuntimeEndpoints:
+    required = {**_ENDPOINTS, "image": ("server", image_target)}
     publication_list = tuple(publications)
     binds = [(publication.host, publication.port, publication.protocol) for publication in publication_list]
     if len(binds) != len(set(binds)):
         raise ComposeValidationError("Duplicate host bind collision is unsafe.")
     found: dict[str, Endpoint] = {}
-    for endpoint_name, (service, target) in _ENDPOINTS.items():
+    for endpoint_name, (service, target) in required.items():
         matches = [publication for publication in publication_list if publication.service == service and publication.target == target]
         if len(matches) > 1:
             raise ComposeValidationError(f"Duplicate publication for {service} target {target} is unsafe.")
         if matches:
             found[endpoint_name] = matches[0]
-    missing = [f"{service} target {target}" for name, (service, target) in _ENDPOINTS.items() if name not in found]
+    missing = [f"{service} target {target}" for name, (service, target) in required.items() if name not in found]
     if missing:
         raise ComposeValidationError(f"Missing required local endpoint publications: {', '.join(missing)}.")
     return RuntimeEndpoints(**found)

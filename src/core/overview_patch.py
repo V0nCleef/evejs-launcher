@@ -19,14 +19,13 @@ import zipfile
 import zlib
 
 from .platform import get_hidden_process_flags
-from .evejs_compatibility import STOCK_CLIENT_BUILD
+from .stock_client_3724492 import STOCK_CLIENT_BUILD, validate_stock_client_files
 
 
 SUPPORTED_BUILD = 3396210
 SUPPORTED_CODE_SHA256 = (
     "89696509EFDC1B081F7371B40CA3D459059DB0E43B5DB328FE373C0F2A9B1A86"
 )
-_STOCK_BUILD = int(STOCK_CLIENT_BUILD)
 _STOCK_ARCHIVE_SHA256 = "86A5CBE3D1EF86833F517AEF7EBCDB0C7C25E144DFA17051877B8D7A911DF9B9"
 _STOCK_TARGET_SHA256 = "63CDF94C167BBCB121F4914DE8826D32077B730DB72F2D34FE88CACCE4770172"
 TARGET_ENTRY = "eve/client/script/parklife/overview/presetservice.pyj"
@@ -102,7 +101,7 @@ def _marker_from_archive(archive: zipfile.ZipFile) -> dict | None:
 def _supported_archive_hash(build: int | None) -> str | None:
     if build == SUPPORTED_BUILD:
         return SUPPORTED_CODE_SHA256
-    if build == _STOCK_BUILD:
+    if build == int(STOCK_CLIENT_BUILD):
         return _STOCK_ARCHIVE_SHA256
     return None
 
@@ -130,11 +129,9 @@ def inspect_overview_patch(client_path: str | Path) -> OverviewPatchStatus:
             if marker is not None:
                 patch_version = marker.get("patchVersion")
                 if (
-                    patch_version not in {1, 2, 3, PATCH_VERSION}
+                    patch_version not in ({PATCH_VERSION} if build == int(STOCK_CLIENT_BUILD) else {1, 2, 3, PATCH_VERSION})
                     or marker.get("originalArchiveSHA256") != original_hash
-                    or (build == _STOCK_BUILD and (
-                        patch_version != PATCH_VERSION or marker.get("originalEntrySHA256") != _STOCK_TARGET_SHA256
-                    ))
+                    or (build == int(STOCK_CLIENT_BUILD) and marker.get("originalEntrySHA256") != _STOCK_TARGET_SHA256)
                 ):
                     raise OverviewPatchError("The installed overview patch is unknown.")
                 target_index = marker.get("targetIndex")
@@ -161,7 +158,8 @@ def inspect_overview_patch(client_path: str | Path) -> OverviewPatchStatus:
                     )
                 return OverviewPatchStatus(
                     OverviewPatchState.LEGACY,
-                    "Legacy overview bridge detected. Restore the original, then patch the client to install v4.",
+                    "Legacy overview bridge v1/v2/v3 detected. Restore the original, "
+                    "then install the current bridge.",
                     build,
                 )
     except (OSError, zipfile.BadZipFile, OverviewPatchError) as exc:
@@ -610,6 +608,7 @@ with open(output_path, 'wb') as output_file:
 
 def _build_patched_archive(source_path: Path, stage_path: Path, client: Path, *, build: int = SUPPORTED_BUILD) -> dict:
     original_hash = _supported_archive_hash(build)
+    stock_client = build == int(STOCK_CLIENT_BUILD)
     if original_hash is None:
         raise OverviewPatchError("The selected client build cannot be patched.")
     with zipfile.ZipFile(source_path, "r") as source_archive:
@@ -622,14 +621,14 @@ def _build_patched_archive(source_path: Path, stage_path: Path, client: Path, *,
         target_index = target_indexes[0]
         original_entry = source_archive.read(source_infos[target_index])
         entry_hash = hashlib.sha256(original_entry).hexdigest().upper()
-        if build == _STOCK_BUILD and entry_hash != _STOCK_TARGET_SHA256:
+        if stock_client and entry_hash != _STOCK_TARGET_SHA256:
             raise OverviewPatchError("The build 3724492 overview script failed verification.")
         try:
             original_pyc = zlib.decompress(original_entry)
         except zlib.error as exc:
             raise OverviewPatchError("The overview module has an invalid compression layer.") from exc
         from .host import IS_LINUX
-        if build == _STOCK_BUILD or IS_LINUX:
+        if stock_client or IS_LINUX:
             from .portable_overview import graft_overview
             try:
                 patched_pyc = graft_overview(original_pyc)
@@ -704,12 +703,10 @@ def patch_overview_client(client_path: str | Path) -> OverviewPatchStatus:
         raise OverviewPatchError("Close every EVE client before patching code.ccp.")
     original_hash = _supported_archive_hash(status.build)
     assert original_hash is not None and status.build is not None
-    if status.build == _STOCK_BUILD:
-        from .launcher import validate_prepared_client_3724492
-
+    if status.build == int(STOCK_CLIENT_BUILD):
         try:
-            validate_prepared_client_3724492(client)
-        except ValueError as exc:
+            validate_stock_client_files(client)
+        except (OSError, RuntimeError) as exc:
             raise OverviewPatchError(str(exc)) from exc
 
     code_path = client / "code.ccp"

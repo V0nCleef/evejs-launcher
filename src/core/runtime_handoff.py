@@ -94,6 +94,18 @@ def prepare_runtime_handoff(owner: object, executable: str | Path) -> HandoffTic
             raise ValueError("Native ownership does not match the selected installation")
         records.append({"kind": kind, "process": capture_process_identity(process).payload(),
                         "receipt": _native_receipt(process) if kind == "game" else None})
+        if kind == "market" and getattr(process, "lu_market_console", None) is not None:
+            expected = _market_image(cfg)
+            if (getattr(process, "lu_market_console") != expected
+                    or Path(records[-1]["process"]["image"]) != expected):
+                raise ValueError("Cannot transfer unverified Market console ownership")
+            records[-1]["receipt"] = {"private_market_console": 1}
+        elif kind == "market" and isinstance(getattr(process, "stock_market_image", None), Path):
+            from .stock_market_stop import WINDOWS_HASH, windows_image
+            image = windows_image(cfg["evejs_root"])
+            if image != process.stock_market_image or Path(records[-1]["process"]["image"]) != image:
+                raise ValueError("Stock Market changed during runtime handoff.")
+            records[-1]["receipt"] = {"stock_market": WINDOWS_HASH}
     tracker = state.get("_tracker")
     for client in (tracker.running if tracker is not None else ()):
         records.append({"kind": "client", "process": capture_process_identity(client.process).payload(),
@@ -142,6 +154,41 @@ def cancel_runtime_handoff(ticket: HandoffTicket | None) -> None:
             ticket.path.unlink()
     except OSError:
         log.warning("Could not revoke the update runtime checkpoint")
+
+
+def _market_image(cfg: dict) -> Path:
+    from .living_universe import inspect_path
+    return inspect_path(
+        Path(cfg["evejs_root"]), "externalservices/market-server/target/release/market-server.exe"
+    ).resolve(strict=True)
+
+
+def _restore_market_console(process, record: dict, cfg: dict) -> None:
+    receipt = record.get("receipt")
+    if receipt is None:
+        # Legacy checkpoints had no console provenance. Never infer permission
+        # to broadcast to a process from its PID, port or filename.
+        from .lu_authors import is_lu_installation
+        from .mod_evejs_compatibility import installed_evejs_version
+        root = Path(cfg["evejs_root"])
+        if is_lu_installation(cfg, root) and installed_evejs_version(root) == "261130.2":
+            process.lu_market_console = None
+        return
+    from .stock_market_stop import WINDOWS_HASH, windows_image
+    if receipt == {"stock_market": WINDOWS_HASH}:
+        image = windows_image(cfg["evejs_root"])
+        if image is None or Path(record["process"]["image"]) != image:
+            raise ValueError("Stock Market executable changed.")
+        process.stock_market_image = image
+        return
+    if (not isinstance(receipt, dict) or set(receipt) != {"private_market_console"}
+            or type(receipt["private_market_console"]) is not int
+            or receipt["private_market_console"] != 1):
+        raise ValueError("Unknown Market console receipt")
+    image = _market_image(cfg)
+    if image != Path(record["process"]["image"]):
+        raise ValueError("Market executable changed")
+    process.lu_market_console = image
 
 
 def _validate_records(records: object) -> list[dict]:
@@ -247,6 +294,8 @@ def resume_runtime_handoff(owner: object, executable: str | Path) -> ResumeResul
                 continue
             try:
                 process = ReconnectedProcess(ProcessIdentity.parse(record["process"]))
+                if kind == "market":
+                    _restore_market_console(process, record, vars(owner)["_cfg"])
             except (OSError, ValueError):
                 result["skipped"] += 1
                 continue

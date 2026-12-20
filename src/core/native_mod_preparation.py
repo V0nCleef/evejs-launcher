@@ -61,4 +61,7 @@ def capture_native_mod_preparation(root, *, mods=None) -> NativeModPreparation |
         and mod.api_descriptor is not None and mod.api_descriptor.launcher_api is not None
         and CAPABILITY in mod.api_descriptor.launcher_api.capabilities)
     order.require_valid(selected)
+    from .mod_preload_review import require_native, is_buyers
+    # Market-only startup can otherwise miss loaders without a preparation hook.
+    require_native(selected + tuple(m for m in mods if is_buyers(m) and m not in selected))
     return NativeModPreparation(root, selected, _signature(selected)) if selected else None

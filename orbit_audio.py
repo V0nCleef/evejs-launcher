@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import QApplication
 from orbit_i18n import tr
 
 CONSOLE={'ui-switch':'warp','ui-return':'warp','ui-arrive':'ready','ui-hold':'hold',
-         'ui-classic':'hover1','ui-open':'glide','ui-undock':'undock'}
+         'ui-classic':'hover1','ui-living':'hover2','ui-open':'glide','ui-undock':'undock'}
 
 @lru_cache(maxsize=1)
 def console_clips():

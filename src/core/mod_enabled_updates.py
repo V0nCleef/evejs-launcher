@@ -211,6 +211,8 @@ def install_enabled_release(current, candidate, stage, journal, packages, operat
                 new.write_bytes(old.read_bytes())
         if read_api_manifest(packages.root, stage) != candidate:
             raise ModUpdateError("Preserving settings changed the enabled update declaration.")
+        from .mod_preload_review import require_candidate
+        require_candidate(candidate, operation)
         # The retained provider must observe the same preserved user settings
         # as the incoming installation, rather than its archive defaults.
         packages._copy_package(packages.inspect(stage, folder_name=current.path.name), provider)

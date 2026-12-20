@@ -13,8 +13,6 @@ from pathlib import Path
 import re
 import shlex
 
-from .evejs_compatibility import SHARED_GAME_STORE_RELEASES, STOCK_CLIENT_BUILD
-
 
 class LinuxSetupError(ValueError):
     """An existing prepared installation cannot safely be used."""
@@ -158,6 +156,30 @@ class LinuxInstallation:
     @classmethod
     def load(cls, root: str | Path) -> "LinuxInstallation":
         selected = Path(root).expanduser().resolve(strict=True)
+        from .evejs_compatibility import SHARED_STORE_EVEJS_VERSIONS
+        from .mod_evejs_compatibility import installed_evejs_version
+
+        installed = installed_evejs_version(selected)
+        from .lu_linux_native import has_binding, validate_binding
+        is_lu = has_binding(selected)
+        if is_lu:
+            validate_binding(selected)
+        elif installed in SHARED_STORE_EVEJS_VERSIONS:
+            # The stock bundle does not qualify LU, including a partial checkout.
+            from .living_universe import CURRENT_MARKERS, inspect_installation
+            markers = (*CURRENT_MARKERS, "config/xeve.json", "evejs.config.x-eve.json",
+                       "config/lu-version.json", ".evejs-lu-prototype-install.json", "tools/lu-update.js",
+                       "server/src/_secondary/luMonitor/server.js")
+            inspection = inspect_installation(str(selected))
+            if inspection.recovery_pending:
+                raise LinuxSetupError("Recover the interrupted Living Universe operation before selecting this world.")
+            if any((selected / name).exists() or (selected / name).is_symlink() for name in markers):
+                raise LinuxSetupError(
+                    "This release needs a verified Living Universe Linux setup. "
+                    "The stock Linux Setup bundle cannot prepare this world."
+                )
+            if inspection.kind != "stock":
+                raise LinuxSetupError("The selected installation could not be verified as a stock EveJS world.")
         values = read_setup_config(selected / ".evejs-linux.conf")
 
         def absolute(key: str) -> Path:
@@ -175,12 +197,14 @@ class LinuxInstallation:
         version = str(metadata.get("evejsVersion") or metadata.get("version") or "")
         if not version or version != values.get("EVEJS_VERSION"):
             raise LinuxSetupError("Linux Setup version differs from the installed release; prepare runtime compatibility again.")
+        if (version in SHARED_STORE_EVEJS_VERSIONS or (selected / "package.json").exists()) and installed != version:
+            raise LinuxSetupError("The installed EveJS version metadata is missing or inconsistent.")
         try:
             build = int(values["SUPPORTED_BUILD"])
             cdn = int(values.get("EVEJS_CDN_PORT", "443"))
         except (KeyError, ValueError) as exc:
             raise LinuxSetupError("Linux Setup has an invalid client build or CDN port.") from exc
-        expected_build = int(STOCK_CLIENT_BUILD) if version in SHARED_GAME_STORE_RELEASES else 3396210
+        expected_build = 3724492 if version in SHARED_STORE_EVEJS_VERSIONS else 3396210
         if build != expected_build:
             raise LinuxSetupError(f"EveJS {version} requires EVE client build {expected_build}. "
                                   "Prepare a matching copy with Linux Setup.")
@@ -201,6 +225,8 @@ class LinuxInstallation:
                 raise LinuxSetupError(f"Linux runtime executable is unavailable: {executable.name}")
         if not installation.prefix.is_dir() or not installation.steam.is_dir():
             raise LinuxSetupError("Linux Setup prefix or Steam directory is unavailable.")
+        if is_lu and "RESFILES" in values and absolute("RESFILES") != (installation.cache / "ResFiles").resolve(strict=True):
+            raise LinuxSetupError("The LU cache and RESFILES paths disagree. Check Linux Setup.")
         return installation
 
     def server_environment(self) -> dict[str, str]:
@@ -209,6 +235,8 @@ class LinuxInstallation:
         env.pop("NODE_OPTIONS", None)
         env.pop("NODE_PATH", None)
         env.pop("EVEJS_DATA_ROOT", None)
+        env.pop("EVEJS_GAMESTORE_DATA_DIR", None)
+        env.pop("EVEJS_GAMESTORE_SQLITE_PATH", None)
         env.update(EVEJS_PROXY_LOCAL_INTERCEPT="1", EVEJS_PROXY_LOOPBACK_CDN_LISTEN_PORT=str(self.cdn_port),
                    EVEJS_XMPP_SERVER_BIND_HOST="127.0.0.1", EVEJS_XMPP_CONNECT_HOST="127.0.0.1")
         env["PATH"] = str(self.node.parent) + os.pathsep + env.get("PATH", "")
@@ -246,6 +274,10 @@ class LinuxInstallation:
         return market, digest, cache
 
     def verified_market_binary(self) -> Path:
+        from .lu_linux_native import has_binding, market_binary, validate_binding
+        if has_binding(self.root):
+            validate_binding(self.root)
+            return market_binary(self)
         from .linux_mod_market import verified_mod_market
         supplied = verified_mod_market(self)
         if supplied is not None:

@@ -330,6 +330,9 @@ class Shelf(QFrame):
         dialog.box.addWidget(label("Choose the playthrough to receive this pilot. The launcher checks compatibility before asking for confirmation."))
         picker=QComboBox()
         for entry in v.worlds:picker.addItem(v.describe(entry),entry['id'])
+        from ..core.edition_saves import living
+        if any(living(e["settings"]) for e in v.worlds):
+            dialog.box.addWidget(label("Living Universe accepts new templates only. Use the same login and a free pilot ID. Market orders stay in the original playthrough."))
         picker.setCurrentIndex(max(0,picker.findData(v.active)))
         dialog.box.addWidget(picker)
         go=dialog.finish("Review move")

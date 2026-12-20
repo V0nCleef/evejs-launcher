@@ -88,11 +88,13 @@ MOTION_DURATIONS_MS: dict[str, int] = {
 
 # ── Application metadata ─────────────────────────────────────────────────────
 APP_NAME: str = "EveJS-Launcher"
-APP_TITLE: str = "EVEJS LAUNCHER V1"
+APP_TITLE: str = "EVEJS LAUNCHER"
 
 # ── Version ───────────────────────────────────────────────────────────────────
 VERSION_PATH = Path(__file__).resolve().parent.parent / "VERSION"
 APP_VERSION = VERSION_PATH.read_text().strip() if VERSION_PATH.exists() else "0.0.0"
+# Keep mod compatibility on the regular launcher version.
+MOD_COMPATIBILITY_VERSION = APP_VERSION
 
 # ── GitHub / auto-update ──────────────────────────────────────────────────────
 GITHUB_REPO = "V0nCleef/evejs-launcher"
@@ -111,6 +113,7 @@ class Ports(IntEnum):
 class Status(Enum):
     READY = "ready"
     LAUNCHING = "launching"
+    WAITING_FOR_WINDOW = "waiting_for_window"
     RUNNING = "running"
     BANNED = "banned"
     NO_PROFILE = "no_profile"
@@ -125,4 +128,3 @@ class Page(IntEnum):
     MODS = 2
     TOOLS = 3
     SETTINGS = 4
-    SAVE_MIGRATION = 5

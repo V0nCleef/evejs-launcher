@@ -15,7 +15,7 @@ import subprocess
 import tomllib
 
 from .host import IS_LINUX, external_process_environment
-from .evejs_compatibility import SHARED_GAME_STORE_RELEASES
+from .evejs_compatibility import SHARED_STORE_EVEJS_VERSIONS
 from .mod_evejs_compatibility import installed_evejs_version
 from .platform import get_hidden_process_flags
 from .runtime.docker_cli import DockerCommandRunner
@@ -172,10 +172,8 @@ class SaveStorage:
         if expected is not None:
             request.update(expected=expected, incoming=incoming, keep=keep)
         if not self.runner:
-            # Windows process creation can reject a long working directory.
-            # The helper and every path it receives are already absolute.
             completed = subprocess.run(
-                [self.node, str(_HELPER)], input=json.dumps(request).encode(),
+                [self.node, str(_HELPER)], cwd=self.root, input=json.dumps(request).encode(),
                 capture_output=True, timeout=_TIMEOUT, env=external_process_environment(), **get_hidden_process_flags(),
             )
             try:
@@ -313,13 +311,18 @@ def _native(root, settings):
 
 
 def _require_local(runner, root):
+    return _local_connection(runner, root)[1]
+
+
+def _local_connection(runner, root):
     endpoint = local_docker_endpoint(runner, root)
     if endpoint is None:
         raise SaveMigrationError("Save Migration needs a local Docker context.")
-    system = runner.run(("version", "--format", "{{.Server.Os}}"), cwd=root).stdout.strip()
+    pinned = _pin_runner(runner, endpoint)
+    system = pinned.run(("version", "--format", "{{.Server.Os}}"), cwd=root).stdout.strip()
     if system != "linux":
         raise SaveMigrationError("Save Migration needs Docker's Linux container engine.")
-    return endpoint
+    return endpoint, pinned
 
 
 def _verify_image_definitions(runner, root, image, files):
@@ -345,10 +348,27 @@ def _verify_image_definitions(runner, root, image, files):
         raise SaveMigrationError("The Docker image save format differs from this installation. Set up matching images first.")
 
 
-def _compose_layout(document, *, shared=False, root=None):
+def _require_format_mounts(root, service, definitions):
+    # The release's own config bind is valid. A mount from another world
+    # would make the running format differ from the attested image and root.
+    for relative in definitions:
+        container_file = PurePosixPath("/app") / relative
+        for mount in service.get("volumes", ()):
+            destination = PurePosixPath(mount["target"])
+            if not container_file.is_relative_to(destination):
+                continue
+            if mount["type"] != "bind" or plain(
+                Path(mount["source"]) / container_file.relative_to(destination)
+            ) != root / relative:
+                raise SaveMigrationError("The Docker image save format could not be verified against this installation.")
+
+
+def _compose_layout(document, *, root, shared=False):
     services = document["services"]
     server = services["server"]
     market = services["market"]
+    _require_format_mounts(root, server, _GAME_DEFINITIONS)
+    _require_format_mounts(root, market, _MARKET_DEFINITIONS)
     project = document["name"]
     if not _VOLUME.fullmatch(project):
         raise SaveMigrationError("Could not verify the Compose project name.")
@@ -421,19 +441,19 @@ def _compose_layout(document, *, shared=False, root=None):
 
 def _docker(root, settings, *, target=None, expected_digest=None):
     runner = DockerCommandRunner()
-    runner = _pin_runner(runner, _require_local(runner, root))
+    runner = _require_local(runner, root)
     target = target or build_compose_target(DockerSetupDraft(
         str(root), settings.get("docker_compose_file", ""), settings.get("docker_project_name", ""),
         settings.get("docker_control_policy", "connect_only"),
         settings.get("docker_keep_running_on_exit", True), settings.get("client_path", ""),
     ))
-    shared = installed_evejs_version(root) in SHARED_GAME_STORE_RELEASES
+    shared = installed_evejs_version(root) in SHARED_STORE_EVEJS_VERSIONS
     def projection(raw):
         try:
             document = json.loads(raw)
             if expected_digest is not None and parse_compose_config(document).effective_config_digest != expected_digest:
                 raise SaveMigrationError("The selected Compose configuration changed during character maintenance.")
-            return _compose_layout(document, shared=shared, root=root), None
+            return _compose_layout(document, root=root, shared=shared), None
         except (KeyError, TypeError, ValueError, OSError, SaveMigrationError) as error:
             return None, str(error) if isinstance(error, SaveMigrationError) else "Could not resolve the Compose save storage."
     layout, message = runner.run_parsed(target.compose_args(runner.executable, "config", "--format", "json"),
@@ -447,8 +467,13 @@ def _docker(root, settings, *, target=None, expected_digest=None):
         if not _ID.fullmatch(image_id):
             raise SaveMigrationError("Set up the Docker installation before transferring a save.")
         image_ids.append(image_id)
-    _verify_image_definitions(runner, root, image_ids[0], _GAME_DEFINITIONS)
-    _verify_image_definitions(runner, root, image_ids[1], _MARKET_DEFINITIONS)
+    game_image, market_image = image_ids
+    if game_image == market_image:
+        definitions = tuple(dict.fromkeys((*_GAME_DEFINITIONS, *_MARKET_DEFINITIONS)))
+        _verify_image_definitions(runner, root, game_image, definitions)
+    else:
+        _verify_image_definitions(runner, root, game_image, _GAME_DEFINITIONS)
+        _verify_image_definitions(runner, root, market_image, _MARKET_DEFINITIONS)
     for mount in mounts:
         if mount.kind == "volume":
             metadata = runner.run_parsed(("volume", "inspect", mount.source), cwd=root, parser=lambda raw: (
@@ -457,7 +482,7 @@ def _docker(root, settings, *, target=None, expected_digest=None):
             ))
             if metadata != ("local", project, False):
                 raise SaveMigrationError("Save Migration needs a local volume owned by the selected Compose project.")
-    return SaveStorage(root, files, image_ids[0], runner=runner, project=project, mounts=mounts)
+    return SaveStorage(root, files, game_image, runner=runner, project=project, mounts=mounts)
 
 
 def resolve_storage(root, settings):

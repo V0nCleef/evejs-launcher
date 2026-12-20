@@ -75,7 +75,7 @@ def _valid(db):
              "SQLite consistency check failed.")
 
 
-def _open(stack, path, *, writer=False, market=False, version=None):
+def _open(stack, path, *, writer=False, market=False, version=None, lu_template=False):
     query = "?mode=rw" if writer else "?mode=ro&immutable=1"
     db = stack.enter_context(closing(sqlite3.connect(path.as_uri()+query, uri=True,
                                     isolation_level=None, timeout=0)))
@@ -116,7 +116,25 @@ def _open(stack, path, *, writer=False, market=False, version=None):
         h.update(_json(row).encode())
     h.update(b"]")
     verified=h.hexdigest()==expected
-    if market and not verified:
+    if lu_template:
+        # A separate, closed allowlist. Include the writer tables and triggers
+        # too, since the base EveJS version alone cannot certify an LU save.
+        definitions = db.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema "
+                                 "WHERE name NOT GLOB 'sqlite_*' ORDER BY 1,2").fetchall()
+        fingerprint = hashlib.sha256(_json(definitions).encode()).hexdigest()
+        expected_lu = ("52481bae47be7d2b51847a754da87ff999b6d23783163937a186d5e82d251398" if market else
+                       "c1d64f88f51bfd1d6e8b5fa63426c0ab797493d15080b9f6fb248013a213edeb")
+        _require(fingerprint == expected_lu,
+                 "Unverified Living Universe save format. Keep the template in the Hangar.")
+        if market:
+            _require(not writer and not db.execute("SELECT 1 FROM _persistence_owners "
+                     "WHERE active IS NOT 0 OR lease_expires_at IS NOT 0 OR released_at IS NULL").fetchone(),
+                     "Stop Living Universe Market cleanly before using a template.")
+        else:
+            _require(version == "261130.2" and db.execute("SELECT id,level FROM _lu_world_level").fetchall()==[(1,1)],
+                     "This Living Universe world needs a supported data level.")
+        verified=True
+    elif market and not verified:
         from .order_copy import verify_book
         verified=verify_book(db)
     _require(verified, "Unrecognized Market schema." if market else

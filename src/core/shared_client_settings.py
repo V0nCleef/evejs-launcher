@@ -12,7 +12,7 @@ import zipfile
 
 from . import platform
 from .client_autologin import _read_client_build
-from .evejs_compatibility import STOCK_CLIENT_BUILD
+from .stock_client_3724492 import STOCK_CLIENT_BUILD
 from .profiles import _atomic_write_text, _is_directory_link, _path_entry_exists
 
 SHARED_PROFILE_NAME = "EveJSLauncherShared"

@@ -53,6 +53,7 @@ from src.core.client_autologin import (
 )
 from src.core.discovery import resolve_client_tq_path
 from src.core.host import IS_LINUX
+from src.core.installation_profiles import InstallationProfileError
 
 from src.core.runtime.docker_setup import (
     DockerPreflightRequest,
@@ -117,6 +118,11 @@ DOCKER_TEST_HELP = (
     "Testing is read-only. It checks Docker and the Compose project without "
     "starting containers or initializing data."
 )
+_LINUX_NATIVE_BINDING_FIELDS = frozenset({
+    "runtime_backend", "evejs_root", "client_path", "linux_setup_root", "proxy_url",
+    "docker_compose_file", "docker_project_name", "docker_control_policy",
+})
+
 AUTO_LOGIN_HELP = (
     "Uses the copied EVE.js client's built-in local-login switches to sign in "
     "and enter the selected character. No client files are modified and no "
@@ -205,6 +211,15 @@ class SettingsPage(QWidget):
         self.close_behavior_combo.addItem("Exit launcher", "exit")
         self.close_behavior_combo.addItem("Minimize to system tray", "tray")
         general_form.addRow("Close button:", self.close_behavior_combo)
+        self.startup_installation_combo = ScrollSafeComboBox()
+        self.startup_installation_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.startup_installation_combo.setMinimumContentsLength(22)
+        self.startup_installation_combo.setToolTip(
+            "Choose which installation to open when the launcher starts."
+        )
+        general_form.addRow("Open on startup", self.startup_installation_combo)
 
         self.evejs_root_edit = QLineEdit()
         self.evejs_root_edit.editingFinished.connect(self._on_evejs_root_edited)
@@ -1338,6 +1353,7 @@ class SettingsPage(QWidget):
     def load_settings(self) -> None:
         """Populate the form from the persisted config."""
         cfg = config.load()
+        self._load_startup_installation_choices(cfg)
         self._set_combo_data(self.close_behavior_combo, cfg.get("close_behavior", "ask"))
 
         self.evejs_root_edit.setText(str(cfg.get("evejs_root", "")))
@@ -1421,6 +1437,20 @@ class SettingsPage(QWidget):
         self.test_docker_setup_btn.setEnabled(True)
         self._settings_baseline = self._form_state()
 
+    def _load_startup_installation_choices(self, cfg: dict) -> None:
+        from ..widgets.lu_home_context import installation_label
+        from ..widgets.ui_translation import register_translatable_combo_item
+
+        combo = self.startup_installation_combo
+        combo.clear()
+        combo.addItem("Installation chooser", "")
+        register_translatable_combo_item(combo, 0)
+        for entry in cfg.get("installation_profiles", []):
+            if entry["settings"].get("evejs_root"):
+                combo.addItem(installation_label(entry), entry["id"])
+        index = combo.findData(cfg.get("startup_installation_profile", ""))
+        combo.setCurrentIndex(max(0, index))
+
     def refresh_if_clean(self) -> bool:
         """Reload current config only when doing so cannot erase a draft."""
         if self.is_dirty() or self._pending_docker_request is not None:
@@ -1481,21 +1511,48 @@ class SettingsPage(QWidget):
 
     def save_settings(self) -> None:
         """Persist Native immediately or preflight the exact Docker draft."""
-        from ..core.host import IS_LINUX
-        if IS_LINUX and self.runtime_backend_combo.currentData() == 'native':
+        # This preference is launcher-wide. Saving it alone needs no runtime
+        # validation, including when the current world or Docker is offline.
+        state = self._form_state()
+        baseline = self._settings_baseline or {}
+        changed = {key for key, value in state.items() if baseline.get(key) != value}
+        if changed == {"startup_installation_profile"} and not self._lifecycle_busy:
+            cfg = config.load()
+            cfg["startup_installation_profile"] = state["startup_installation_profile"]
+            rejection = self._save_validator(cfg) if self._save_validator else None
+            if rejection:
+                self._show_save_feedback(rejection, success=False)
+                self.save_finished.emit(False)
+                return
+            try:
+                config.save(cfg)
+            except (OSError, ValueError):
+                self._show_save_feedback("Save failed — please try again.", success=False)
+                self.save_finished.emit(False)
+                return
+            self._settings_baseline = state
+            self._show_save_feedback("Saved ✓", success=True)
+            self.settings_saved.emit(cfg)
+            self.save_finished.emit(True)
+            return
+        if self._lifecycle_busy:
+            self._reject_lifecycle_busy_save()
+            return
+        if IS_LINUX and state["runtime_backend"] == "native":
+            if changed.isdisjoint(_LINUX_NATIVE_BINDING_FIELDS):
+                # Ordinary preferences do not replace the loaded Native binding.
+                self._persist_settings(self._collect_settings(changed_fields=changed))
+                return
             from ..core.linux_installation import imported_settings
             try:
-                settings = imported_settings(self.evejs_root_edit.text().strip())
+                settings = imported_settings(str(state["evejs_root"]))
             except (OSError, ValueError) as exc:
                 self._show_save_feedback(str(exc), success=False)
                 self.save_finished.emit(False)
                 return
             cfg = self._collect_settings()
             cfg.update(settings)
-            self._persist_settings(cfg)
-            return
-        if self._lifecycle_busy:
-            self._reject_lifecycle_busy_save()
+            self._persist_settings(cfg, reflect_native_binding=True)
             return
         if not self._normalize_client_path_for_save():
             self.save_finished.emit(False)
@@ -1561,6 +1618,7 @@ class SettingsPage(QWidget):
     def _form_state(self) -> dict[str, object]:
         """Project only persisted form values for dirty-state comparison."""
         return {
+            "startup_installation_profile": self.startup_installation_combo.currentData() or "",
             "close_behavior": self.close_behavior_combo.currentData() or "ask",
             "evejs_root": self.evejs_root_edit.text().strip(),
             "client_path": self.client_path_edit.text().strip(),
@@ -1604,14 +1662,16 @@ class SettingsPage(QWidget):
             self._settings_baseline["close_behavior"] = behavior
         self._sync_save_enabled()
 
-    def _collect_settings(self) -> dict:
-        """Return a complete settings draft without writing configuration."""
+    def _collect_settings(self, *, changed_fields: set[str] | None = None) -> dict:
+        """Build a settings draft against the current configuration."""
         cfg = config.load()
-        state = self._form_state()
-        cfg.update(state)
+        form = self._form_state()
+        if changed_fields is not None:
+            form = {key: value for key, value in form.items() if key in changed_fields}
+        cfg.update(form)
         return cfg
 
-    def _persist_settings(self, cfg: dict) -> None:
+    def _persist_settings(self, cfg: dict, *, reflect_native_binding: bool = False) -> None:
         """Write one already-validated settings draft exactly once."""
         if self._lifecycle_busy:
             self._reject_lifecycle_busy_save()
@@ -1635,13 +1695,21 @@ class SettingsPage(QWidget):
                 return
         try:
             config.save(cfg)
+        except InstallationProfileError as exc:
+            self._show_save_feedback(str(exc), success=False)
+            self.save_finished.emit(False)
+            return
         except OSError:
             self._show_save_feedback("Save failed — please try again.", success=False)
             self.save_finished.emit(False)
             return
 
-        self._show_save_feedback("Saved ✓", success=True)
+        if reflect_native_binding:
+            self.evejs_root_edit.setText(cfg["evejs_root"])
+            self.client_path_edit.setText(cfg["client_path"])
+            self.proxy_url_edit.setText(cfg["proxy_url"])
         self._settings_baseline = self._form_state()
+        self._show_save_feedback("Saved ✓", success=True)
         self.settings_saved.emit(cfg)
         self.save_finished.emit(True)
 

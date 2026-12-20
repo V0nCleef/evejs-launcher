@@ -94,6 +94,8 @@ class UpdateChecker(QThread):
     update_available = pyqtSignal(str, str, str, str)
     up_to_date = pyqtSignal()
     check_failed = pyqtSignal(str)
+    world_release_found = pyqtSignal(object)
+    check_world = False
 
     def __init__(self, parent=None) -> None:  # type: ignore[no-untyped-def]
         super().__init__(parent)
@@ -119,6 +121,14 @@ class UpdateChecker(QThread):
 
     def run(self) -> None:
         """Perform the remote check and emit exactly one signal."""
+        if self.check_world:
+            from src.core.lu_release_archive import latest_lu_offer
+            try:
+                offer = latest_lu_offer(lambda message: None)
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+                # The LU service and the regular launcher have independent feeds.
+                offer = None
+            self.world_release_found.emit(offer)
         release = get_latest_release()
         if release is None:
             self.check_failed.emit(

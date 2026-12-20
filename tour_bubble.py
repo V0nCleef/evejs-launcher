@@ -64,6 +64,12 @@ def show(w, *, saves=None, intro=False):
     w.lyra.doll.hide()
     steps = [(0, w.routes[0], "Your flight deck",
               "Welcome aboard, Captain. I’m Lyra. Home is where you start the server and launch your pilots.")]
+    monitor = getattr(w.deck, 'monitor', None)
+    if monitor is not None and w.deck.station_view and not monitor.isHidden():
+        steps.append((0, monitor, "Open LU Monitor", 'Open LU Monitor here to explore the Market and use Sandbox options, including the AI pilot count for the next server start.'))
+    if w.special:
+        steps.append((None,w.wordmark,"Switch editions",
+                      "Stop the server and market and close all clients. Then click the EveJS logo to return to the picker and choose EveJS Classic or Living Universe."))
     steps.extend([
         (None,w._installation_bar,"Switch playthroughs",
          "I’ll use the playthrough you choose here. Check this name before you change mods or restore a save."),
@@ -306,6 +312,8 @@ def show(w, *, saves=None, intro=False):
             w._settings_page.settings_scroll.verticalScrollBar().setValue(0)
         elif page is not None and page!=w._stack.currentIndex():
             w.go_page(page)
+        if monitor is not None and target is monitor:
+            w.return_home()
         w._page_reveal.finish()
         if page is not None and page == trip.page_index:
             trip.visit(target,heading,layer)

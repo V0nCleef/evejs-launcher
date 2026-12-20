@@ -61,6 +61,94 @@ _PHRASES = {
         "Impossible d’enregistrer les paramètres des scripts de démarrage.", "Startskripteinstellungen konnten nicht gespeichert werden.", "De instellingen voor opstartscripts konden niet worden opgeslagen.", "Не удалось сохранить настройки скриптов запуска."),
 }
 
+for _phrase in (
+    "Run your own .bat files after the Game server is ready.",
+    "+ Add .bat file",
+    "Choose an absolute .bat file path.",
+    "Choose an existing .bat file.",
+):
+    _PHRASES[_phrase.replace(".bat", ".sh")] = tuple(
+        text.replace(".bat", ".sh") for text in _PHRASES[_phrase]
+    )
+_PHRASES.update({'The playthrough or startup script changed. Review the current list and try again.': ('存档或启动脚本已更改。请检查当前列表后重试。',
+                                                                                       'プレイスルーまたは起動スクリプトが変更されました。一覧を確認してやり直してください。',
+                                                                                       '플레이 기록 또는 시작 스크립트가 '
+                                                                                       '변경되었습니다. 현재 목록을 확인한 '
+                                                                                       '후 다시 시도하세요.',
+                                                                                       'La partie ou le '
+                                                                                       'script de démarrage '
+                                                                                       'a changé. Vérifiez '
+                                                                                       'la liste et '
+                                                                                       'réessayez.',
+                                                                                       'Der Spielstand oder '
+                                                                                       'das Startskript hat '
+                                                                                       'sich geändert. Prüfe '
+                                                                                       'die Liste und '
+                                                                                       'versuche es erneut.',
+                                                                                       'De spelwereld of het '
+                                                                                       'opstartscript is '
+                                                                                       'gewijzigd. '
+                                                                                       'Controleer de '
+                                                                                       'huidige lijst en '
+                                                                                       'probeer het opnieuw.',
+                                                                                       'Прохождение или '
+                                                                                       'скрипт запуска '
+                                                                                       'изменились. '
+                                                                                       'Проверьте текущий '
+                                                                                       'список и повторите '
+                                                                                       'попытку.'),
+ 'Shell scripts (*.sh)': ('Shell 脚本 (*.sh)',
+                          'シェルスクリプト (*.sh)',
+                          '셸 스크립트 (*.sh)',
+                          'Scripts shell (*.sh)',
+                          'Shell-Skripte (*.sh)',
+                          'Shellscripts (*.sh)',
+                          'Скрипты оболочки (*.sh)'),
+ 'Shell script': ('Shell 脚本',
+                  'シェルスクリプト',
+                  '셸 스크립트',
+                  'Script shell',
+                  'Shell-Skript',
+                  'Shellscript',
+                  'Скрипт оболочки'),
+ 'Shell scripts run independently and keep running when the launcher closes.': ('Shell 脚本独立运行，关闭启动器后仍会继续运行。',
+                                                                                'シェルスクリプトは独立して実行され、ランチャーを閉じても動作を続けます。',
+                                                                                '셸 스크립트는 독립적으로 실행되며 런처를 닫아도 '
+                                                                                '계속 실행됩니다.',
+                                                                                'Les scripts shell '
+                                                                                'continuent de fonctionner '
+                                                                                'après la fermeture du '
+                                                                                'lanceur.',
+                                                                                'Shell-Skripte laufen '
+                                                                                'unabhängig weiter, wenn du '
+                                                                                'den Launcher schließt.',
+                                                                                'Shellscripts blijven '
+                                                                                'zelfstandig draaien als je '
+                                                                                'de launcher sluit.',
+                                                                                'Скрипты оболочки работают '
+                                                                                'независимо и продолжают '
+                                                                                'выполняться после закрытия '
+                                                                                'лаунчера.'),
+ 'Status refers to the shell script, not any program it starts.': ('此状态仅表示 Shell 脚本本身的状态。',
+                                                                   'この状態はシェルスクリプト自体の状態です。',
+                                                                   '이 상태는 셸 스크립트 자체의 상태만 나타냅니다.',
+                                                                   'L’état concerne uniquement le script '
+                                                                   'shell.',
+                                                                   'Der Status gilt nur für das Shell-Skript '
+                                                                   'selbst.',
+                                                                   'De status geldt alleen voor het '
+                                                                   'shellscript zelf.',
+                                                                   'Статус относится только к самому скрипту '
+                                                                   'оболочки.'),
+ 'Bash is required to run shell startup scripts.': ('运行启动脚本需要 Bash。',
+                                                    '起動スクリプトの実行には Bash が必要です。',
+                                                    '시작 스크립트를 실행하려면 Bash가 필요합니다.',
+                                                    'Bash est nécessaire pour exécuter les scripts de '
+                                                    'démarrage.',
+                                                    'Zum Ausführen der Startskripte ist Bash erforderlich.',
+                                                    'Voor het uitvoeren van opstartscripts is Bash vereist.',
+                                                    'Для выполнения скриптов запуска требуется Bash.')})
+
 SOURCE_PHRASES = tuple(_PHRASES)
 UI_PHRASES_BY_LANGUAGE = {
     language: {source: values[index] for source, values in _PHRASES.items()}

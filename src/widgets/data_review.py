@@ -14,7 +14,7 @@ def snapshot(page):
     cfg=getattr(page.window(),'_cfg',None)
     # Snapshot only fields that describe a location. Never hand account settings to a worker.
     fields=('evejs_root','client_path','shared_settings_folder','runtime_backend',
-            'docker_project_name','docker_compose_file','docker_control_policy','linux_setup_root')
+            'docker_project_name','docker_compose_file','docker_control_policy','lu_docker_previous_root')
     def safe(settings):
         if type(settings) is dict:
             return {k:settings[k] for k in fields if type(settings.get(k)) is str}
@@ -39,7 +39,10 @@ def snapshot(page):
     if getattr(getattr(getattr(page,'data_review',None),'uninstall',None),'session',None) is None:
         data['_portable_review']=True
     return roots,data,dict(busy=getattr(page,'_lifecycle_busy',True),
-        extra_config=(('backup','backups/character_creation'),('backup','backups/character_deletion')))
+        extra_config=(('profiles','normal-launcher-import.json'),('runtime','lu-docker-updates'),
+                      ('runtime','lu-update-reviews'),('backup','backups/character_creation'),
+                      ('backup','backups/character_deletion')),
+        extra_world=(('backup','_backup/lu-data'),('runtime','_local/lu-launcher-setup/linux-native.json')))
 
 class Signals(QObject):
     ready=pyqtSignal(int,object)
@@ -79,11 +82,6 @@ class DataReview(QGroupBox):
         self.outcome.setTextFormat(Qt.TextFormat.PlainText)
         self.outcome.setProperty('i18nIgnore', True)
         outer.addWidget(self.outcome)
-        self.reinstall_note = QLabel()
-        self.reinstall_note.setWordWrap(True)
-        self.reinstall_note.setTextFormat(Qt.TextFormat.PlainText)
-        self.reinstall_note.setProperty('i18nIgnore', True)
-        outer.addWidget(self.reinstall_note)
         self.start = QPushButton()
         outer.addWidget(self.start)
         self.body = QWidget()
@@ -142,7 +140,6 @@ class DataReview(QGroupBox):
         notice = last_outcome(QApplication.instance())
         self.outcome.setText(notice)
         self.outcome.setVisible(bool(notice))
-        self.reinstall_note.setText(label('keep'))
         self.start.setText(label('open'))
         self.copy.setText(label('copy'))
         self.reveal.setText(label('open_dir'))

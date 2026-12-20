@@ -18,7 +18,8 @@ FIELDS = ("evejs_root", "runtime_backend", "docker_compose_file", "docker_projec
 
 
 def edition(settings):
-    return "EveJS"
+    return {"living_universe": "Living Universe", "evejs": "EveJS Classic"}.get(
+        settings.get("installation_kind", "evejs"), "—")
 
 
 def key(*parts):
@@ -68,7 +69,8 @@ def toggle(window, identity):
 
 
 def heading(entry):
-    return " · ".join((edition(entry["settings"]), clean(entry["name"]), version(entry)))
+    from .edition_saves import title
+    return title(entry,version,clean)
 
 
 def version(entry):

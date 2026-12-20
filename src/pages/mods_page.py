@@ -202,6 +202,8 @@ class ModRow(QFrame):
         client_script_delivery: str | None = None,
         copied_registry_root: str | None = None,
         ownership_error: str = "",
+        preload_review=None,
+        preload_docker: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -252,8 +254,18 @@ class ModRow(QFrame):
             )
         )
 
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(14, 10, 14, 10)
+        # A reviewed mod's warning must never compete with translated
+        # action labels for horizontal space. Keep the same widget owners
+        # and tab order, using the scroll area for the extra height.
+        if preload_review:
+            body = QVBoxLayout(self)
+            body.setContentsMargins(14, 10, 14, 10)
+            body.setSpacing(6)
+            layout = QHBoxLayout()
+            body.addLayout(layout)
+        else:
+            layout = QHBoxLayout(self)
+            layout.setContentsMargins(14, 10, 14, 10)
         layout.setSpacing(SPACING["md"])
 
         self.kind_badge = QLabel(
@@ -331,6 +343,20 @@ class ModRow(QFrame):
             if mod.version else str(troubleshooting_path)
         )
         text_col.addWidget(self.path_label)
+        self._preload_review = preload_review
+        self._preload_docker = preload_docker
+        if preload_review:
+            notice = QLabel(self)
+            notice.setObjectName("preloadReview")
+            notice.setTextFormat(Qt.TextFormat.PlainText)
+            notice.setProperty("class", "modDeliveryNotice")
+            notice.setWordWrap(True)
+            notice.setMinimumWidth(1)
+            notice.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            self._preload_notice = notice
+            notice.setProperty("i18nIgnore", True)
+            self.retranslate_preload()
+            body.addWidget(notice)
 
         # Visibility is set before nested layouts are attached. Give every row
         # control its owner immediately so it can never become a desktop window.
@@ -359,6 +385,11 @@ class ModRow(QFrame):
         self.state_label.setMinimumWidth(124)
         mark_translatable(self.state_label)
         layout.addWidget(self.state_label)
+        if preload_review:
+            layout = QHBoxLayout()
+            layout.setSpacing(8)
+            layout.addStretch(1)
+            body.addLayout(layout)
 
         self.remove_btn = QPushButton(self)
         self.remove_btn.setProperty("class", "modManagementAction")
@@ -516,6 +547,13 @@ class ModRow(QFrame):
         layout.addWidget(self.toggle)
         self._update_state_presentation()
         register_translatable_widget_tree(self)
+
+    def retranslate_preload(self):
+        if self._preload_review:
+            text = self._preload_review.describe(self._preload_docker)
+            self._preload_notice.setText(text)
+            self._preload_notice.setToolTip(text)
+            self._preload_notice.setAccessibleName(text)
 
     def _update_state_presentation(self) -> None:
         self.delivery_notice.setVisible(self.mod.valid and self.mod.active
@@ -1200,6 +1238,7 @@ class ModsPage(QWidget):
             return
         if backend is not self._runtime_backend:
             self._mod_runtime_snapshot = None
+        self.startup_scripts.invalidate_selection()
         self._runtime_backend = backend
         self._docker_policy = docker_policy
         self._apply_runtime_presentation()
@@ -1400,6 +1439,10 @@ class ModsPage(QWidget):
             state.for_mod(mod_state_key(mod)),
         )
 
+    def retranslate_ui(self):
+        for row in self._rows:
+            row.retranslate_preload()
+
     def refresh_mods(self) -> None:
         """The application delegates disk discovery to its retained worker."""
         if self._refresh_handler is not None:
@@ -1518,7 +1561,10 @@ class ModsPage(QWidget):
                     can_toggle = can_remove = False
                     disabled_reason = ownership_error
                     disabled_state = "REPAIR REQUIRED"
+                review = inventory.preload_reviews.get(key)
                 options = dict(
+                    preload_review=review,
+                    preload_docker=self._runtime_backend is RuntimeBackend.DOCKER_COMPOSE,
                     client_script_delivery=reported_delivery(mod, config.get_setting("client_path") or None,
                                                              "native" if self._runtime_backend is RuntimeBackend.NATIVE else "docker"),
                     projection=projection,

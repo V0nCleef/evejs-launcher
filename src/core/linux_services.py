@@ -61,8 +61,7 @@ def _prepared(root: str) -> LinuxInstallation:
 def start_game(root: str, mode: str, *, mod_runtime_plan=None):
     from .server_launcher import (get_server_console_log, NativeModRuntimeLaunchReceipt,
                                   build_game_server_command, get_native_mod_status_log,
-                                  _prepare_native_game_store_environment, _require_release_node,
-                                  _append_game_console)
+                                  _prepare_native_game_store_environment, _append_game_console)
     installation = _prepared(root)
     import socket
     try:
@@ -76,9 +75,22 @@ def start_game(root: str, mode: str, *, mod_runtime_plan=None):
     console = get_server_console_log(installation.root)
     console.parent.mkdir(parents=True, exist_ok=True)
     console.write_bytes(b'')
-    _require_release_node(installation.version, server, node=str(installation.node), env=env)
+    from .evejs_compatibility import SHARED_STORE_EVEJS_VERSIONS
+    shared = installation.version in SHARED_STORE_EVEJS_VERSIONS
+    if shared:
+        import re
+        import shutil
+        selected = shutil.which("node", path=env.get("PATH", ""))
+        if not selected or Path(selected).resolve() != installation.node:
+            raise LinuxSetupError("Linux Setup must select the same Node executable for validation and startup.")
+        version = run_bounded([str(installation.node), "--version"], cwd=server, env=env, timeout=10)
+        match = re.fullmatch(r"v26\.(\d+)\.(\d+)", version.strip())
+        if not match or tuple(map(int, match.groups())) < (13, 1):
+            raise LinuxSetupError("Select Node.js 26.13.1 or later in the 26.x series in Linux Setup.")
     from .native_config_preflight import validate_native_server_config
     checked = validate_native_server_config(installation.root, env=env)
+    if shared and not checked.supported:
+        raise LinuxSetupError("This shared-store release needs its native configuration checker.")
     if checked.supported and checked.valid is not True:
         raise LinuxSetupError(checked.message)
     _append_game_console(console, checked.message)
@@ -87,7 +99,11 @@ def start_game(root: str, mode: str, *, mod_runtime_plan=None):
                 cwd=server, env=env, timeout=30)
     if mode not in ("vanilla", "modded"):
         raise LinuxSetupError("Invalid Native server mode.")
-    _prepare_native_game_store_environment(installation.root, server, env, node=str(installation.node))
+    if shared:
+        _prepare_native_game_store_environment(installation.root, server, env,
+                                               shared_store_node=str(installation.node))
+    else:
+        _prepare_native_game_store_environment(installation.root, server, env)
     images = server / 'src/gameStore/migrateRuntimeImages.js'
     if images.is_file():
         run_bounded([str(installation.node), str(images)], cwd=server, env=env, timeout=60)
@@ -122,5 +138,16 @@ def start_market(root: str):
     console.write_bytes(b"")
     command = [str(binary), "--config", "config/market-server.local.toml", "serve"]
     from .linux_supervisor import start_supervised_service
-    return start_supervised_service(command, cwd=installation.root / 'externalservices/market-server',
+    from .lu_linux_native import MARKET, has_binding
+    # Buyers can use this same binary path on Classic. Only the verified
+    # Linux LU installation has a binding for this world.
+    private_market = binary == installation.root / MARKET and has_binding(installation.root)
+    from .stock_market_stop import VERSION, setup_stock_path
+    stock_market = setup_stock_path(installation.root, binary) and installation.version == VERSION
+    process = start_supervised_service(command, cwd=installation.root / 'externalservices/market-server',
         env=installation.server_environment(), log=console, termination_signal=signal.SIGINT)
+    if private_market:
+        process.linux_lu_market = True
+    elif stock_market:
+        process.stock_market_image = binary
+    return process

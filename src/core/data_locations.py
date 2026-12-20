@@ -143,6 +143,7 @@ def inventory(roots,config,*,busy=False,extra_config=(),extra_world=(),observe=c
     for kind,name in (
         ('settings','config.json'),('settings','orbit.ini'),('settings','groups.json'),
         ('settings','character-order.json'),('profiles','Profiles'),('profiles','Installations'),
+        ('profiles','P'),('profiles','Profiles-exact-accounts'),('profiles','SharedProfiles'),
         ('profiles','SharedSettings'),('profiles','client-sessions'),('profiles','overview_bridge.json'),
         ('profiles','overview_bridge'),('portraits','cache/portraits'),('logs','logs'),('backup','backups'),
         ('scripts','startup_scripts.json'),('mods','mod_activation_state'),('mods','mod-client-preparation'),
@@ -154,7 +155,6 @@ def inventory(roots,config,*,busy=False,extra_config=(),extra_world=(),observe=c
             ('logs','logs/native'), ('logs','logs/native_mod_status'),
             ('backup','backups/docker_character_creation'),
             ('backup','config.json.before-installation-profiles'),
-            ('backup','config.json.before-unsupported-profiles'),
         ):
             add('',kind,under(home,name))
     if state!=home:
@@ -164,11 +164,13 @@ def inventory(roots,config,*,busy=False,extra_config=(),extra_world=(),observe=c
     add('','cache',cache)
     for name in ('updates','linux-setup') if os.name!='nt' else ():
         add('','cache',under(cache,name),'launcher')
-    for kind in ('exports','protected'):
-        records.append(Location('',kind,'','external','protected'))
+    for kind in ('exports','stored','protected'):
+        records.append(Location('',kind,'','unknown' if kind in ('favorites','stored') else 'external','protected'))
     config=config if type(config) is dict else {}
     if config.get('_has_favorites_setting') is True:
         add('','favorites',under(home,'config.json'))
+    else:
+        records.append(Location('','favorites','','unknown','protected'))
     entries=config.get('installation_profiles')
     if entries is None and config.get('evejs_root'):
         entries=[dict(id='default',name='Default',settings=config)]
@@ -203,16 +205,16 @@ def inventory(roots,config,*,busy=False,extra_config=(),extra_world=(),observe=c
             overlap(root,x) for x in [home,app,state,cache,*protected])
         start=len(records)
         folder=home if key=='default' else under(home,'Installations/'+key)
-        for name in ('Profiles','Profiles-exact-accounts','SharedProfiles'):
-            add(group,'profiles',under(folder,name))
-        if os.name=='nt':
-            add(group,'profiles',under(folder,'px'))
-        elif s.get('linux_setup_root'):
-            add(group,'runtime',s.get('linux_setup_root'),'protected','external')
+        add(group,'profiles',under(folder,'Profiles'))
+        if key!='default':
+            add(group,'profiles',under(folder,'Profiles-exact-accounts'))
+            add(group,'profiles',under(folder,'SharedProfiles'))
         add(group,'profiles',s.get('shared_settings_folder') or under(folder,'SharedSettings'),'protected','external')
         if s.get('client_path'):
             add(group,'client',s.get('client_path'),'protected','external')
         # A profile is a reference. Even a single reference can also be used by another app.
+        if s.get('lu_docker_previous_root'):
+            add(group,'world',s.get('lu_docker_previous_root'),'protected','external')
         add(group,'world',root)
         portable=config.get('_portable_review') is True
         if not root:
@@ -226,7 +228,8 @@ def inventory(roots,config,*,busy=False,extra_config=(),extra_world=(),observe=c
         if os.name!='nt':
             add(group,'runtime',root/'.evejs-linux.conf')
             add(group,'runtime',root/'.evejs-linux-tools')
-            add(group,'runtime',root.parent/'.evejs-linux-runtime','protected','external')
+            if portable:
+                add(group,'runtime',root.parent/'.evejs-linux-runtime','protected','external')
         backend=s.get('runtime_backend')
         if backend=='native':
             if portable and home and uncached(root)[0]=='present':

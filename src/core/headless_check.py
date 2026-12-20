@@ -14,7 +14,8 @@ import threading
 import time
 import uuid
 
-MODES = ('immediate', 'normal', 'profiles', 'updater', 'wizard', 'roster', 'ownership', 'films-native', 'films-docker')
+MODES = ('immediate', 'normal', 'profiles', 'updater', 'wizard', 'roster', 'ownership',
+         'films-native', 'films-docker', 'editions-native', 'editions-docker')
 
 
 class HeadlessCheck:
@@ -22,6 +23,8 @@ class HeadlessCheck:
         self.root = root
         self.mode = mode
         self.films_only = mode in ('films-native', 'films-docker')
+        self.editions = mode in ('editions-native', 'editions-docker')
+        self.isolated_ui = self.films_only or self.editions
         self.state = None
         self.started = time.monotonic()
         self.result = {'protocol': 'evejs_headless_check_v1', 'mode': mode,
@@ -61,8 +64,8 @@ class HeadlessCheck:
                'auto_start_market': False, 'update_auto_check': False, 'update_check_interval_hours': 0,
                'audio_master_muted': True, 'audio_music_enabled': False, 'audio_voice_enabled': False,
                'animations_enabled': False, 'language': 'en'}
-        if self.films_only:
-            cfg.update(runtime_backend='docker_compose' if self.mode == 'films-docker' else 'native',
+        if self.isolated_ui:
+            cfg.update(runtime_backend='docker_compose' if self.mode.endswith('-docker') else 'native',
                        docker_control_policy='connect_only', audio_sound_effects_enabled=False,
                        close_behavior='exit')
             def local_only(event, args):
@@ -73,6 +76,15 @@ class HeadlessCheck:
         from .host import config_directory
         folder = config_directory()
         folder.mkdir(parents=True)
+        if self.editions:
+            cfg['active_installation_profile'] = 'default'
+            cfg['installation_profiles'] = [
+                dict(id=key, name=kind, settings=dict(evejs_root=str(self.state / world),
+                     runtime_backend=cfg['runtime_backend'], installation_kind=kind))
+                for key, kind, world in [('default', 'evejs', 'world-one'),
+                                         ('station', 'living_universe', 'world-two')]]
+            (folder / 'orbit.ini').write_text('[General]\nskip=true\nmasterMuted=true\n'
+                                               'voiceAllowed=false\nreduced=true\narrivalSeen=true\n')
         (folder / 'config.json').write_text(json.dumps(cfg), encoding='utf-8')
         if self.mode == 'ownership':
             self._seed_ownership()
@@ -119,7 +131,9 @@ class HeadlessCheck:
         self.result.update(platform=app.platformName(), frozen=bool(getattr(sys, 'frozen', False)),
                            mainWindowConstructed=True, mainWindowShownOffscreen=window.isVisible())
         self.shown = time.monotonic()
-        if self.films_only:
+        if self.editions:
+            QTimer.singleShot(0, self._check_editions)
+        elif self.films_only:
             QTimer.singleShot(0, self._films)
         elif self.mode == 'ownership':
             QTimer.singleShot(0, self._ownership_start)
@@ -131,6 +145,73 @@ class HeadlessCheck:
             QTimer.singleShot(0, self._start_updater)
         else:
             QTimer.singleShot(1200 if self.mode == 'normal' else 0, self._close)
+
+    def _check_editions(self):
+        from PyQt6.QtCore import QTimer
+        from PyQt6.QtWidgets import QApplication, QLabel, QListWidget
+        from src.lu_prototype import LU_PAGE_INDEX as lu, SAVE_MIGRATION_PAGE_INDEX as saves
+        w = self.window
+        if not w._runtime_startup_deferred:
+            self.fail('unexpected_runtime')
+        w.enter_launcher()
+        picker = w.connected_selector
+        picker.introduced = True
+        self.result['visits'] = []
+        targets = iter([0, 1, 0])
+        # Idle service monitoring is intentionally absent for this isolated UI run.
+        bar = w._installation_bar
+        original = bar.rejection
+        bar.rejection = lambda: None
+
+        def visit():
+            index = next(targets, None)
+            if index is None:
+                bar.rejection = original
+                self._close()
+                return
+            if self.result['visits']:
+                picker.choose()
+            picker.select(index)
+            QTimer.singleShot(200, lambda: inspect(bool(index)))
+
+        def inspect(station):
+            route = w.routes[lu]
+            if (picker.phase != 'closed' or w.deck.station_view != station
+                    or w._docker_mode() != self.mode.endswith('-docker')
+                    or route.isVisible() != station or route.isEnabled() != station
+                    or w._nav.btn_living_universe.isHidden() == station):
+                self.fail('wrong_edition_navigation')
+            results = []
+            def read_commands():
+                dialog = QApplication.activeModalWidget()
+                items = dialog.findChild(QListWidget)
+                results.extend(items.item(i).text() for i in range(items.count()))
+                dialog.reject()
+            QTimer.singleShot(100, read_commands)
+            w.commands()
+            if not results or ('Living Universe' in results) != station:
+                self.fail('wrong_finder_result')
+            if station:
+                route.click()
+                if w._stack.currentWidget() is not w._lu_page:
+                    self.fail('lu_route')
+            else:
+                w.go_page(lu)
+                if w._stack.currentIndex() != 0:
+                    self.fail('classic_route')
+            w.routes[saves].click()
+            QTimer.singleShot(150, lambda: check_saves(station))
+
+        def check_saves(station):
+            page = w._save_migration_page
+            hint = any('Living Universe tab' in label.text() and label.isVisible()
+                       for label in page.findChildren(QLabel))
+            if w._stack.currentWidget() is not page or hint != station:
+                self.fail('wrong_saves_hint')
+            self.result['visits'].append(w._cfg['installation_kind'])
+            w.routes[0].click()
+            QTimer.singleShot(150, visit)
+        QTimer.singleShot(200, visit)
 
     def _films(self):
         from PyQt6.QtCore import QTimer

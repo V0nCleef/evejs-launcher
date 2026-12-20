@@ -69,8 +69,8 @@ class PageReveal(QObject):
         stack = self._stack
         if sip.isdeleted(stack) or not stack.isVisible() or stack.size().isEmpty():
             return False
-        # Keep the launcher’s motion settings when returning Home.
-        # Avoid a full
+        # A combined Lab embeds this controller's launcher in a persistent
+        # shell. Motion preferences still belong to the launcher. Avoid a full
         # page grab for the invisible Home reset beneath the return animation.
         window = self.parent()
         return (not stack.window().isMinimized() and window.property("animationsEnabled") is not False

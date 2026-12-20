@@ -1,5 +1,6 @@
-"""EveJS launcher labels and translations."""
+"""Private EveJS text. No changes to either reference checkout or to user content."""
 import sys
+import json
 import importlib
 from functools import lru_cache
 from string import Formatter
@@ -7,6 +8,7 @@ from string import Formatter
 CODES=('en','de','nl','fr','ru','zh_CN','ja','ko')
 NAMES=('English','Deutsch','Nederlands','Français','Русский','简体中文','日本語','한국어')
 _selected=None
+_shared=None
 _MAINTENANCE='Maintain the saved Native Linux installation. Use Docker tools for a Compose project.'
 
 def language_options():
@@ -20,6 +22,9 @@ def choose_language(code):
     global _selected
     if code not in CODES: return
     _selected=code
+    if _shared is not None:
+        _shared.setValue('language',code)
+        _shared.sync()
     base=sys.modules.get('src.i18n')
     if base:base.set_language(code)
     qt_language(code)
@@ -28,9 +33,26 @@ def choose_language(code):
         app=QApplication.instance()
         if app:
             for window in app.topLevelWidgets():
+                # The combined Lab keeps its launcher inside one outer window.
+                if getattr(window,'split',None) and getattr(window,'client',None):
+                    window=window.client
                 if getattr(window,'_mounted',False) and hasattr(window,'deck'):
                     combo=window._status_bar.language_combo
                     if combo.currentData()!=code:combo.setCurrentIndex(combo.findData(code))
+
+def init_language(store,root):
+    global _shared,_selected
+    _shared=store
+    value=store.value('language','')
+    # Migrate the private Classic choice once. Never consult a live profile.
+    if value not in CODES:
+        path=root/('linux-regular' if sys.platform.startswith('linux') else 'regular')/('XDG_CONFIG_HOME' if sys.platform.startswith('linux') else 'APPDATA')/'EveJS-Launcher'/'config.json'
+        try:
+            if path.resolve()==path:value=json.loads(path.read_text('utf-8-sig')).get('language')
+        except (OSError,ValueError,AttributeError):pass
+    _selected=value if value in CODES else 'en'
+    qt_language(_selected)
+    return _selected
 
 def key(text):
     return ' '.join(text.split())
@@ -40,7 +62,7 @@ def catalog():
     rows={}
     def fields(text):
         return sorted(name for _,name,_,_ in Formatter().parse(text) if name is not None)
-    for name in ('strings_onboard','strings_audio','strings_deck','strings_pages','strings_updates','strings_errors','strings_crew','strings_tour','strings_menu','strings_home'):
+    for name in ('strings_onboard','strings_audio','strings_deck','strings_lab','strings_pages','strings_updates','strings_errors','strings_crew','strings_tour','strings_menu','strings_home','strings_world'):
         lines=importlib.import_module(name).ROWS
         for line in lines.splitlines():
             if not line.strip():continue
@@ -62,7 +84,7 @@ def tr(english, **values):
 
 
 def ensure_fonts():
-    """Use installed fonts, including host fonts if available."""
+    """Use installed fonts, including the host fonts on the private WSL test machine."""
     from pathlib import Path
     from PyQt6.QtGui import QFontDatabase as Fonts
     from PyQt6.QtCore import QCoreApplication
@@ -147,7 +169,7 @@ def refresh(w,*args):
     qt_language(language())
     from src.constants import APP_VERSION
     w._settings_page.version_label.setText(tr('Version {version}',version=APP_VERSION))
-    w._status_bar.version_label.setToolTip("EveJS"+" · "+APP_VERSION)
+    w._status_bar.version_label.setToolTip(tr("EveJS Launcher")+" · "+APP_VERSION)
     for button,label,shortcut in ((w.guide,"Quick tour","F1"),(w.style_key,"Appearance and sound","Ctrl+,"),(w._find,"Find a command","Ctrl+K")):
         button.setToolTip(tr(label)+'   '+shortcut)
         button.setAccessibleName(tr(label))
@@ -157,11 +179,13 @@ def refresh(w,*args):
                  w._tools_page.evejs_update_button,*w._installation_bar.management_buttons,
                  w.deck.all,w.deck.back,w.deck.next):
         bind(item,children=False)
-    for name in ('script_add_button','scripts_toggle'):
+    for name in ('effects_demo','script_add_button','scripts_toggle'):
         if hasattr(w,name):bind(getattr(w,name),children=False)
     for name in ('linux_maintenance_button','check_btn','proxy_url_edit'):
         widget=getattr(w._settings_page,name,None)
         if widget is not None:bind(widget,children=False)
+    if w.special:
+        w._settings_page.check_btn.setToolTip(tr('Check for public EveJS Launcher updates.'))
     maintenance=getattr(w._settings_page,'linux_maintenance_button',None)
     if maintenance is not None:
         maintenance.setToolTip(tr(_MAINTENANCE))
@@ -178,6 +202,27 @@ def refresh(w,*args):
                 button.setToolTip(verb+': '+target)
             else:button.setToolTip(tr(action.unavailable_reason))
             button.setAccessibleName(verb+' '+definition.name)
+    if w.special:
+        page=w._lu_page
+        if not w.lab_mode and hasattr(page,'refresh_summary'):
+            page.refresh_summary()
+        if w.lab_mode:
+            bind(page)
+            page.feature_label.setText('\n'.join(tr(label)+': '+tr('enabled in config' if flag else 'disabled in config')
+                for label,flag in page.inspection.features))
+        if hasattr(w._settings_page,'startup_installation_combo'):
+            box=w._settings_page.startup_installation_combo
+            if box.count() and not box.itemData(0):box.setItemText(0,tr('Installation chooser'))
+    studio=getattr(w,'studio',None)
+    if studio:
+        bind(studio.preferences.box,combo=True)
+        if hasattr(studio,'logo'):bind(studio.logo,children=False)
+        for item in (studio.page.add_zip_btn,studio.page.check_updates_btn,studio.page.sort_mods_btn):
+            bind(item,children=False)
+        if hasattr(studio,'retranslate'):studio.retranslate()
+        else:studio.preferences.refresh()
+        w._characters_page.set_launch_available(False)
+        w.deck.controls()
     w.picker.sync()
     if hasattr(w,'settings_views'):w.settings_views.refresh()
     if w.lyra.dialog is not None:bind(w.lyra.dialog)
@@ -199,7 +244,7 @@ def mount(w):
                 if obj.toolTip()==_MAINTENANCE and language()!='en':obj.setToolTip(tr(_MAINTENANCE))
             if event.type()==QEvent.Type.Show and isinstance(obj,QDialog) and w.isAncestorOf(obj):
                 if isinstance(obj,(QFileDialog,QMessageBox)) or obj.property('orbitUserText'):return False
-                if obj.objectName() in ('orbitPlaythrough','orbitSound'):
+                if obj.objectName() in ('samplePicker','orbitPlaythrough','orbitSound'):
                     bind(obj)
             return False
     w._orbit_dialog_labels=DialogLabels(w)

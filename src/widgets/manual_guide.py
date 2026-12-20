@@ -132,6 +132,7 @@ def text(panel,erase,approved):
     lines.extend(('',label('keep_external')))
     if any(r.kind in ('volume','compose') for r in panel.current.rows):
         lines.append(label('docker_note'))
+    lines.append(label('private_import'))
     if not approved and not erase:
         lines.extend(('',label('mismatch')))
     lines.extend(('',label('recovery')))

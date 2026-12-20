@@ -24,6 +24,7 @@ def request_mod_activation(
     mod: Mod,
     desired: bool,
     *,
+    operation=None,
     mutation: Callable[[Mod, bool], bool] | None = None,
     preparation: Callable[[Mod, bool], None] | None = None,
 ) -> bool:
@@ -57,6 +58,12 @@ def request_mod_activation(
     try:
         with acquire_mod_lifecycle_lock(mod.evejs_root):
             validate_mod_change(mod, desired)
+            if desired:
+                from .mod_preload_review import require_candidate, review_subject
+                try:
+                    require_candidate(review_subject(mod), operation)
+                except ValueError as exc:
+                    raise ModActivationError(str(exc)) from exc
             # Derived image inputs become part of the frozen contract before
             # the activation intent is captured, under this same root lease.
             if preparation is not None:

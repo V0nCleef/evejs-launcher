@@ -27,6 +27,10 @@ class ScriptError(ValueError):
     """Invalid entry or unreadable persistent script configuration."""
 
 
+class ScriptChanged(ScriptError):
+    """The reviewed entry no longer matches the saved row."""
+
+
 @dataclass(frozen=True)
 class ScriptEntry:
     id: str
@@ -150,11 +154,15 @@ class ScriptStore:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
 
-    def save(self, root: str | Path, entry: ScriptEntry) -> None:
+    def save(self, root: str | Path, entry: ScriptEntry, *, expected=...) -> None:
         validate_entry(entry)
         key = root_key(root)
         data = self._load()
         rows = data["installations"].setdefault(key, [])
+        if expected is not ...:
+            current = next((row for row in rows if row["id"] == entry.id), None)
+            if current != (asdict(expected) if expected is not None else None):
+                raise ScriptChanged()
         for index, row in enumerate(rows):
             if row["id"] == entry.id:
                 rows[index] = asdict(entry)
@@ -165,10 +173,13 @@ class ScriptStore:
             rows.append(asdict(entry))
         self._write(data)
 
-    def remove(self, root: str | Path, identifier: str) -> None:
+    def remove(self, root: str | Path, identifier: str, *, expected: ScriptEntry | None = None) -> None:
         key = root_key(root)
         data = self._load()
-        data["installations"][key] = [row for row in data["installations"].get(key, []) if row["id"] != identifier]
+        rows = data["installations"].get(key, [])
+        if expected is not None and (expected.id != identifier or asdict(expected) not in rows):
+            raise ScriptChanged()
+        data["installations"][key] = [row for row in rows if row["id"] != identifier]
         self._write(data)
 
 

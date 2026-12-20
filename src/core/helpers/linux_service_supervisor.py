@@ -54,9 +54,9 @@ def signal_child(process, started, value):
     if ticks(process.pid) == started and os.getpgid(process.pid) == process.pid:
         try:
             os.killpg(process.pid, value)
+            return True
         except ProcessLookupError:
-            pass
-        return
+            return False
     for pid, identity in members(process.pid, started).items():
         if ticks(pid) == identity:
             try:
@@ -164,8 +164,7 @@ def main():
                         continue
                     action = request.get('action')
                     if action == 'signal':
-                        if not done:
-                            signal_child(process, started, request['signal'])
+                        delivered = not done and signal_child(process, started, request['signal']) is True
                     elif action == 'release':
                         if not done:
                             raise ValueError('A live service cannot release its supervisor')
@@ -173,6 +172,8 @@ def main():
                     elif action != 'status':
                         raise ValueError('Unknown supervisor action')
                     response = {'ok': True, 'pid': process.pid, 'code': code if done else None}
+                    if action == 'signal':
+                        response['signalSent'] = delivered
                     connection.sendall(json.dumps(response).encode() + b'\n')
                 except (OSError, ValueError, KeyError, TypeError):
                     pass  # A malformed client never changes process ownership.

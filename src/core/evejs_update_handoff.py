@@ -14,6 +14,7 @@ import tomllib
 from zipfile import BadZipFile, ZipFile
 
 from .evejs_compatibility import require_completed_evejs_setup
+from .lu_authors import is_lu_installation
 from .mod_evejs_compatibility import installed_evejs_version
 from .mod_inventory import load_mod_inventory
 from .mod_updater_preservation import updater_policy_with_mods
@@ -95,6 +96,8 @@ def snapshot_target(cfg: dict, docker: DockerSetupDraft | None) -> UpdateTarget:
     if not cfg.get("evejs_root"):
         raise UpdateHandoffError("Select an EveJS installation first.")
     root = Path(cfg["evejs_root"]).resolve(strict=True)
+    if is_lu_installation(cfg, root):
+        raise UpdateHandoffError("Use the Living Universe tab to update or roll back this world.")
     for marker in ("server/index.js", "StartServer.bat", "config/version.json"):
         if not _plain(root, marker).is_file():
             raise UpdateHandoffError("The selected folder is missing a stock EveJS installation.")

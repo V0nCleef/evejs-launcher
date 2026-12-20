@@ -1,0 +1,73 @@
+"""Private EveJS Lab playthrough, sample-mod and startup-script controls."""
+
+ROWS = r'''
+Notes|Notizen|Notities|Notes|Заметки|备注|メモ|메모
+Sample data only. No installation files will change.|Nur Beispieldaten. Installationsdateien bleiben unverändert.|Alleen voorbeeldgegevens. Installatiebestanden blijven ongewijzigd.|Données de démonstration uniquement. Aucun fichier d’installation ne sera modifié.|Только демонстрационные данные. Файлы установки не изменятся.|仅使用示例数据，不会更改任何安装文件。|サンプルデータのみを使用します。インストール済みのファイルは変更されません。|예시 데이터만 사용합니다. 설치 파일은 변경되지 않습니다.
+Cancel|Abbrechen|Annuleren|Annuler|Отмена|取消|キャンセル|취소
+Save|Speichern|Opslaan|Enregistrer|Сохранить|保存|保存|저장
+Choose a unique, non-empty name.|Gib einen Namen ein, der noch nicht vergeben ist.|Vul een unieke naam in.|Saisissez un nom qui n’est pas encore utilisé.|Введите уникальное название.|请输入尚未使用的名称。|未使用の名前を入力してください。|아직 사용하지 않은 이름을 입력하세요.
+{playthrough} · Lab|{playthrough} · Labor|{playthrough} · Lab|{playthrough} · Labo|{playthrough} · Стенд|{playthrough} · 实验室|{playthrough} · ラボ|{playthrough} · 실험실
+Add playthrough|Spielstand hinzufügen|Speelwereld toevoegen|Ajouter une partie|Добавить мир|添加存档|プレイデータを追加|플레이 기록 추가
+Name your playthrough|Benenne deinen Spielstand|Geef je speelwereld een naam|Nommez votre partie|Назовите свой мир|为存档命名|プレイデータに名前を付けてください|플레이 기록의 이름을 입력하세요
+Edit playthrough|Spielstand bearbeiten|Speelwereld bewerken|Modifier la partie|Изменить мир|编辑存档|プレイデータを編集|플레이 기록 편집
+Rename playthrough|Spielstand umbenennen|Speelwereld hernoemen|Renommer la partie|Переименовать мир|重命名存档|プレイデータの名前を変更|플레이 기록 이름 변경
+Playthrough name|Name des Spielstands|Naam van de speelwereld|Nom de la partie|Название мира|存档名称|プレイデータ名|플레이 기록 이름
+Remove playthrough|Spielstand entfernen|Speelwereld verwijderen|Supprimer la partie|Удалить мир|移除存档|プレイデータを削除|플레이 기록 삭제
+Remove this Lab playthrough and its sample list?|Diesen Labor-Spielstand und seine Beispielliste entfernen?|Deze speelwereld uit het Lab en de bijbehorende voorbeeldlijst verwijderen?|Supprimer cette partie du labo et sa liste d’exemples ?|Удалить этот мир стенда вместе со списком примеров?|要移除此实验室存档及其示例列表吗？|このラボのプレイデータとサンプル一覧を削除しますか？|실험실의 이 플레이 기록과 예시 목록을 삭제할까요?
+{mods} sample mods · {scripts} sample scripts|Beispielmods {mods} · Beispielskripte {scripts}|Voorbeeldmods {mods} · Voorbeeldscripts {scripts}|Mods de démonstration {mods} · Scripts de démonstration {scripts}|Демонстрационные моды {mods} · Примеры скриптов {scripts}|{mods} 个示例模组 · {scripts} 个示例脚本|サンプル MOD {mods} 件 · サンプルスクリプト {scripts} 件|예시 모드 {mods}개 · 예시 스크립트 {scripts}개
+The pilot roster is shared between Lab playthroughs.|Alle Labor-Spielstände verwenden dieselbe Pilotenliste.|Alle speelwerelden in het Lab delen dezelfde pilotenlijst.|Toutes les parties du labo partagent la même liste de pilotes.|Список пилотов общий для всех миров стенда.|所有实验室存档共用一份飞行员名单。|ラボのすべてのプレイデータで同じパイロット一覧を使用します。|실험실의 모든 플레이 기록은 같은 파일럿 명단을 공유합니다.
+No game services are connected.|Keine Spieldienste verbunden.|Er zijn geen speldiensten verbonden.|Aucun service de jeu n’est connecté.|Игровые службы не подключены.|未连接任何游戏服务。|ゲームサービスには接続されていません。|연결된 게임 서비스가 없습니다.
+Startup scripts · {enabled} of {total} on|Startskripte · {enabled} von {total} aktiv|Opstartscripts · {enabled} van {total} aan|Scripts de démarrage · {enabled} sur {total} actifs|Скрипты запуска · Включено {enabled} из {total}|启动脚本 · 已启用 {enabled}/{total}|起動スクリプト · {total} 件中 {enabled} 件が有効|시작 스크립트 · {total}개 중 {enabled}개 켜짐
+Offline sample|Offline-Beispiel|Offlinevoorbeeld|Exemple hors ligne|Автономный пример|离线示例|オフラインサンプル|오프라인 예시
+Offline samples / Add, remove or update a mod. No files are installed.|Offline-Beispiele / Füge Mods hinzu, entferne oder aktualisiere sie. Es werden keine Dateien installiert.|Offlinevoorbeelden / Voeg een mod toe, verwijder hem of werk hem bij. Er worden geen bestanden geïnstalleerd.|Exemples hors ligne / Ajoutez, supprimez ou mettez à jour un mod. Aucun fichier n’est installé.|Автономные примеры / Добавляйте, удаляйте или обновляйте моды. Файлы не устанавливаются.|离线示例 / 可添加、移除或更新模组。不会安装任何文件。|オフラインサンプル / MOD の追加、削除、更新を試せます。ファイルはインストールされません。|오프라인 예시 / 모드를 추가하거나 제거하거나 업데이트해 보세요. 파일은 설치되지 않습니다.
++ Add sample mod|+ Beispielmod hinzufügen|+ Voorbeeldmod toevoegen|+ Ajouter un mod de démo|+ Добавить пример мода|+ 添加示例模组|+ サンプル MOD を追加|+ 예시 모드 추가
+Sort by name|Nach Namen sortieren|Sorteren op naam|Trier par nom|По названию|按名称排序|名前順で並べ替え|이름순 정렬
+Check mod updates|Mod-Updates suchen|Modupdates zoeken|Vérifier les mises à jour des mods|Проверить обновления модов|检查模组更新|MOD の更新を確認|모드 업데이트 확인
+Install a local sample|Lokales Beispiel installieren|Een lokaal voorbeeld installeren|Installer un exemple local|Установить локальный пример|安装本地示例|ローカルサンプルをインストール|로컬 예시 설치
+Restore the last sample removed|Zuletzt entferntes Beispiel wiederherstellen|Laatst verwijderde voorbeeld herstellen|Rétablir le dernier exemple supprimé|Восстановить последний удалённый пример|恢复上次移除的示例|最後に削除したサンプルを復元|마지막으로 제거한 예시 복원
+Order samples alphabetically|Beispiele alphabetisch sortieren|Voorbeelden alfabetisch sorteren|Trier les exemples par ordre alphabétique|Сортировать примеры по алфавиту|按字母顺序排列示例|サンプルをアルファベット順に並べ替え|예시를 알파벳순으로 정렬
+Choose a sample to update|Beispiel für das Update auswählen|Kies een voorbeeld om bij te werken|Choisir un exemple à mettre à jour|Выберите пример для обновления|选择要更新的示例|更新するサンプルを選択|업데이트할 예시 선택
+Preview applying these settings|Anwenden dieser Einstellungen simulieren|Toepassen van deze instellingen simuleren|Simuler l’application de ces réglages|Посмотреть, как применяются настройки|预览应用这些设置的效果|設定の適用をプレビュー|설정 적용 미리 보기
+Apply sample settings|Beispieleinstellungen anwenden|Voorbeeldinstellingen toepassen|Appliquer les réglages de démo|Применить настройки примера|应用示例设置|サンプル設定を適用|예시 설정 적용
+Saved to this Lab playthrough only. No server restart is needed.|Nur in diesem Labor-Spielstand gespeichert. Kein Serverneustart nötig.|Alleen in deze speelwereld in het Lab opgeslagen. De server hoeft niet opnieuw te starten.|Enregistré uniquement dans cette partie du labo. Aucun redémarrage du serveur n’est nécessaire.|Сохранено только в этом мире стенда. Перезапуск сервера не требуется.|仅保存到当前实验室存档。无需重启服务器。|このラボのプレイデータにのみ保存しました。サーバーの再起動は不要です。|실험실의 이 플레이 기록에만 저장했습니다. 서버를 다시 시작할 필요가 없습니다.
+REMOVE|ENTFERNEN|VERWIJDEREN|SUPPRIMER|УДАЛИТЬ|移除|削除|제거
+Remove sample. Undo Removal restores it.|Beispiel entfernen. Mit „Entfernen rückgängig machen“ stellst du es wieder her.|Verwijder dit voorbeeld. Je kunt de verwijdering ongedaan maken om het te herstellen.|Supprimez cet exemple. Annulez la suppression pour le rétablir.|Удалить пример. Чтобы вернуть его, отмените удаление.|移除此示例。可通过“撤销移除”恢复。|サンプルを削除します。削除を取り消すと元に戻ります。|예시를 제거합니다. 제거를 취소하면 복원됩니다.
+Remove {mod}|{mod} entfernen|{mod} verwijderen|Supprimer {mod}|Удалить {mod}|移除 {mod}|{mod} を削除|{mod} 제거
+Enable this sample in this playthrough|Beispiel für diesen Spielstand aktivieren|Dit voorbeeld in deze speelwereld inschakelen|Activer cet exemple dans cette partie|Включить пример в этом мире|在此存档中启用该示例|このプレイデータでサンプルを有効化|이 플레이 기록에서 예시 사용
+ENABLED|AKTIV|AAN|ACTIVÉ|ВКЛЮЧЕНО|已启用|有効|활성화
+DISABLED|INAKTIV|UIT|DÉSACTIVÉ|ВЫКЛЮЧЕНО|已禁用|無効|비활성화
+Sample settings saved. No services started.|Beispieleinstellungen gespeichert. Keine Dienste gestartet.|Voorbeeldinstellingen opgeslagen. Er zijn geen diensten gestart.|Réglages de démonstration enregistrés. Aucun service lancé.|Настройки примера сохранены. Службы не запущены.|已保存示例设置。未启动任何服务。|サンプル設定を保存しました。サービスは起動していません。|예시 설정을 저장했습니다. 시작된 서비스는 없습니다.
+{mod} removed. Undo Removal brings it back.|{mod} entfernt. Mache das Entfernen rückgängig, um den Mod wiederherzustellen.|{mod} verwijderd. Maak de verwijdering ongedaan om de mod te herstellen.|Mod {mod} supprimé. Annulez la suppression pour le rétablir.|Мод {mod} удалён. Отмените удаление, чтобы вернуть его.|已移除 {mod}。可通过“撤销移除”恢复。|{mod} を削除しました。削除を取り消すと元に戻ります。|{mod} 모드를 제거했습니다. 제거를 취소하면 복원됩니다.
+{mod} installed in {playthrough}.|{mod} in „{playthrough}“ installiert.|{mod} geïnstalleerd in ‘{playthrough}’.|Mod {mod} installé dans « {playthrough} ».|Мод {mod} установлен в мире «{playthrough}».|已将 {mod} 安装到“{playthrough}”。|「{playthrough}」に {mod} をインストールしました。|‘{playthrough}’에 {mod} 모드를 설치했습니다.
+Sorted by name.|Nach Namen sortiert.|Gesorteerd op naam.|Tri par nom effectué.|Отсортировано по названию.|已按名称排序。|名前順に並べ替えました。|이름순으로 정렬했습니다.
+Sample updates|Beispielupdates|Voorbeeldupdates|Mises à jour de démonstration|Обновления примеров|示例更新|サンプルの更新|예시 업데이트
+Add sample mod|Beispielmod hinzufügen|Voorbeeldmod toevoegen|Ajouter un mod de démo|Добавить пример мода|添加示例模组|サンプル MOD を追加|예시 모드 추가
+AVAILABLE UPDATES|VERFÜGBARE UPDATES|BESCHIKBARE UPDATES|MISES À JOUR DISPONIBLES|ДОСТУПНЫЕ ОБНОВЛЕНИЯ|可用更新|利用可能な更新|사용 가능한 업데이트
+SAMPLE LIBRARY|BEISPIELSAMMLUNG|VOORBEELDBIBLIOTHEEK|BIBLIOTHÈQUE D’EXEMPLES|БИБЛИОТЕКА ПРИМЕРОВ|示例库|サンプルライブラリ|예시 라이브러리
+Offline Lab · No downloads or game file changes.|Offline-Labor · Keine Downloads oder Änderungen an Spieldateien.|Offline Lab · Geen downloads of wijzigingen aan spelbestanden.|Labo hors ligne · Aucun téléchargement ni modification des fichiers du jeu.|Автономный стенд · Файлы игры не загружаются и не изменяются.|离线实验室 · 不会下载或更改游戏文件。|オフラインラボ · ダウンロードもゲームファイルの変更もありません。|오프라인 실험실 · 게임 파일을 다운로드하거나 변경하지 않습니다.
+Review update|Update prüfen|Update bekijken|Vérifier la mise à jour|Проверить обновление|查看更新|更新内容を確認|업데이트 검토
+Install sample|Beispiel installieren|Voorbeeld installeren|Installer l’exemple|Установить пример|安装示例|サンプルをインストール|예시 설치
+{mod} updated to {version} in this playthrough.|{mod} in diesem Spielstand auf {version} aktualisiert.|{mod} in deze speelwereld bijgewerkt naar {version}.|Mod {mod} mis à jour vers la version {version} dans cette partie.|В этом мире мод {mod} обновлён до версии {version}.|此存档中的 {mod} 已更新至 {version}。|このプレイデータで {mod} を {version} に更新しました。|이 플레이 기록에서 {mod} 모드를 {version} 버전으로 업데이트했습니다.
+Add startup script|Startskript hinzufügen|Opstartscript toevoegen|Ajouter un script de démarrage|Добавить скрипт запуска|添加启动脚本|起動スクリプトを追加|시작 스크립트 추가
+Batch files|Batchdateien|Batchbestanden|Fichiers batch|Пакетные файлы|批处理文件|バッチファイル|배치 파일
+Shell scripts|Shell-Skripte|Shellscripts|Scripts shell|Сценарии оболочки|Shell 脚本|シェルスクリプト|셸 스크립트
+Add script|Skript hinzufügen|Script toevoegen|Ajouter un script|Добавить скрипт|添加脚本|スクリプトを追加|스크립트 추가
+Look in:|Suchen in:|Zoeken in:|Rechercher dans :|Папка:|查找范围：|検索先:|찾는 위치:
+File name:|Dateiname:|Bestandsnaam:|Nom du fichier :|Имя файла:|文件名：|ファイル名:|파일 이름:
+Files of type:|Dateityp:|Bestandstype:|Type de fichiers :|Тип файлов:|文件类型：|ファイルの種類:|파일 형식:
+Choose an existing {suffix} file.|Wähle eine vorhandene {suffix}-Datei.|Kies een bestaand {suffix}-bestand.|Sélectionnez un fichier {suffix} existant.|Выберите существующий файл {suffix}.|请选择已有的 {suffix} 文件。|既存の {suffix} ファイルを選択してください。|기존 {suffix} 파일을 선택하세요.
+That script is already listed for this playthrough.|Dieses Skript steht bereits in der Liste für diesen Spielstand.|Dit script staat al in de lijst voor deze speelwereld.|Ce script figure déjà dans la liste de cette partie.|Скрипт уже есть в списке этого мира.|此脚本已在该存档的列表中。|このスクリプトはすでにこのプレイデータに登録されています。|이 플레이 기록에 이미 등록된 스크립트입니다.
+Start with server / Lab remembers your choices without running files.|Mit dem Server starten / Das Labor speichert deine Auswahl, ohne Dateien auszuführen.|Samen met de server starten / Het Lab onthoudt je keuzes zonder bestanden uit te voeren.|Démarrer avec le serveur / Le labo mémorise vos choix sans exécuter les fichiers.|Запускать вместе с сервером / Стенд запоминает выбор, но не запускает файлы.|随服务器启动 / 实验室会记住你的选择，但不会运行文件。|サーバーと同時に起動 / ラボでは選択内容だけを保存し、ファイルは実行しません。|서버와 함께 시작 / 실험실에서는 선택만 저장하며 파일을 실행하지 않습니다.
+No startup scripts yet. Add a {suffix} file to preview it. The Lab never runs scripts.|Noch keine Startskripte. Füge eine {suffix}-Datei zur Vorschau hinzu. Das Labor führt keine Skripte aus.|Nog geen opstartscripts. Voeg een {suffix}-bestand toe als voorbeeld. Het Lab voert nooit scripts uit.|Aucun script de démarrage. Ajoutez un fichier {suffix} pour un aperçu. Le labo n’exécute jamais de scripts.|Скриптов запуска пока нет. Для примера добавьте файл {suffix}. Стенд не запускает скрипты.|暂无启动脚本。可添加 {suffix} 文件预览。实验室不会运行脚本。|起動スクリプトはまだありません。プレビューするには {suffix} ファイルを追加してください。ラボではスクリプトを実行しません。|아직 시작 스크립트가 없습니다. {suffix} 파일을 추가해 미리 보세요. 실험실에서는 스크립트를 실행하지 않습니다.
+Start with server {filename}|{filename} mit dem Server starten|{filename} samen met de server starten|Lancer {filename} avec le serveur|Запускать {filename} вместе с сервером|随服务器启动 {filename}|サーバーと同時に {filename} を起動|서버와 함께 {filename} 시작
+Start with server • preview only|Mit dem Server starten • nur Vorschau|Samen met de server starten • alleen voorbeeld|Démarrer avec le serveur • aperçu uniquement|Запускать с сервером • только предпросмотр|随服务器启动 • 仅预览|サーバーと同時に起動 • プレビューのみ|서버와 함께 시작 • 미리 보기 전용
+Remove|Entfernen|Verwijderen|Supprimer|Удалить|移除|削除|제거
+Remove from this list. The file stays on disk.|Aus der Liste entfernen. Die Datei bleibt auf dem Datenträger.|Verwijder uit deze lijst. Het bestand blijft op schijf staan.|Retirer de la liste. Le fichier reste sur le disque.|Убрать из списка. Файл останется на диске.|从列表中移除。文件仍保留在磁盘上。|一覧から削除します。ディスク上のファイルは残ります。|목록에서 제거합니다. 디스크의 파일은 유지됩니다.
+Startup scripts ▸|Startskripte ▸|Opstartscripts ▸|Scripts de démarrage ▸|Скрипты запуска ▸|启动脚本 ▸|起動スクリプト ▸|시작 스크립트 ▸
+Expand to manage your startup scripts|Zum Verwalten der Startskripte aufklappen|Klap uit om je opstartscripts te beheren|Développez pour gérer vos scripts de démarrage|Разверните для управления скриптами запуска|展开以管理启动脚本|展開して起動スクリプトを管理|펼쳐서 시작 스크립트 관리
++ Add script|+ Skript hinzufügen|+ Script toevoegen|+ Ajouter un script|+ Добавить скрипт|+ 添加脚本|+ スクリプトを追加|+ 스크립트 추가
+Choose a .bat file|.bat-Datei auswählen|Kies een .bat-bestand|Choisir un fichier .bat|Выберите файл .bat|选择 .bat 文件|.bat ファイルを選択|.bat 파일 선택
+Choose a .sh file|.sh-Datei auswählen|Kies een .sh-bestand|Choisir un fichier .sh|Выберите файл .sh|选择 .sh 文件|.sh ファイルを選択|.sh 파일 선택
+Replay removal && warp|Entfernen und Warp wiederholen|Verwijderen en warp herhalen|Revoir la suppression et le saut|Повторить удаление и варп|重播移除与跃迁效果|削除とワープを再生|제거 및 워프 다시 보기
+Preview both effects using one sample row. Files stay untouched.|Beide Effekte an einer Beispielzeile ansehen. Dateien bleiben unverändert.|Bekijk beide effecten op één voorbeeldrij. Bestanden blijven ongewijzigd.|Visualisez les deux effets sur une ligne d’exemple. Les fichiers restent intacts.|Просмотрите оба эффекта на одной строке примера. Файлы не изменятся.|用一行示例预览两种效果。不会更改文件。|1 行のサンプルで両方の効果を確認できます。ファイルは変更されません。|예시 한 줄로 두 효과를 미리 봅니다. 파일은 변경되지 않습니다.
+'''

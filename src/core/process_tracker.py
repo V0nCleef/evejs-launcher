@@ -24,6 +24,7 @@ class LaunchedClient:
     started_at: datetime = field(default_factory=datetime.now)
     process: Optional[subprocess.Popen] = None
     has_seen_window: bool = False
+    watch_first_window: bool = False
     window_missing_since: datetime | None = None
     character_id: int | None = None
 
@@ -187,6 +188,10 @@ class ProcessTracker:
                 elapsed = (datetime.now() - c.started_at).total_seconds()
                 return max(0.0, delay - elapsed)
         return None
+
+    def is_waiting_for_window(self, username: str) -> bool:
+        return any(client.username == username and client.watch_first_window and not client.has_seen_window
+                   for client in self.running)
 
     def is_account_launching(
         self,

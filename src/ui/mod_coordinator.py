@@ -10,6 +10,7 @@ from typing import Callable
 from PyQt6.QtCore import QObject, QThread, Qt, QTimer
 from PyQt6 import sip
 
+from src.core.mod_review_target import Review, recovery_options
 from src.core.application_operations import active_mutations
 from src.core.local_mod_packages import (
     ImportPreview, LocalModPackageError, LocalModPackages,
@@ -99,9 +100,22 @@ class ModCoordinator(QObject):
             return
         self._refresh_pending = False
         root = self._page._evejs_root
+        backend = self._page._runtime_backend
+        if self._updates.skip_missing():
+            return
+        # Read the same profile that _context uses, on the GUI thread.
+        def profile():
+            cfg = self.window._cfg
+            return (cfg.get("evejs_root"), cfg.get("active_installation_profile"),
+                    cfg.get("runtime_backend"), cfg.get("installation_kind"))
+        captured = profile()
+        selected_lu = captured[-1] == "living_universe" and Path(captured[0] or "") == Path(root)
         def present(result):
-            if root != self._page._evejs_root:
+            if (root != self._page._evejs_root or backend != self._page._runtime_backend
+                    or profile() != captured):
                 self._refresh_pending = True
+            elif self._updates.skip_missing():
+                return
             elif result.success:
                 self._page.show_inventory(result.value)
                 if result.value.updater_warning:
@@ -112,7 +126,7 @@ class ModCoordinator(QObject):
                 self._page.operation_notice.setText(result.error)
                 self._page.operation_notice.show()
         native = not self.window._docker_mode()
-        self.run(lambda: load_inventory_with_updater_protection(root, native=native), present)
+        self.run(lambda: load_inventory_with_updater_protection(root, native=native, selected_lu=selected_lu), present)
 
     def forget_compatibility_approvals(self):
         """Clear only local startup choices through the retained mod worker."""
@@ -223,6 +237,7 @@ class ModCoordinator(QObject):
         context = ModOperationContext(root, client, backend, profiles_root=client_profiles_root(cfg, PROFILES_ROOT),
             docker_target_factory=self.window._docker_log_target_factory() if backend == "docker" else None,
             docker_target_identity=self.window._current_observed_docker_target_identity() if backend == "docker" else None,
+            living_universe=cfg.get("installation_kind") == "living_universe",
             docker_base_target_factory=base_factory, docker_control_policy=draft.control_policy if base_factory else None)
         if mod is not None:
             context.capture(mod)
@@ -820,6 +835,9 @@ class ModCoordinator(QObject):
             return
         self.run(lambda: LocalModPackages(context.evejs_root).set_order(mods), self._operation_result)
 
+    def _review_changed(self):
+        QMessageBox.warning(self.window, "Mod Operation", "The selected installation, service or mod changed. Refresh Mods and try again.")
+
     def remove(self, mod):
         if self._page is None or folder_key(mod) not in self._page._inventory.local_removable:
             self.window._on_mod_remove_requested(mod)
@@ -830,6 +848,9 @@ class ModCoordinator(QObject):
         except Exception as exc:
             QMessageBox.warning(self.window, "Mod Operation", str(exc))
             return
+        review = Review.capture(self.window, self._page, context.evejs_root)
+        if not review or not review.current(self.window, self._page):
+            return self._review_changed()
         if QMessageBox.question(
             self.window, "Remove Mod",
             format_ui_phrase("Remove {mod}? Its folder will be kept for Undo Removal. Private settings are kept; shared changes are restored where ownership is recorded.", mod=mod.name),
@@ -837,6 +858,9 @@ class ModCoordinator(QObject):
             QMessageBox.StandardButton.Cancel,
         ) != QMessageBox.StandardButton.Yes:
             return
+        if (not review.current(self.window, self._page)
+                or folder_key(mod) not in self._page._inventory.local_removable):
+            return self._review_changed()
         def remove_when_stopped():
             if mod.activation_kind in {ActivationKind.LOADER_RENAME, ActivationKind.JSON_BOOLEAN} and self.window._native_game_running(fail_closed=True):
                 raise RuntimeError("Stop the game server before removing this mod, then try again.")
@@ -849,11 +873,19 @@ class ModCoordinator(QObject):
             records = self._page._inventory.quarantined
             if not records:
                 return
-            labels = [record.relative_path for record in records]
+            review = Review.capture(self.window, self._page, context.evejs_root)
+            if not review or not review.current(self.window, self._page):
+                return self._review_changed()
+            options = recovery_options(records)
+            labels = list(options)
             selected, accepted = QInputDialog.getItem(self.window, "Undo Removal", "Choose a removed mod", labels, 0, False)
             if not accepted:
                 return
-            record_id = records[labels.index(selected)].record_id
+            chosen = options.get(selected)
+            if (chosen is None or not review.current(self.window, self._page)
+                    or chosen not in self._page._inventory.quarantined):
+                return self._review_changed()
+            record_id = chosen.record_id
         except Exception as exc:
             QMessageBox.warning(self.window, "Mod Operation", str(exc))
             return
@@ -878,6 +910,7 @@ class ModCoordinator(QObject):
             if self._page is not None:
                 self._context(mod, include_client=False)
             from src.core.profiles import account_profiles_root
+            from src.core.host import IS_WINDOWS
 
             def selection():
                 cfg = self.window._cfg
@@ -929,7 +962,7 @@ class ModCoordinator(QObject):
                     if (username not in rows or username not in accounts or rows[username] != accounts[username]
                             or username not in {a.username for a in self.window._picker_accounts()}):
                         raise RuntimeError(stale)
-                    return account_profiles_root(profiles_root, username, rows)
+                    return account_profiles_root(profiles_root, username, rows, compact=True if IS_WINDOWS else None)
 
                 account_root = account_folder()
                 profile_root = account_root / username

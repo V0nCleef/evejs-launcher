@@ -10,13 +10,14 @@ from PyQt6.QtWidgets import (
     QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from src.core.startup_scripts import ScriptEntry, ScriptError, StartupScriptController, root_key
+from src.core.startup_scripts import ScriptChanged, ScriptEntry, ScriptError, StartupScriptController, root_key
 from src.core.host import IS_LINUX
 from src.widgets.localized_dialogs import LocalizedFileDialog as QFileDialog
 from src.i18n import translate_ui_phrase
 from src.widgets.toggle_switch import ToggleSwitch
 from src.widgets.ui_translation import mark_translatable, set_translatable_accessible_name, set_translatable_text
 
+SCRIPT_CHANGED = 'The playthrough or startup script changed. Review the current list and try again.'
 SCRIPT_FILTER = 'Shell scripts (*.sh)' if IS_LINUX else 'Batch files (*.bat)'
 MISSING_SCRIPT = 'Choose an existing .sh file.' if IS_LINUX else 'Choose an existing .bat file.'
 
@@ -123,7 +124,7 @@ class ScriptRow(QFrame):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(14, 10, 14, 10)
         layout.setSpacing(12)
-        icon = QLabel("BAT")
+        icon = QLabel("SH" if IS_LINUX else "BAT")
         icon.setProperty("class", "modsRuntimeMark")
         icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         icon.setFixedSize(40, 40)
@@ -181,6 +182,8 @@ class StartupScriptsPanel(QWidget):
     def __init__(self, parent=None, *, controller: StartupScriptController | None = None):
         super().__init__(parent)
         self.controller = controller or StartupScriptController(parent=self)
+        self._selection_version = 0
+        self._folder_id = None
         self._root = ""
         self._root_identity = ""
         self.rows: dict[str, ScriptRow] = {}
@@ -227,12 +230,63 @@ class StartupScriptsPanel(QWidget):
         self.set_root("")
 
     def set_root(self, root: str):
-        self._root = root
         try:
-            self._root_identity = root_key(root) if root else ""
-        except ScriptError:
-            self._root_identity = ""
+            identity = root_key(root) if root else ""
+            info = Path(root).stat() if identity else None
+            folder_id = (info.st_dev, info.st_ino) if info else None
+        except (OSError, RuntimeError, TypeError, ValueError):
+            identity, folder_id = "", None
+        if (identity, folder_id) != (self._root_identity, self._folder_id):
+            self.invalidate_selection()
+        self._root, self._root_identity, self._folder_id = root, identity, folder_id
         self.refresh()
+
+    def invalidate_selection(self):
+        self._selection_version += 1
+
+    def _selection(self):
+        try:
+            path = Path(self._root)
+            if not self._root or not path.is_dir() or root_key(path) != self._root_identity:
+                return None
+            info = path.stat()
+            if (info.st_dev, info.st_ino) != self._folder_id:
+                return None
+            window = self.window()
+            cfg = getattr(window, "_cfg", {})
+            if "evejs_root" in cfg and root_key(cfg["evejs_root"]) != self._root_identity:
+                return None
+            fields = ("active_installation_profile", "installation_kind", "runtime_backend",
+                      "docker_control_policy", "docker_compose_file", "docker_project_name")
+            return (self._selection_version, self._root_identity, self._folder_id,
+                    tuple(cfg.get(k) for k in fields), getattr(window, "_monitor_generation", 0))
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return None
+
+    def _selection_changed(self):
+        self.refresh()
+        self._notice(SCRIPT_CHANGED)
+
+    def _row_action(self, epoch, entry, action, enabled=None):
+        if epoch is not self._row_epoch:
+            return
+        if self._selection() is None:
+            return self._selection_changed()
+        try:
+            if entry not in self.controller.store.list(self._root):
+                return self._selection_changed()
+        except (OSError, ScriptError) as exc:
+            self.refresh()
+            self._notice("Startup script settings could not be read.", str(exc))
+            return
+        if action == "run":
+            self.controller.run(self._root, entry)
+        elif action == "edit":
+            self._edit(entry)
+        elif action == "remove":
+            self._remove(entry)
+        elif action == "toggle":
+            self._save(replace(entry, auto_start=enabled), entry)
 
     def _notice(self, message: str, details=""):
         set_translatable_text(self.notice_label, message)
@@ -240,29 +294,31 @@ class StartupScriptsPanel(QWidget):
         self.notice_label.setVisible(bool(message))
 
     def refresh(self):
+        epoch = self._row_epoch = object()
         self.rows.clear()
         while self._rows_layout.count():
             item = self._rows_layout.takeAt(0)
             if item.widget() is not None:
                 item.widget().hide()
                 item.widget().deleteLater()
-        valid = bool(self._root and Path(self._root).is_absolute() and Path(self._root).is_dir())
+        valid = bool(self._root_identity and self._root and Path(self._root).is_absolute() and Path(self._root).is_dir())
         self.add_button.setEnabled(valid)
         self._notice("")
         try:
             entries = self.controller.store.list(self._root) if valid else []
-        except ScriptError as exc:
+        except (OSError, ScriptError) as exc:
             entries = []
-            self._notice(str(exc))
+            self.add_button.setEnabled(False)
+            self._notice("Startup script settings could not be read.", str(exc))
         if not entries:
             empty = _label("No startup scripts added." if valid else "Select an EveJS folder in Settings first.")
             self._rows_layout.addWidget(empty)
         for entry in entries:
             row = ScriptRow(entry)
-            row.run_requested.connect(lambda item: self.controller.run(self._root, item))
-            row.edit_requested.connect(self._edit)
-            row.remove_requested.connect(self._remove)
-            row.auto_changed.connect(lambda item, enabled: self._save(replace(item, auto_start=enabled)))
+            row.run_requested.connect(lambda item: self._row_action(epoch, item, "run"))
+            row.edit_requested.connect(lambda item: self._row_action(epoch, item, "edit"))
+            row.remove_requested.connect(lambda item: self._row_action(epoch, item, "remove"))
+            row.auto_changed.connect(lambda item, enabled: self._row_action(epoch, item, "toggle", enabled))
             self.rows[entry.id] = row
             self._rows_layout.addWidget(row)
         self._rows_layout.addStretch()
@@ -284,9 +340,12 @@ class StartupScriptsPanel(QWidget):
     def _edit_dialog(self, entry: ScriptEntry | None):
         filename = ""
         if entry is None:
+            selection = self._selection()
             filename, _ = QFileDialog.getOpenFileName(self, translate_ui_phrase("Add startup script"), self._root, translate_ui_phrase(SCRIPT_FILTER))
             if not filename:
                 return None
+            if selection is None or self._selection() != selection:
+                return self._selection_changed()
         dialog = ScriptDialog(self, entry=entry, filename=filename)
         try:
             return dialog.entry if dialog.exec() == QDialog.DialogCode.Accepted else None
@@ -297,21 +356,31 @@ class StartupScriptsPanel(QWidget):
         self._edit(None)
 
     def _edit(self, entry):
+        selection = self._selection()
+        if selection is None:
+            return self._selection_changed()
         edited = self._edit_dialog(entry)
         if edited is not None:
-            self._save(edited)
+            if selection != self._selection():
+                return self._selection_changed()
+            self._save(edited, entry)
 
-    def _save(self, entry):
+    def _save(self, entry, previous):
         try:
-            self.controller.store.save(self._root, entry)
+            self.controller.store.save(self._root, entry, expected=previous)
+        except ScriptChanged:
+            return self._selection_changed()
         except (OSError, ScriptError) as exc:
+            self.refresh()
             self._notice("Startup script settings could not be saved.", str(exc))
             return
         self.refresh()
 
     def _remove(self, entry):
         try:
-            self.controller.store.remove(self._root, entry.id)
+            self.controller.store.remove(self._root, entry.id, expected=entry)
+        except ScriptChanged:
+            return self._selection_changed()
         except (OSError, ScriptError) as exc:
             self._notice("Startup script settings could not be saved.", str(exc))
             return

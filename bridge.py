@@ -1,4 +1,4 @@
-"""EveJS launcher controls and navigation."""
+"""Shared EveJS shell for the two real Qt applications. All controllers stay with their edition."""
 from __future__ import annotations
 import logging
 from orbit_i18n import tr,language
@@ -25,7 +25,18 @@ class Mark(QWidget):
         p=QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         from evejs_brand import paint_wordmark
-        paint_wordmark(p,4,26,self.owner.orbit_accent)
+        paint_wordmark(p,4,19,self.owner.orbit_accent)
+        f=QFont('Segoe UI');f.setPixelSize(9);f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing,1.3);p.setFont(f)
+        p.setPen(QColor('#99adbf'))
+        if (self.owner.lab_mode or self.owner.orbit_connected) and not self.owner.classic_only:
+            p.setPen(QPen(QColor(self.owner.orbit_accent),1.6))
+            p.drawLine(92,36,96,40);p.drawLine(96,40,100,36)
+        if self.owner.lab_mode or self.owner.orbit_connected:
+            f.setPixelSize(10);f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing,.15)
+            f.setBold(True);p.setFont(f)
+            lu=self.owner.deck.station_view if self.owner.orbit_connected else self.owner.special
+            p.drawText(4,42,'Living Universe' if lu else 'Classic')
+        else:p.drawText(5,41,('AUTHORS' if self.owner.special else 'EveJS')+'  /  TEST')
 
 class OrbitMixin:
     classic_only = False
@@ -39,9 +50,15 @@ class OrbitMixin:
         self.orbit_families=set(QFontDatabase.families())
         self.orbit_fonts=__import__('main')._load_fonts()
         self._mounted=False
+        self.editions=None
         super().__init__(**kwargs)
-        self.special=False
-        self.setWindowTitle(self.windowTitle()+'   ·   '+'Local')
+        self.special=hasattr(self,'_lu_page')
+        if self.special and not self.lab_mode and not self.audit:
+            from edition_guard import Guard
+            self.editions=Guard(self)
+        self.setWindowTitle(self.windowTitle()+'   ·   '+('Offline Lab' if self.lab_mode else 'Local' if self.orbit_connected else 'Private test'))
+        if self.lab_mode:
+            self.setWindowTitle(('Living Universe' if self.special else 'EveJS Classic')+'   ·   '+('Docker' if self._docker_mode() else 'Native'))
         self._page_reveal.finish()
         self._page_reveal=PageReveal(self)
         self._home_switch=QStackedWidget()
@@ -58,7 +75,7 @@ class OrbitMixin:
         finish.mount(self)
         self.lyra=Lyra(self,self.prefs)
         from home_film import HomeFilm
-        self.deck.film=HomeFilm(self)
+        self.deck.film = HomeFilm(self)
         from error_prompt import ErrorCenter
         self.orbit_errors=ErrorCenter(self)
         self.lyra.music_meter.bind(self.music)
@@ -91,15 +108,14 @@ class OrbitMixin:
         self.motion_change(self._pref_reduced or not self.lyra.motion)
         paint_ui(self)
         self._installation_bar.selector.setToolTip("Playthrough   /   Switch your active installation")
-        self._status_bar.version_label.setToolTip("EveJS · "+APP_VERSION)
+        self._status_bar.version_label.setToolTip("EveJS Launcher · "+APP_VERSION)
         self._chrome_timer.setTimerType(Qt.TimerType.CoarseTimer)
         QApplication.instance().aboutToQuit.connect(self.lyra.stop)
 
-    def closeEvent(self,event):
+    def closeEvent(self, event):
         super().closeEvent(event)
-        if event.isAccepted():
-            film=getattr(getattr(self,"deck",None),"film",None)
-            if film:film.close()
+        if event.isAccepted() and getattr(getattr(self, "deck", None), "film", None):
+            self.deck.film.close()
 
     def _bar(self):
         title=self._title_bar
@@ -109,7 +125,7 @@ class OrbitMixin:
         self.tabs=QWidget();self.tabs.setStyleSheet('background:transparent;')
         line=QHBoxLayout(self.tabs);line.setContentsMargins(5,0,0,0);line.setSpacing(1)
         self.routes={}
-        for ident in [0,1,5,2,3,4]:
+        for ident in ([0,1,6,2,5,3,4] if self.special else [0,1,5,2,3,4]):
             source=self._nav.nav_group.button(ident)
             b=self._button('',lambda _,i=ident:self._route_clicked(i),'nav')
             b.setIcon(source.icon());b.setIconSize(QSize(16,16));b.setCheckable(True)
@@ -120,7 +136,8 @@ class OrbitMixin:
         self.dock.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         row.insertWidget(row.indexOf(title.btn_min),self.dock)
         self.operations=self._button("OPS",self.ops_menu)
-        self.operations.setToolTip("Service controls, activity and consoles")
+        tip = "Quick tour and rehearsals" if self.classic_only else "Switch launcher, quick tour and rehearsals"
+        self.operations.setToolTip(tip if self.lab_mode else "Service controls, activity and consoles")
         self.guide=self._button("",self.tour);self.guide.setIcon(tool_icon("guide"));self.guide.setAccessibleName("Quick tour");self.guide.setToolTip('Quick tour   F1')
         self.style_key=self._button("",self.show_style);self.style_key.setIcon(tool_icon("style"));self.style_key.setAccessibleName("Appearance and sound");self.style_key.setToolTip("Appearance and sound   Ctrl+,")
         self.music=self._button("",lambda:self.lyra.toggle_music())
@@ -201,18 +218,24 @@ class OrbitMixin:
             QTimer.singleShot(0,self.lyra.place)
         self.tabs.setVisible(not rail)
         self._title_bar.audio_capsule.hide()
-        narrow=self.width()<(1350 if self.special else 1190)
+        narrow=self.width()<(1350 if self.special and not self._nav.btn_living_universe.isHidden() else 1190)
         # Measure the translated navigation before reserving room for icons.
         # Keep the full label as tooltip and accessible name even in compact mode.
         captions={}
         for i,b in self.routes.items():
             src=self._nav.nav_group.button(i)
+            # The entire source rail is hidden. Only the button's own hidden
+            # state tells us whether this edition offers the destination.
+            b.setVisible(not src.isHidden())
+            b.setEnabled(src.isEnabled() and not src.isHidden())
+            if src.isHidden():
+                b.setChecked(False)
+                continue
             name=src.text().strip().replace('&','')
             label=name.upper()
             if i==2 and getattr(src,'_badge_count',0):label+=' •'
             captions[i]=label
             b.setToolTip(name);b.setAccessibleName(name)
-            b.setEnabled(src.isEnabled())
             b.setChecked(self._stack.currentIndex()==i)
         self.lyra.music_meter.sync()
         self.voice_key.setIcon(tool_icon('voice' if self.lyra.voice else 'voice-off'))
@@ -223,7 +246,9 @@ class OrbitMixin:
         self.mute.setToolTip(tr('Unmute all audio' if self.lyra.is_muted() else 'Mute all audio'))
         self.mute.setAccessibleName(self.mute.toolTip())
         self._installation_bar.caption.setText(tr("Playthrough"))
-        self._on_deck=self._stack.currentIndex()==0 and self._home_switch.currentWidget()==self._home_page and not self._requires_chooser()
+        if hasattr(self,'studio') and not self._status_bar.build_label.isHidden():
+            self._installation_bar.logs.setText(tr('Lab details'))
+        self._on_deck=not self.lab_mode and self._stack.currentIndex()==0 and self._home_switch.currentWidget()==self._home_page and not self._requires_chooser()
         self.operations.setText(tr('MENU'))
         self.operations.setFixedWidth(max(52,self.operations.fontMetrics().horizontalAdvance(self.operations.text())+14))
         fingerprint=(signature,tuple(captions.values()),language(),self.operations.width(),self.dock.isHidden())
@@ -239,15 +264,17 @@ class OrbitMixin:
         room=(self.width()-margins.left()-margins.right()-bar.spacing()*len(other)
               -sum(item.minimumSize().width() for item in other)-10)
         def place(short,icons):
-            for i,b in self.routes.items():
+            for i in captions:
+                b=self.routes[i]
                 label=captions[i]
-                if short:
+                if self.special and i==5 and not icons:label='LU'
+                elif short:
                     section={0:'Home',1:'Pilots',2:'Mods',3:'Tools',4:'Settings',5:'Saves',6:'Saves'}[i]
                     label=tr('Compact '+section) if language()!='en' else section.upper()
                     if captions[i].endswith(' •'):label+=' •'
                 b.setIconSize(QSize(16,16) if icons else QSize(0,0))
                 b.setText(label)
-            required=sum(b.sizeHint().width() for b in self.routes.values())+len(self.routes)+4
+            required=sum(self.routes[i].sizeHint().width() for i in captions)+len(captions)+4
             return required<=room
         if not place(False,not narrow) and (narrow or not place(False,False)):
             if not place(True,False):
@@ -256,9 +283,6 @@ class OrbitMixin:
                     b.setText('')
         self.tabs.layout().invalidate()
         bar.invalidate()
-        if self.isVisible():
-            bar.activate()
-            self.tabs.layout().activate()
 
     def _route_clicked(self,index):
         nav=getattr(self,'settings_views',None)
@@ -279,6 +303,95 @@ class OrbitMixin:
         self.sync_chrome()
 
     def _requires_chooser(self):
+        return bool(self.special and not self.lab_mode and (self._lu_chooser_open or not self._cfg.get('evejs_root')))
+
+    # These methods are bound by the base controller during construction, before
+    # a worker or dialog can capture a bypass around the edition guard.
+    def _on_service_probe(self,probe,generation=None):
+        super()._on_service_probe(probe,generation)
+        if self.editions:
+            self.editions.sample(probe,generation,False)
+
+    def _on_docker_mod_runtime_observation_sample(self,observation,generation=None):
+        super()._on_docker_mod_runtime_observation_sample(observation,generation)
+        if self.editions:
+            self.editions.sample(observation,generation,True)
+
+    def _begin_docker_lifecycle(self,action,**kwargs):
+        if self.editions:self.editions.invalidate()
+        return super()._begin_docker_lifecycle(action,**kwargs)
+
+    def _start_service_sequence(self,**kwargs):
+        if self.editions:self.editions.invalidate()
+        return super()._start_service_sequence(**kwargs)
+
+    def _settings_save_rejection(self,draft):
+        if self.editions:
+            from edition_guard import PROTECTED
+            if any(k in draft and draft[k]!=self._cfg.get(k) for k in PROTECTED):
+                blocked=self.editions.reason(settings=True)
+                if blocked:return blocked
+        return super()._settings_save_rejection(draft)
+
+    def apply_startup_installation(self,recovered):
+        if not hasattr(super(),'apply_startup_installation'):return
+        preferred=self._startup_installation()
+        if (self.editions and preferred and not self.editions.last and self._cfg.get('evejs_root')
+                and preferred["id"]!=self._cfg.get("active_installation_profile")):
+            if not (recovered.game or recovered.market or recovered.clients):
+                self.editions.defer(preferred["id"])
+            return
+        return super().apply_startup_installation(recovered)
+
+    def _activate_home_installation(self,identity):
+        if self.editions:self.editions.cancel_preference()
+        return super()._activate_home_installation(identity)
+
+    def _open_lu_installer(self):
+        super()._open_lu_installer()
+        dialog = self._lu_install_dialog
+        if dialog and not hasattr(dialog.destination_page, "link_existing"):
+            from installation_routes import link_existing
+            link_existing(self, dialog)
+
+    def _show_installation_chooser(self):
+        if hasattr(self, 'connected_selector'):
+            return self.connected_selector.choose()
+        if self.editions and not self.editions.allow():return
+        return super()._show_installation_chooser()
+
+    def _register_lu_installation(self,*args,**kwargs):
+        if self.editions and not self.editions.allow():return
+        return super()._register_lu_installation(*args,**kwargs)
+
+    def _refresh_lu_home(self):
+        super()._refresh_lu_home()
+        if hasattr(self, 'connected_selector'):
+            self._lu_welcome.hide()
+        if not self._mounted:return
+        chooser=self._requires_chooser()
+        if self._chooser_visible!=chooser:
+            self._chooser_visible=chooser
+            if chooser and hasattr(self, 'connected_selector'):
+                QTimer.singleShot(0,lambda: self._requires_chooser() and self.connected_selector.choose())
+            self._page_reveal.finish()
+            self._page_reveal.select(self._home_switch, self._home_page if chooser else self.deck)
+            self.deck.refresh()
+        self.sync_chrome()
+
+        if hasattr(self,'connected_selector'):
+            self.wordmark.update()
+            self.connected_selector.sync()
+
+    def choose_installation(self):
+        if hasattr(self,'connected_selector'):
+            self.connected_selector.choose()
+            return self.connected_selector.phase != "closed"
+        if self.editions and not self.editions.allow():return False
+        self.go_page(0)
+        if self.special and not self.lab_mode and self._stack.currentIndex()==0:
+            self._show_installation_chooser()
+            return self._requires_chooser()
         return False
 
     def return_home(self,*args):
@@ -316,16 +429,30 @@ class OrbitMixin:
                 self.deck.live_signals.log.setFocus()
                 self.deck.live_signals.history()
 
+    def replay_arrival(self):
+        self.go_page(0);self.return_home();self.deck.arrive()
+
     def ops_menu(self):
         if self._on_deck:self.return_home();return
         menu=QMenu(self)
-        if not self._requires_chooser():
+        if not self.classic_only and hasattr(self,'studio'):menu.addAction("Switch launcher",self.studio.chooser)
+        if self.special and not self.lab_mode:
+            menu.addAction(tr("Switch editions"),self.choose_installation)
+        if not self.lab_mode and not self._requires_chooser():
             menu.addAction("RECENT ACTIVITY",self.show_operations)
         menu.addAction('Faction appearance',self.show_style)
         film = getattr(self.deck, "film", None)
         if not (film and film.name):
             menu.addAction('Next background',self.deck.next_still)
         menu.addAction('Quick tour',self.tour)
+        if self.lab_mode:
+            from updates import rehearsal,flight_preview
+            menu.addAction("Replay Home arrival",self.replay_arrival)
+            if getattr(self,'empty_start',False):menu.addAction("Load sample pilots",self.add_crew)
+            menu.addAction(self.deck.flight.action,lambda:flight_preview(self))
+            menu.addAction("Rehearse launcher update",lambda:rehearsal(self))
+            menu.addAction("Rehearse mod update",lambda:rehearsal(self,True))
+            menu.addAction("Rehearse server error",self.orbit_errors.rehearse)
         menu.addSeparator()
         for b in self._nav.findChildren(QAbstractButton):
             if self._nav.nav_group.id(b)>=0 or not b.text():continue
@@ -400,7 +527,7 @@ class OrbitMixin:
         return True
 
     def _start_launcher_ambience(self):
-        if (not self._mounted or self.audit or self._close_in_progress
+        if (not self._mounted or self.lab_mode or self.audit or self._close_in_progress
                 or self._runtime_startup_deferred):return
         self._start_orbit_score()
 
@@ -410,13 +537,13 @@ class OrbitMixin:
 
     def _apply_runtime_snapshot(self,snapshot):
         super()._apply_runtime_snapshot(snapshot)
-        if self._mounted:
+        if self._mounted and not self.lab_mode:
             self.orbit_errors.sources.runtime(snapshot)
             self.lyra.set_client_count(snapshot.running_clients)
     def _prepare_shipboard_voice(self):pass
     def _begin_update_install(self):
         import sys
-        if self.orbit_connected and getattr(sys,'frozen',False):
+        if self.orbit_connected and not self.lab_mode and getattr(sys,'frozen',False):
             return super()._begin_update_install()
         QMessageBox.information(self,tr('EveJS test build'),tr('Self-replacement is disabled in this source build. You can still check for releases and read the changelog.'))
 
@@ -429,13 +556,7 @@ class OrbitMixin:
             self.motion_change(self._pref_reduced)
 
     def tour(self, *, intro=False):
-        if getattr(self,'arrival',None) and self.arrival.isVisible():
-            import welcome
-            automatic = self.arrival.pending and (welcome.pending(self) or not self.intro_prefs.value('skip',True,type=bool))
-            self.return_home()
-            self._page_reveal.finish()
-            if automatic:
-                return
+        if hasattr(self,'connected_selector') and (self.connected_selector.isVisible() or self._requires_chooser()):return
         from guide import show
         show(self, intro=intro)
 
@@ -452,6 +573,17 @@ class OrbitMixin:
             'Sound   /   Mute or unmute':self.lyra.toggle_mute,'Help   /   Quick tour':self.tour,
             'Mute Lyra' if self.lyra.voice else 'Unmute Lyra':self.lyra.toggle_voice,
             'Playthrough   /   Choose installation':self._installation_bar.selector.showPopup})
+        if self.special and not self.lab_mode:
+            actions[tr('Switch editions')]=self.choose_installation
+            if self._requires_chooser():actions.pop('Operations and activity')
+        if self.lab_mode:
+            from updates import rehearsal,flight_preview
+            actions.pop('Operations and activity',None)
+            if not self.classic_only and hasattr(self,'studio'):actions['Switch launcher   /   EveJS Classic or Living Universe']=self.studio.chooser
+            actions[tr('Rehearse')+'   /   '+tr(self.deck.flight.action)]=lambda:flight_preview(self)
+            actions['Rehearse   /   Launcher update']=lambda:rehearsal(self)
+            actions['Rehearse   /   Mod update']=lambda:rehearsal(self,True)
+            actions['Rehearse server error']=self.orbit_errors.rehearse
         from finder import add_destinations, populate
         destinations=add_destinations(self,actions)
         def fill(s):
@@ -486,4 +618,3 @@ class OrbitMixin:
             self.settings_views=SettingsViews(self)
         import orbit_i18n
         orbit_i18n.mount(self)
-

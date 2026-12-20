@@ -148,7 +148,7 @@ def pair(left,right):
 
 
 @contextmanager
-def locked_worlds(*entries):
+def locked_worlds(*entries, template=False):
     from . import market_transaction
     need(not market_transaction.pending(),"Restart the launcher to recover the interrupted Market rebuild.")
     need(len(entries) in (1,2),"Choose a playthrough.")
@@ -166,6 +166,15 @@ def locked_worlds(*entries):
         versions=[]
         for e,root in zip(entries,roots):
             s=e['settings']
+            from .edition_saves import require_stock, living
+            if template and len(entries)==1 and living(s):
+                from .lu_world_update import read_world_version
+                stamp=read_world_version(root)
+                need(s.get("installation_kind")=="living_universe" and
+                     (stamp.evejs,stamp.world_data_level)==("261130.2",1) and stamp.lu,
+                     "Use a registered Living Universe release with a verified level 1 world and EveJS 261130.2.")
+            else:
+                require_stock(s)
             v=installed_evejs_version(root)
             need(v in VERSIONS, f"{e['name']} • EveJS {v or 'unknown'} has no verified pilot transfer adapter.")
             if s.get('runtime_backend')=='docker_compose':

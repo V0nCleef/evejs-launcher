@@ -8,6 +8,7 @@ import logging
 from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
 
 from src.core.character_deletion import (
+    CharacterDeletionError,
     CharacterDeletionRequest,
     CharacterDeletionResult,
     delete_character_or_account,
@@ -22,6 +23,7 @@ class CharacterDeletionFailure:
     request: CharacterDeletionRequest
     error_type: str
     message: str
+    restart_safe: bool = False
 
 
 CharacterDeletionOperation = Callable[
@@ -55,6 +57,7 @@ class CharacterDeletionWorker(QObject):
                     self._request,
                     type(exc).__name__,
                     str(exc).strip() or type(exc).__name__,
+                    restart_safe=(isinstance(exc, CharacterDeletionError) and exc.rollback_required is False),
                 )
             )
         else:

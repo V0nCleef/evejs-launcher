@@ -18,7 +18,7 @@ ROOT = Path(__file__).with_name('art') / 'scenes'
 
 
 def _catalog():
-    pattern = re.compile(r'(' + '|'.join(RACES) + r')-ship-[0-9]{2}[.]webp')
+    pattern = re.compile(r'(' + '|'.join(RACES) + r')-(ship|station)-[0-9]{2}[.]webp')
     try:
         return {p.name: p for p in sorted(ROOT.glob('*.webp'))
                 if pattern.fullmatch(p.name) and not p.is_symlink() and p.is_file()}
@@ -40,9 +40,8 @@ def ease(amount):
 
 
 @lru_cache(maxsize=8)
-def keys(race, reserved):
-    if reserved:return ()
-    prefix = race + '-ship-'
+def keys(race, lu):
+    prefix = race + ('-station-' if lu else '-ship-')
     return tuple(k for k in INDEX if k.startswith(prefix))
 
 
@@ -52,9 +51,9 @@ def still(key):
     return QPixmap(str(path), 'WEBP') if path else QPixmap()
 
 
-def frame_index(race, reserved, start):
+def frame_index(race, lu, start):
     """Skip unreadable frames within this faction and edition only."""
-    track = keys(race, reserved)
+    track = keys(race, lu)
     for offset in range(len(track)):
         index = (start + offset) % len(track)
         if not still(track[index]).isNull():
@@ -66,7 +65,7 @@ def name(key):
     if key not in INDEX:
         return ''
     race, kind, _ = key.split('-')
-    return tr('{faction} ship', faction=race)
+    return tr('{faction} ship', faction=race) if kind == 'ship' else tr('{faction} station', faction=race)
 
 
 def alpha(ink, a):
@@ -104,14 +103,14 @@ def _feather(p, frame, rect, sky):
             p.fillRect(frame, fade)
 
 
-def draw(p, rect, race, reserved=False, index=0, center=.695, zoom=1.1, *, frame=None):
+def draw(p, rect, race, lu=False, index=0, center=.695, zoom=1.1, *, frame=None):
     """Draw a scene, optionally at a moving frame relative to the viewport."""
-    current = frame_index(race, reserved, index)
+    current = frame_index(race, lu, index)
     sky = QColor(PALETTES[race][1]).darker(212)
     p.fillRect(rect, sky)
     if current is None or rect.isEmpty():
         return ''
-    key = keys(race, reserved)[current]
+    key = keys(race, lu)[current]
     img = still(key)
     p.save()
     try:
@@ -135,20 +134,20 @@ def draw(p, rect, race, reserved=False, index=0, center=.695, zoom=1.1, *, frame
 
 
 @lru_cache(maxsize=4)
-def header(race, reserved):
+def header(race, lu):
     art = QPixmap(924, 310)
     p = QPainter(art)
     try:
-        draw(p, QRectF(art.rect()), race, reserved)
+        draw(p, QRectF(art.rect()), race, lu)
     finally:
         p.end()
     return art
 
 
 class Choice(QAbstractButton):
-    def __init__(self,race,reserved):
+    def __init__(self,race,lu):
         super().__init__()
-        self.race=race;self.reserved=reserved
+        self.race=race;self.lu=lu
         self.setText(race)
         self.sync()
         self.setCheckable(True)
@@ -163,7 +162,7 @@ class Choice(QAbstractButton):
         r=QRectF(self.rect());h=r.height();w=r.width()
         selected=self.isChecked()
         ink=QColor(PALETTES[self.race][0])
-        draw(p,r,self.race,self.reserved,center=.53,zoom=1.19)
+        draw(p,r,self.race,self.lu,center=.53,zoom=1.19)
         g=QLinearGradient(0,52,0,h)
         g.setColorAt(0,alpha('#03070a',0));g.setColorAt(1,alpha('#03070a',252))
         p.fillRect(r,g)
@@ -179,13 +178,13 @@ class Choice(QAbstractButton):
         p.setBrush(Qt.BrushStyle.NoBrush);p.drawRect(r.adjusted(1,1,-1,-1))
 
 class Choices(QWidget):
-    def __init__(self,current,callback,reserved=False):
+    def __init__(self,current,callback,lu=False):
         super().__init__()
         row=QHBoxLayout(self);row.setContentsMargins(0,0,0,0);row.setSpacing(10)
         self.buttons={}
         self.group=QButtonGroup(self)
         for race in RACES:
-            b=Choice(race,reserved);self.group.addButton(b)
+            b=Choice(race,lu);self.group.addButton(b)
             b.setChecked(current==race)
             b.clicked.connect(lambda _,key=race:callback(key))
             self.buttons[race]=b

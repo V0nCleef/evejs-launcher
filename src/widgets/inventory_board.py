@@ -53,10 +53,10 @@ class Inventory(QAbstractButton):
         super().__init__(rail.strip)
         self.rail,self.i,self.entry=rail,i,entry
         self.anchor=entry['id']
-        self.title=model.heading(entry)
-        self.subtitle=rail.view.describe(entry).rsplit('  ·  ',1)[-1:]
-        self.setAccessibleName(self.title)
-        self.setToolTip(self.title)
+        full=rail.view.describe(entry)
+        self.title,*self.subtitle=full.split("  ·  ")
+        self.setAccessibleName(full)
+        self.setToolTip(full)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
