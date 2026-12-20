@@ -2,6 +2,13 @@
 
 ## Changelog
 
+## v2.1.2 · Living Universe setup and startup fixes
+
+- Windows Docker setup can now prepare a separate Living Universe client from a clean EVE build 3724492. Choose the extracted folder or its tq folder and an empty destination. The launcher checks the files, leaves the original alone and shares the existing ResFiles cache. You can still reuse a compatible prepared LU client.
+- Docker conflict messages identify both playthroughs. Under Settings → Runtime → Show advanced Docker options, **Use original LU project** loads the launcher-created project into the form for review. Test and save to apply. Existing containers and volumes stay in place.
+- Linux Native can start an existing LU installation with a verified Market build in the Linux installer's runtime cache. The build must match the selected world, LU profile and sources.
+- Data locations now shows the configured Native Market path for a separate server folder inside a portable launcher. Native startup checks give more specific file and configuration errors.
+
 ## v2.1.1 · Living Universe setup and startup fixes
 
 - Switch away from a missing playthrough folder or select another installation. The launcher keeps the old entry and checks for running services before switching. Selecting a folder you already added opens its saved playthrough.

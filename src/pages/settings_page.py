@@ -391,6 +391,11 @@ class SettingsPage(QWidget):
         )
         self.docker_project_help_label.setObjectName("dockerProjectHelp")
         advanced_form.addRow("", self.docker_project_help_label)
+        self.restore_lu_project_btn = QPushButton("Use original LU project")
+        self.restore_lu_project_btn.setToolTip(
+            "Fill in the Compose file and project created by LU setup. Test and save to apply.")
+        self.restore_lu_project_btn.clicked.connect(self._restore_lu_project)
+        advanced_form.addRow("", self.restore_lu_project_btn)
         self.docker_readiness_spin = ScrollSafeSpinBox()
         self.docker_readiness_spin.setRange(30, 900)
         self.docker_readiness_spin.setValue(180)
@@ -1354,6 +1359,7 @@ class SettingsPage(QWidget):
         """Populate the form from the persisted config."""
         cfg = config.load()
         self._load_startup_installation_choices(cfg)
+        self.restore_lu_project_btn.setVisible(cfg.get("installation_kind") == "living_universe")
         self._set_combo_data(self.close_behavior_combo, cfg.get("close_behavior", "ask"))
 
         self.evejs_root_edit.setText(str(cfg.get("evejs_root", "")))
@@ -1731,6 +1737,23 @@ class SettingsPage(QWidget):
             keep_running_on_exit=self.docker_keep_running_toggle.isChecked(),
             client_path=self.client_path_edit.text(),
         )
+
+    def _restore_lu_project(self) -> None:
+        """Only change the draft. Normal Docker preflight and Save are still required."""
+        from src.core.runtime.installation_collisions import original_lu_target
+        if self._lifecycle_busy or self._pending_docker_request is not None:
+            self._show_docker_preflight_message("Wait for the current operation to finish.", success=False)
+            return
+        try:
+            target = original_lu_target(config.load(), self.evejs_root_edit.text().strip())
+        except (ValueError, OSError, RuntimeError) as error:
+            self._show_docker_preflight_message(str(error), success=False)
+            return
+        self.docker_compose_edit.setText(str(target.compose_file))
+        self.docker_project_edit.setText(target.project_name)
+        self._show_docker_preflight_message(
+            "Original LU project loaded into the form. Review the paths, test Docker setup and save. "
+            "No containers or volumes have changed.", success=True)
 
     def test_docker_setup(self) -> None:
         """Request read-only preflight without persisting any field."""

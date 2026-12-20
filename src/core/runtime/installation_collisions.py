@@ -4,11 +4,38 @@ from src.core.installation_profiles import sync_active_profile
 from src.core.runtime.docker_setup import DockerSetupDraft, build_compose_target
 
 
+def original_lu_target(cfg, selected_root):
+    """Recover the wizard's original project from the validated world, never invent a name."""
+    from src.core.lu_docker_update import _existing_world
+    profiles = sync_active_profile(cfg)
+    root = Path(selected_root)
+    if (profiles.get("installation_kind") != "living_universe"
+            or profiles.get("runtime_backend") != "docker_compose"
+            or not root.is_absolute() or root != Path(profiles["evejs_root"])
+            or root.resolve(strict=True) != root):
+        raise ValueError("Select the original LU Docker playthrough and keep its server folder unchanged.")
+    try:
+        target = _existing_world(root).target
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ValueError("Could not verify the original LU Compose file. Keep the existing project and "
+                         "check the selected server folder.") from error
+    for entry in profiles["installation_profiles"]:
+        settings = entry["settings"]
+        if entry["id"] == profiles["active_installation_profile"] or settings["runtime_backend"] != "docker_compose":
+            continue
+        if (settings["docker_project_name"] == target.project_name or
+                Path(settings["docker_compose_file"]) == target.compose_file):
+            raise ValueError(f"Playthrough '{entry['name']}' already points to this LU project. "
+                             "Check its Compose file and project first. No settings changed.")
+    return target
+
+
 def require_distinct_installation_resources(cfg, target, inspector):
     profiles = sync_active_profile(cfg)
     entries = profiles["installation_profiles"]
     if len(entries) < 2:
         return
+    active = next(item for item in entries if item["id"] == profiles["active_installation_profile"])
     selected = inspector.preflight(target)
     if not selected.ok or selected.config is None:
         raise RuntimeError("The selected installation's Docker authority could not be checked.")
@@ -29,7 +56,15 @@ def require_distinct_installation_resources(cfg, target, inspector):
             raise RuntimeError(f"Installation '{entry['name']}' could not be checked for shared Docker resources. "
                                "Repair its registration or remove the inactive registration before starting another world.")
         if report.config.project_name == selected.config.project_name:
-            raise RuntimeError(f"Installation '{entry['name']}' uses the same Compose project. Choose distinct projects before starting.")
+            project = selected.config.project_name
+            reason = (f"Playthrough '{entry['name']}' uses the same Compose project as "
+                      f"'{active['name']}' ({project})." if project else
+                      f"Docker couldn't confirm separate project names for '{entry['name']}' and '{active['name']}'.")
+            raise RuntimeError(
+                f"{reason} Compare both entries in the Playthrough menu. In Settings, select "
+                "Show advanced Docker options and check Compose Project Name and the Compose file. "
+                "For a launcher-created LU world, choose Use original LU project, test and save. "
+                "Changing the name manually can open a different save.")
         shared = resources.intersection(report.config.resource_keys)
         # Different bind roots can still overlap (for example data/ and
         # data/gameStore/). Exact string equality misses that shared writer.

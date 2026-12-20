@@ -247,6 +247,12 @@ def resume(owner, executable):
                                   and Path(record['supervisor']['image']) == root / MARKET
                                   and (record.get('receipt') == {'linux_lu_market': True}
                                        or (record.get('receipt') is None and has_binding(root))))
+                if kind == 'market' and not private_market and record.get('receipt') == {'linux_lu_market': True}:
+                    from .linux_installation import LinuxInstallation
+                    if not root.is_absolute() or not has_binding(root) or (
+                            LinuxInstallation.load(root).verified_market_binary() != Path(record['supervisor']['image'])):
+                        raise ValueError('Wrong LU Market image.')
+                    private_market = True
                 from .stock_market_stop import VERSION, setup_stock_path
                 stock_market = kind == 'market' and record.get('receipt') == {'stock_market': VERSION}
                 if stock_market and not setup_stock_path(root, Path(record['supervisor']['image'])):

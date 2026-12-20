@@ -201,8 +201,9 @@ def inventory(roots,config,*,busy=False,extra_config=(),extra_world=(),observe=c
         return a is not None and b is not None and (a.is_relative_to(b) or b.is_relative_to(a))
     protected=[local_path(s.get(k)) for _,_,_,s in worlds for k in ('client_path','shared_settings_folder')]
     for group,key,root,s in worlds:
-        shared=any(overlap(root,x) for _,other,x,_ in worlds if other!=key) or any(
-            overlap(root,x) for x in [home,app,state,cache,*protected])
+        overlaps_data=any(overlap(root,x) for _,other,x,_ in worlds if other!=key) or any(
+            overlap(root,x) for x in [home,state,cache,*protected])
+        shared=overlaps_data or overlap(root,app)
         start=len(records)
         folder=home if key=='default' else under(home,'Installations/'+key)
         add(group,'profiles',under(folder,'Profiles'))
@@ -246,7 +247,11 @@ def inventory(roots,config,*,busy=False,extra_config=(),extra_world=(),observe=c
             add(group,'world',root/'_local/skinr/designs','world')
             add(group,'world',root/'_local/newDatabase')
             add(group,'market',root/'externalservices/market-server/config/market-server.local.toml')
-            db=None if shared or uncached(root)[0]!='present' else _market(root,uncached)
+            # A portable launcher can sit beside its server/ and client/ folders.
+            # Keep everything protected. Only the read-only review may look up
+            # the validated local TOML under a distinct, nested server root.
+            nested=portable and app is not None and app in root.parents and not overlaps_data
+            db=None if (shared and not nested) or uncached(root)[0]!='present' else _market(root,uncached)
             family(group,'market',db,'world' if db and db.is_relative_to(root/'externalservices/market-server') else 'protected')
         elif backend=='docker_compose':
             add(group,'compose',s.get('docker_compose_file'),'protected','external')

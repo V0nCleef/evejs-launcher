@@ -131,13 +131,59 @@ def validate_binding(root):
                               "Check this world’s client and server paths. " + str(error)) from error
 
 
-def market_binary(installation):
-    """Accept only LU's own source- and binary-bound Linux build record."""
+def _cached_lu_market(installation):
+    """Recognize the direct LU Linux installer's source-keyed Market runtime."""
+    from .lu_archive_review import _object
     from src.updater.linux_package import validate_executable
     root = installation.root
+    message = ("No verified Linux Market matches this LU world. In Linux maintenance, "
+               "choose Build Market, then try again.")
+    _require(sys.platform == "linux" and binding_kind(root) in ("lu-installer", "lu-update"), message)
+    try:
+        inspect_path(root.parent, ".evejs-linux-runtime", directory=True)
+        _, digest, cache = installation.market_source_identity()
+        relative = cache.relative_to(root.parent) / "market-builds" / digest.lower()
+        # Derive paths from the selected root and sources, never from the receipt.
+        path = inspect_path(root.parent, str(relative / "build.json"))
+        binary = inspect_path(root.parent, str(relative / "market-server"))
+        _require(path.stat().st_nlink == binary.stat().st_nlink == 1, message)
+        for item in (path, binary, path.parent, path.parent.parent, cache, cache.parent):
+            # Never execute from a cache another account can replace.
+            info = item.stat()
+            _require(info.st_uid == os.getuid() and not info.st_mode & 0o022, message)
+        with path.open("rb") as stream:
+            raw = stream.read(65537)
+        _require(len(raw) <= 65536, message)
+        record = _object(raw)
+        _require(record.get("schema") == "evejs-linux-market-runtime/1"
+                 and record.get("repo") == str(root)
+                 and record.get("evejsVersion") == installation.version
+                 and record.get("mode") == "integrated-lu"
+                 and record.get("marketProfile") == f"direct-lu-dev-v{installation.version}-market"
+                 and str(record.get("sourceDigest", "")).upper() == digest
+                 and record.get("binary") == str(binary)
+                 and os.access(binary, os.X_OK), message)
+        validate_executable(binary)
+        actual = file_sha256(binary)
+        _require(str(record.get("binarySha256", "")).lower() == actual, message)
+        native = root / MARKET
+        if os.path.lexists(native):
+            _require(file_sha256(inspect_path(root, MARKET)) == actual, message)
+        return binary
+    except (OSError, ValueError, RecursionError) as error:
+        raise LinuxSetupError(message) from error
+
+
+def market_binary(installation):
+    """Prefer a native LU receipt. A broken receipt never authorizes fallback."""
+    from src.updater.linux_package import validate_executable
+    root = installation.root
+    receipt = MARKET + ".lu-build.json"
+    if not os.path.lexists(root / receipt):
+        return _cached_lu_market(installation)
     try:
         binary = inspect_path(root, MARKET)
-        record_path = inspect_path(root, MARKET + ".lu-build.json")
+        record_path = inspect_path(root, receipt)
     except FileNotFoundError as error:
         raise LinuxSetupError("The verified LU Market build is missing. In the launcher, open Linux maintenance "
                               "and choose Build Market, then try again.") from error

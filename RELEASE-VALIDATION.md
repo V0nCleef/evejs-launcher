@@ -1,4 +1,21 @@
-# EveJS Launcher 2.1.1 validation
+# EveJS Launcher 2.1.2 validation
+
+We tested with isolated profiles and disposable worlds using Living Universe 261219.2, EveJS 261130.2 and EVE build 3724492. The Windows and Linux packages came from the same source. Only release validation notes and the source manifest changed afterward.
+
+| Setup | Checks |
+| --- | --- |
+| Windows Native | Packaged startup, edition switching, nested Market paths and error handling |
+| Windows Docker | Clean client preparation, first Game and Market startup, proxy health, shutdown, original client comparison, project conflict and settings recovery |
+| Linux Native | Packaged startup, edition switching, nested Market paths, existing Linux installer Market cache verification, supervised Market startup, shutdown and restart |
+| Linux Docker | Separate client preparation, first Game and Market startup, proxy health, shutdown, original client comparison, project conflict and settings recovery |
+
+We used Docker Desktop and a separate Ubuntu WSL2 Docker daemon. The Windows test remapped three occupied loopback ports. Both fresh Docker runs used 10,000 pilots. The 231 original client files stayed unchanged. The full Docker runs preceded the settings change. Separate tests used Compose configuration and simulated stopped containers to reproduce a duplicate project, restore the original settings in the form and recheck for conflicts. The launcher still refuses shared data.
+
+The Linux Native test used an offline build of the release's Rust Market, its Standard Market database, a synthetic Linux installer record and a private network namespace. The test excluded graphical client login and client trust. These results cover the reproduced layouts. They cannot establish the exact state of another player's installation.
+
+We interrupted a local upgrade from 2.1.1 on both hosts. Windows restored 606 files. Linux rolled back when the candidate exited before acknowledging startup. A second attempt succeeded on each host. We verified settings, playthroughs and an unmanaged file, then opened the new builds in both runtime modes. The tests used local archives and isolated startup checks.
+
+## Previous validation for 2.1.1
 
 We tested the 2.1.1 fixes in disposable worlds with Living Universe 261219.2, EveJS 261130.2 and EVE build 3724492. No player saves were used.
 

@@ -1,4 +1,4 @@
-"""EveJS offline endpoint profiles for the launcher's private Proton copy.
+"""EveJS offline endpoint profiles for dedicated Windows and Proton copies.
 
 The server supplies data, never a preflight program. Both inputs and results
 are pinned independently here. No shell, host port, or system trust changes.
@@ -135,17 +135,33 @@ def require_lu_blue(tq):
 
 def prepare(root, tq, build, port, *, lu_copy=False):
     """Only for an unpublished copy or the journalled CDN conversion."""
-    from .linux_cdn import _atomic
     _stopped(tq)
-    sdk, upgrade, crash = _recipes(root, build)
+    _apply_files(root, tq, build, port, lu_copy=lu_copy, recipes=root)
+    verify(root, tq, build, port)
+    if lu_copy:
+        require_lu_blue(tq)
+    return "Verified the copied EVE files for localhost HTTPS."
+
+
+def prepare_windows_copy(release, tq):
+    """Apply the same verified local profile to an unpublished Docker client only."""
+    from .stock_client_3724492 import validate_stock_client_files
+    _check(os.name == "nt", "Windows client preparation requires Windows.")
+    _apply_files(tq.parent, tq, 3724492, 443, lu_copy=True, recipes=release)
+    validate_stock_client_files(tq)
+
+
+def _apply_files(root, tq, build, port, *, lu_copy, recipes):
+    from .linux_cdn import _atomic
+    sdk, upgrade, crash = _recipes(recipes, build)
     profiles = [(SDK, sdk, upgrade), (EXE, crash, None)]
     if lu_copy:
         # Never change an installed client or add a fourth file to CDN recovery.
         _check(build == 3724492 and root.name == "client" and root.parent.name.startswith(".lu-client-")
                and tq == root / "tq" and root.resolve() == root,
                "Prepare a dedicated LU copy of EVE 3724492 in a new folder.")
-        if os.path.lexists(root / "tools/ClientSETUP" / BLUE_RECIPE):
-            profiles.append((BLUE, _recipe(root, build, BLUE_RECIPE, _BLUE_3724492), None))
+        if recipes != root or os.path.lexists(recipes / "tools/ClientSETUP" / BLUE_RECIPE):
+            profiles.append((BLUE, _recipe(recipes, build, BLUE_RECIPE, _BLUE_3724492), None))
         else:
             # Older Classic copies may retain only the verified result.
             require_lu_blue(tq)
@@ -159,7 +175,3 @@ def prepare(root, tq, build, port, *, lu_copy=False):
         _check(path.resolve() == path and file_sha256(path) == original,
                "The EVE client changed during preparation. Close EVE and retry.")
         _atomic(path, data, stat.S_IMODE(path.stat().st_mode) & 0o777)
-    verify(root, tq, build, port)
-    if lu_copy:
-        require_lu_blue(tq)
-    return "Verified the copied EVE files for localhost HTTPS."

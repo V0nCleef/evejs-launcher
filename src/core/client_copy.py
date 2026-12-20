@@ -344,7 +344,7 @@ def _linux_setup_copy(stage, target, installation, *, for_lu):
 
 def create_client_copy(source, target, *, for_lu, certificate=None, progress=lambda _message: None,
                        cancel=None, on_created=None, scan_progress=lambda *_args: None,
-                       raw_setup=None):
+                       raw_setup=None, windows_release=None):
     cancel = cancel or threading.Event()
     target = Path(target)
     client = source.tq.resolve(strict=True)
@@ -360,6 +360,8 @@ def create_client_copy(source, target, *, for_lu, certificate=None, progress=lam
     if IS_LINUX:
         from .linux_client import settings_directory_name
         settings_directory_name(target / "tq")
+    if windows_release is not None and (IS_LINUX or not for_lu or source.setup_root or raw_setup or certificate):
+        raise ValueError("Choose extracted EVE files for the new Windows LU client.")
     linux_setup = raw_setup
     cache_root = client.parent
     if raw_setup is not None and (not IS_LINUX or source.setup_root
@@ -405,6 +407,14 @@ def create_client_copy(source, target, *, for_lu, certificate=None, progress=lam
         if name == 'start.ini':
             continue
         if modern:
+            if windows_release is not None:
+                # A fresh Windows source must match the verified manifest itself.
+                # Never recover a conflicting file from a donor backup in this mode.
+                path = client / name
+                if not _plain_file(path, client) or _digest(path) != digest:
+                    raise ValueError(f"Use clean EVE 3724492 files. The original {name} is missing or changed.")
+                plan.append((name, path, digest))
+                continue
             if IS_LINUX and for_lu and name == 'bin64/blue.dll':
                 # Never hide a changed binary behind a donor's .original backup.
                 from .stock_client_3724492 import _PREPARED_FILES
@@ -462,7 +472,11 @@ def create_client_copy(source, target, *, for_lu, certificate=None, progress=lam
         if (stage / 'ResFiles').resolve(strict=True) != resfiles:
             raise ValueError('Could not verify the shared game asset link.')
         scan_progress(ClientCopyStage.VERIFY, total, total)
-        if IS_LINUX and linux_setup is not None:
+        if windows_release is not None:
+            from .linux_client_files import prepare_windows_copy
+            progress("Preparing and verifying the new Living Universe client…")
+            prepare_windows_copy(windows_release, tq)
+        elif IS_LINUX and linux_setup is not None:
             progress('Preparing a separate Proton profile and a local CA…')
             _linux_setup_copy(stage, target, linux_setup, for_lu=for_lu)
         elif certificate:

@@ -139,10 +139,10 @@ def start_market(root: str):
     console.write_bytes(b"")
     command = [str(binary), "--config", "config/market-server.local.toml", "serve"]
     from .linux_supervisor import start_supervised_service
-    from .lu_linux_native import MARKET, has_binding
-    # Buyers can use this same binary path on Classic. Only the verified
-    # Linux LU installation has a binding for this world.
-    private_market = binary == installation.root / MARKET and has_binding(installation.root)
+    from .lu_linux_native import has_binding
+    # verified_market_binary has already validated the binding and either
+    # native or compatibility receipt. Both LU layouts require SIGINT on stop.
+    private_market = has_binding(installation.root)
     from .stock_market_stop import VERSION, setup_stock_path
     stock_market = setup_stock_path(installation.root, binary) and installation.version == VERSION
     process = start_supervised_service(command, cwd=installation.root / 'externalservices/market-server',

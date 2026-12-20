@@ -53,7 +53,15 @@ def docker_client(inputs) -> DockerClient:
     client = resolve_client_tq_path(inputs.client_path)
     from .lu_setup_pair import client_build, BUILD, check_windows_docker
     if client_build(client) == BUILD:
-        check_windows_docker(client)
+        try:
+            check_windows_docker(client)
+        except ValueError as error:
+            if inputs.reuse is not None:
+                raise
+            from .stock_client_3724492 import _SETUP_MESSAGE
+            reason = str(error).removesuffix(_SETUP_MESSAGE).strip()
+            raise ValueError(f"{reason} For fresh EVE files, choose a New LU client folder "
+                             "and click Check files again. The launcher will prepare a separate copy.") from error
     elif (client.parent / COPY_MARKER).is_file():
         require_windows_docker_copy(client)
     from configparser import ConfigParser

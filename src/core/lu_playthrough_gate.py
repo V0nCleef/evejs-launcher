@@ -326,7 +326,7 @@ def before_market(root, checked):
     return fresh
 
 
-def _guard(operation):
+def _guard(operation, *, native=False, market_path=None):
     marker = _STAGE.set("configuration")
     try:
         return operation()
@@ -336,17 +336,39 @@ def _guard(operation):
                          "Stop Game and Market, close any database viewer and try again. "
                          "Keep all database files together.") from None
     except (OSError,ValueError,TypeError,AttributeError,RecursionError,OverflowError,sqlite3.Error) as error:
-        # Keep the stage useful for support without disclosing paths or records.
-        logging.getLogger(__name__).warning("LU pair review stopped at %s (%s)", _STAGE.get(), type(error).__name__)
+        # Report known relative paths only. OS errors and custom database
+        # locations can include private usernames or other configuration.
+        stage = _STAGE.get()
+        location = ""
+        if native:
+            if stage.startswith("Game"):
+                location = _GAME
+            elif stage.startswith("Market"):
+                location = (_DEFAULT_BOOK.as_posix() if market_path and market_path() == _DEFAULT_BOOK
+                            else "the database set by market-server.local.toml [storage] database_path")
+            else:
+                location = _MARKET + "/config/market-server.local.toml"
+        detail = ""
+        if isinstance(error, FileNotFoundError):
+            detail = "A required file or folder was not found."
+        elif isinstance(error, PermissionError):
+            detail = "Access was denied."
+        elif isinstance(error, tomllib.TOMLDecodeError):
+            detail = "The Market configuration is not valid TOML."
+        logging.getLogger(__name__).warning("LU pair review stopped at %s (%s) %s %s",
+                                            stage, type(error).__name__, location, detail)
         if error.args in ((_HOLD,), (_IN_USE,), (_MARKET_IN_USE,)):
             raise ValueError(error.args[0]) from None
-        stage = _STAGE.get()
         if stage.startswith("Market"):
             hint = " Check the selected Market database and its -wal, -shm and -journal files. Do not delete them."
         elif stage.startswith("Game"):
             hint = " Check gamestore.sqlite and its -wal, -shm and -journal files. Do not delete them."
         else:
             hint = " Check the Market database location in the selected server configuration."
+        if native:
+            hint = f" Check {location}. {detail}".rstrip()
+            if stage.startswith(("Game", "Market")):
+                hint += " Keep the -wal, -shm and -journal files in place."
         raise ValueError(_MISSING + hint) from None
     finally:
         _STAGE.reset(marker)
@@ -363,7 +385,9 @@ def check_native(root, *, previous=None, market_owned=False, cancelled=None):
         cancelled = previous.cancelled
     from .evejs_compatibility import SHARED_STORE_EVEJS_VERSIONS, installed_evejs_version
     root=Path(root)
+    selected=None
     def check():
+        nonlocal selected
         cfg=Path(_MARKET)/"config/market-server.local.toml"
         path, stamp=_plain(root,cfg)
         _need(cancelled is None or not cancelled())
@@ -380,7 +404,7 @@ def check_native(root, *, previous=None, market_owned=False, cancelled=None):
         _need(offline.read_config(path)==(checked_cfg,data) and installed_evejs_version(root)==version)
         _need(cancelled is None or not cancelled())
         return result
-    return _guard(check)
+    return _guard(check, native=True, market_path=lambda: selected)
 
 
 # A worker may refresh its own snapshot once, around the managed Windows sync.

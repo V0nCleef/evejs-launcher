@@ -80,7 +80,10 @@ class _DownloadThread(QThread):
         self.artifact = artifact
 
     def _prepare_client(self, release):
-        from src.core.lu_linux_client import prepare
+        if IS_LINUX:
+            from src.core.lu_linux_client import prepare
+        else:
+            from src.core.lu_windows_client import prepare
         self.inputs = prepare(self.inputs, self.backend, self.target, release,
                               self.progress.emit, self.cancel, self._remember_client)
 
@@ -189,12 +192,17 @@ class _PrerequisiteThread(QThread):
             if self.backend == "linux_native":
                 from src.core.lu_linux_native import check_inputs as check
             if self.existing.extracted is not None:
-                from src.core.lu_linux_client import plan
+                if IS_LINUX:
+                    from src.core.lu_linux_client import plan
+                else:
+                    from src.core.lu_windows_client import plan
+                    from src.core.lu_docker_records import windows_python
+                    windows_python()
                 from src.core.lu_docker import DockerCommandRunner, _require_local_docker
                 plan(self.existing, self.backend, Path(self.server).expanduser())
                 if self.backend == "docker":
                     _require_local_docker(DockerCommandRunner(), Path.home())
-                result = SetupCheck(True, "EVE files and Proton checked. Client copy is ready to prepare.")
+                result = SetupCheck(True, "EVE files checked. Client copy is ready to prepare.")
             else:
                 result = check(self.existing)
         except (ValueError, OSError, RuntimeError) as error:
@@ -289,6 +297,18 @@ class DestinationPage(QWizardPage):
         layout.addWidget(self.client_help)
         if IS_LINUX:
             self._linux_fields(layout)
+        else:
+            self.extracted_panel = QFrame()
+            self.extracted_panel.setObjectName("luAdvice")
+            box = QVBoxLayout(self.extracted_panel)
+            box.addWidget(label("Fresh EVE files? Choose an empty folder below. We’ll prepare a separate LU client "
+                                "there and share only ResFiles. Keep the original folder in place. "
+                                "Already prepared for EveJS? Leave this field blank."))
+            self.copy_edit = self.path_row(box, "New LU client folder", "", self._browse_copy)
+            self.copy_edit.setPlaceholderText("Choose where to create the new LU client")
+            self.copy_edit.setClearButtonEnabled(True)
+            self.copy_edit.textChanged.connect(owner.inputs_changed)
+            layout.addWidget(self.extracted_panel)
         self.check_button = QPushButton("Check files")
         self.check_button.clicked.connect(owner.start_input_check)
         layout.addWidget(self.check_button)
@@ -349,6 +369,8 @@ class DestinationPage(QWizardPage):
         self.extracted_panel.setVisible(self.use_separate.isChecked() and not prepared)
 
     def _mode_changed(self):
+        if not IS_LINUX:
+            self.copy_edit.clear()
         self.client_picker.setCurrentIndex(0)
         self.client_picker.setVisible(self.use_existing.isChecked() and bool(self.owner.clients))
         self.client_edit.clear()
@@ -383,6 +405,9 @@ class DestinationPage(QWizardPage):
             help_text = ("Choose the extracted EVE folder with tq, ResFiles and index_tranquility.txt, "
                          "or choose tq itself. No previous server or separate installer is required. "
                          "A prepared Linux client folder also works.")
+        elif self.backend_combo.currentData() == "docker":
+            help_text = ("Choose the extracted EVE folder containing tq and ResFiles, or a separate prepared TQ. "
+                         "Never select the live game or Classic TQ.")
         else:
             help_text = "Use the button above or browse to your own separate copy. Never select the live game or Classic TQ."
         set_translatable_text(self.client_help, help_text)
@@ -390,6 +415,8 @@ class DestinationPage(QWizardPage):
             self.copy_panel.setVisible(not existing and (not IS_LINUX or self.reuse.isEnabled()))
         if IS_LINUX:
             self._show_copy_fields()
+        else:
+            self.extracted_panel.setVisible(not existing and self.backend_combo.currentData() == "docker")
         if self.backend_combo.currentData() == "linux_native":
             set_translatable_text(self.backend_help, "Setup runs here. Use EVE build 3724492, Steam with Proton, Node.js 26.13.1+ (26.x), npm, Rust, a C/C++ compiler, make, Python 3 and OpenSSL. Server dependencies and game data may download.")
             set_translatable_text(self.acknowledged, "Copy the dedicated client’s local CA certificate and private key into this new LU world.")
@@ -399,7 +426,7 @@ class DestinationPage(QWizardPage):
                 "Start Docker with Compose. Use EVE build 3724492, Steam with Proton, Node.js 26.13.1+ (26.x), "
                 "and OpenSSL. The launcher prepares the client. Docker builds the server image."
                 if IS_LINUX else
-                "Start Docker in Linux container mode with Compose. Use a separate, prepared EVE client. "
+                "Start Docker in Linux container mode with Compose. Use EVE build 3724492. "
                 "Setup needs Node.js 26.13.1+ (26.x) and 64-bit Python 3.10+ to export the client records.",
             )
             set_translatable_text(self.acknowledged, "I’m ready to create a new Docker project for this world.")
@@ -484,6 +511,8 @@ class DestinationPage(QWizardPage):
             if artifact is not None:
                 self.owner._created_artifacts[artifact.path] = artifact
             self.client_picker.setCurrentIndex(0)
+            if not IS_LINUX:
+                self.copy_edit.clear()
             self.client_edit.setText(str(dialog.result_path))
             self.copied_confirmed.setChecked(False)
             self.owner.start_input_check()
@@ -502,6 +531,10 @@ class DestinationPage(QWizardPage):
             from src.core.lu_linux_client import ExtractedClient
             extracted = ExtractedClient(self.copy_edit.text().strip(), self.steam_edit.text().strip(),
                                         self.proton_edit.text().strip())
+        elif (not IS_LINUX and self.backend_combo.currentData() == "docker"
+              and self.use_separate.isChecked() and self.copy_edit.text().strip()):
+            from src.core.lu_windows_client import ExtractedClient
+            extracted = ExtractedClient(self.copy_edit.text().strip())
         return replace(self.owner.inputs, client_path=client, reuse=choice, extracted=extracted)
 
     def isComplete(self):
@@ -875,7 +908,7 @@ class LUInstallWizard(QWizard):
             message = "Files checked. Tick both boxes to continue."
             if thread.existing.extracted is not None:
                 message = "Files checked. Your separate client will be created after you review the setup."
-            if not IS_LINUX:
+            elif not IS_LINUX:
                 from src.core.discovery import resolve_client_tq_path
                 client = resolve_client_tq_path(thread.existing.client_path)
                 if client:

@@ -246,7 +246,10 @@ class DataReview(QGroupBox):
                     font = node.font(0)
                     font.setBold(True)
                     node.setFont(0, font)
-                item=QTreeWidgetItem(groups[row.group], [label(row.kind), row.path, label(row.status)])
+                shown = row.path
+                if row.kind == "market" and not shown and row.status == "unknown":
+                    shown = "market-server.local.toml → [storage] database_path"
+                item=QTreeWidgetItem(groups[row.group], [label(row.kind), shown, label(row.status)])
                 item.setData(1, Qt.ItemDataRole.UserRole, row)
             self.tree.setCurrentItem(groups[''].child(0))
         finally:
