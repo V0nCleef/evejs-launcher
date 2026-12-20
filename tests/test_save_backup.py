@@ -135,6 +135,12 @@ def test_committed_wal_rows_and_rollback_after_replacement_failure(tmp_path, mon
         with pytest.raises(SaveMigrationError, match="Destination rollback copy"):
             restore_save(target, archive, info)
     assert _row(target.root / GAME, "select json from characters") == ('{"name": "unchanged"}',)
+    from src.core.evejs_compatibility import EveJSSetupRequired
+    with pytest.raises(EveJSSetupRequired, match="restore was interrupted"):
+        restore_save(target, archive, info)
+    rollback = save_backup.recover_previous(target, save_backup.recovery_token(target.root))
+    assert json.loads((rollback / "restore.json").read_text())["state"] == "recovered"
+    assert _row(target.root / GAME, "select json from characters") == ('{"name": "unchanged"}',)
     restore_save(target, archive, info)
     assert _row(target.root / GAME, "select json from characters") == ('{"name":"from WAL"}',)
 

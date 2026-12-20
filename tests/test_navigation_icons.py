@@ -10,7 +10,6 @@ import pytest
 from PyQt6.QtCore import QSize
 from PyQt6.QtGui import QColor, QIcon
 
-from src.constants import COLORS
 from src.widgets.nav_panel import NavPanel
 
 
@@ -28,15 +27,19 @@ def _opaque_colors(pixmap):
 
 
 def test_navigation_has_compact_icons_with_explicit_checked_colors(qapp):
+    from src.widgets.command_deck_icons import command_icon
     panel = NavPanel()
     try:
         for button in panel.nav_group.buttons():
-            assert button.iconSize() == QSize(19, 19)
+            assert button.iconSize() == QSize(24, 24)
+            assert not button.icon().isNull()
+        for kind in ("home", "characters", "save_migration", "living_universe", "mods", "tools", "settings"):
+            icon = command_icon(kind)
             for state, expected in (
                 (QIcon.State.Off, QColor("#B7C9D6")),
-                (QIcon.State.On, QColor(COLORS["teal"])),
+                (QIcon.State.On, QColor("#0BD2E8")),
             ):
-                image = button.icon().pixmap(QSize(19, 19), QIcon.Mode.Normal, state)
+                image = icon.pixmap(QSize(24, 24), QIcon.Mode.Normal, state)
                 colors = _opaque_colors(image)
                 assert len(colors) >= 10
                 assert all(

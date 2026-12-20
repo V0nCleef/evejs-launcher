@@ -107,6 +107,7 @@ def test_native_services_write_to_the_selected_installation_console(tmp_path, mo
     installation = SimpleNamespace(
         root=root,
         node=Path(sys.executable),
+        version="261115.2",
         cdn_port=0,
         verified_market_binary=lambda: market_binary,
         server_environment=lambda: dict(os.environ),

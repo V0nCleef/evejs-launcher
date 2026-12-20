@@ -204,6 +204,7 @@ def test_optional_market_skip_still_starts_game_in_the_same_worker(qapp, state, 
 
     worker = ServiceStartWorker(
         "C:/CapturedRoot", mode="vanilla", start_market=True, start_game=True,
+        continue_game_after_market_failure=True,  # Classic's explicit optional Market policy
         market_preflight_fn=lambda root: server_launcher.NativeMarketDatabaseResult(state, "Fixture unavailable"),
         start_market_fn=lambda root: pytest.fail("Unavailable Market was started"),
         start_game_fn=start_game, probe=lambda port: True,

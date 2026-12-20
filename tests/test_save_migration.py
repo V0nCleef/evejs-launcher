@@ -162,6 +162,21 @@ def test_native_route(tmp_path, move, depth):
             assert not list((world / parent).glob(".evejs-save-migration-*"))
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows CreateProcess working-directory limit")
+def test_native_capture_at_259_utf16_units(tmp_path):
+    # A non-BMP character takes two units even though len() counts it once.
+    prefix = tmp_path / "QA-\U0001f680"
+    root = prefix / ("s" * (259 - len(str(prefix).encode("utf-16-le")) // 2 - 1))
+    assert len(str(root).encode("utf-16-le")) == 259 * 2
+    source = installation(root, "player")
+    destination = tmp_path / "capture"
+    destination.mkdir()
+    storage = save_migration.resolve_storage(source.root, source.settings)
+    storage.action("capture", destination)
+    assert (destination / "game").read_bytes() == (root / GAME).read_bytes()
+    assert (destination / "market").read_bytes() == (root / MARKET).read_bytes()
+
+
 def test_fresh_market_keeps_normal_inventory_and_old_market(tmp_path):
     source = installation(tmp_path / "source", "player", trading=True)
     target = installation(tmp_path / "target", "target", market_contract="other")
@@ -419,7 +434,12 @@ def test_launcher_page_runs_copy_after_fresh_market_acknowledgement(qapp, tmp_pa
 
     source = installation(tmp_path / "source", "source", trading=True)
     destination = installation(tmp_path / "destination", "destination")
-    page = SaveMigrationPage(verifier=verify_stock_game, can_start=lambda: True,
+    checks = []
+    def can_start(left, right):
+        checks.append((left.root, right.root))
+        return True
+
+    page = SaveMigrationPage(verifier=verify_stock_game, can_start=can_start,
                              installation_label=lambda entry: entry["name"])
     profiles = [
         {"id": "first", "name": "Live", "settings": {**source.settings, "evejs_root": str(source.root)}},
@@ -457,6 +477,7 @@ def test_launcher_page_runs_copy_after_fresh_market_acknowledgement(qapp, tmp_pa
         close_result.stop()
     assert not page.busy
     assert verified == [True]
+    assert checks == [(source.root, destination.root)] * 2
     expected = "Playthrough moved." if move else "Playthrough copied."
     assert page.status.text() == expected
     assert outcomes == [expected]
@@ -583,6 +604,46 @@ def test_client_settings_failure_rolls_back_destination(tmp_path, monkeypatch):
         migrate(Transfer(source, target, True, True, carry_client_settings=True))
     assert b"source" == (source.root / GAME.parent / "images/Character/1.png").read_bytes()
     assert b"target" == (target.root / GAME.parent / "images/Character/1.png").read_bytes()
+
+
+def test_partial_client_settings_failure_restores_both_databases_and_preferences(tmp_path, monkeypatch):
+    from src.core import overview_patch, shared_settings_profile
+    from src.core import save_migration_client_settings as client
+
+    source = replace(installation(tmp_path / "source", "player", trading=True), profile_id="first")
+    target = replace(installation(tmp_path / "target", "target"), profile_id="second")
+    before = {world.root / file: (world.root / file).read_bytes()
+              for world in (source, target) for file in (GAME, MARKET)}
+    settings = tmp_path / "settings"
+    settings.mkdir()
+    account, pilot = settings / "core_user_42.dat", settings / "core_char_1.dat"
+    account.write_bytes(b"~original account")
+    pilot.write_bytes(b"~original pilot")
+    monkeypatch.setattr(overview_patch, "is_eve_client_running", lambda: False)
+    monkeypatch.setattr(client, "capture_client_settings", lambda *_args: {
+        account: b"~incoming account", pilot: b"~incoming pilot",
+    })
+    write = shared_settings_profile._atomic_bytes
+    attempts = []
+
+    def deny_second_write(path, data):
+        if path == pilot and data == b"~incoming pilot":
+            attempts.append(account.read_bytes())
+            raise PermissionError("Pilot file locked")
+        write(path, data)
+
+    monkeypatch.setattr(shared_settings_profile, "_atomic_bytes", deny_second_write)
+    with pytest.raises(SaveMigrationError, match="The destination save was restored"):
+        migrate(Transfer(source, target, True, True, carry_client_settings=True))
+    assert attempts == [b"~incoming account"]
+    assert account.read_bytes() == b"~original account"
+    assert pilot.read_bytes() == b"~original pilot"
+    assert all(path.read_bytes() == content for path, content in before.items())
+    backup, = (target.root / ".evejs-launcher/save-migrations").iterdir()
+    assert json.loads((backup / "transfer.json").read_text())["state"] == "stopped"
+    assert {file.read_bytes() for file in (backup / "client-settings/backups").glob("*.bin")} == {
+        b"~original account", b"~original pilot",
+    }
 
 
 @pytest.mark.parametrize("linux", [False, True])

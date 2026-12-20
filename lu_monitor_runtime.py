@@ -308,7 +308,7 @@ def _native_command(root):
             declared = Path(values.get("EVEJS_REPO", ""))
             binary = Path(values.get("NODE_BIN", ""))
             if not declared.is_absolute() or declared.resolve() != root or not binary.is_absolute():
-                raise MonitorError("Linux Setup must record the Node.js runtime for the selected installation.")
+                raise MonitorError("Check the saved Node.js path for the selected installation.")
             node = str(binary.resolve(strict=True))
     if node is None:
         raise MonitorError("Install the Node.js version required by the selected LU installation.")
@@ -350,9 +350,15 @@ def _docker_command(root, target_factory):
     if inspector.container_runtime_id_and_identity(target, record) != current:
         raise MonitorError("The selected Game container changed while opening LU Monitor.")
     prefix = (runner.executable, "--host", endpoint, "exec", "-i", "--workdir", "/app",
-              "--env", "NODE_OPTIONS=", "--env", "NODE_PATH=", container, "node", "-e")
-    return (*prefix, PANEL_START, DATA_ROOT + "/gameStore/gamestore.sqlite",
-            DATA_ROOT + "/luMonitor/bridge.json", image_port), prefix
+              "--env", "NODE_OPTIONS=", "--env", "NODE_PATH=")
+    node = (container, "node", "-e")
+    # LU's Fit Finder and Inventory Pricer otherwise open the Native paths under
+    # /app. Only the selected world's volume contains the running Docker market.
+    handshake = DATA_ROOT + "/luMonitor/bridge.json"
+    command = (*prefix, "--env", "MARKET_DB_PATH=" + DATA_ROOT + "/market/market.sqlite",
+               "--env", "MARKET_BRIDGE_HANDSHAKE=" + handshake, *node, PANEL_START,
+               DATA_ROOT + "/gameStore/gamestore.sqlite", handshake, image_port)
+    return command, (*prefix, *node)
 
 
 class _DockerRelay(ThreadingTCPServer):

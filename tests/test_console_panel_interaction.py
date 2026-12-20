@@ -22,6 +22,9 @@ def _window_config() -> dict:
             "client_path": "",
             "update_auto_check": False,
             "update_check_interval_hours": 0,
+            "audio_music_enabled": False,
+            "audio_voice_enabled": False,
+            "audio_sound_effects_enabled": False,
         }
     )
     return cfg
@@ -266,14 +269,14 @@ def test_footer_controls_switch_and_close_console_without_losing_access(
 
     QTest.mouseClick(footer.server_section.label, Qt.MouseButton.LeftButton)
     assert panel.isVisible()
-    assert panel._title_label.text() == "Server"
+    assert panel._title_label.text() == "Server Console"
     assert panel.height() == panel.DEFAULT_HEIGHT
     assert panel.geometry().bottom() < footer.geometry().top()
     assert footer.server_section.property("consoleOpen")
 
     QTest.mouseClick(footer.market_section.dot, Qt.MouseButton.LeftButton)
     assert panel.isVisible()
-    assert panel._title_label.text() == "Market"
+    assert panel._title_label.text() == "Market Console"
     assert footer.market_section.property("consoleOpen")
     assert not footer.server_section.property("consoleOpen")
 
@@ -316,9 +319,14 @@ def test_native_console_rebinds_when_switching_installations(
 
     window._on_console_toggled("server")
     assert panel._log.toPlainText().strip() == "first world"
+    assert panel._poll_timer.isActive()
+    assert window._status_bar.server_section.property("consoleOpen")
     if launcher_hidden:
         window.hide()
     window._on_settings_saved({"evejs_root": str(second)})
+    assert not panel._poll_timer.isActive()
+    assert window._console_service is None
+    assert not window._status_bar.server_section.property("consoleOpen")
     window.show()
     assert not panel.isVisible()
 

@@ -12,6 +12,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import tomllib
 
 from .host import IS_LINUX, external_process_environment
@@ -114,6 +115,11 @@ def _under(left, right):
     return left == right or left in right.parents or right in left.parents
 
 
+def _fits_windows_cwd(path):
+    # CreateProcess needs room for a trailing separator and a null terminator.
+    return len(str(path).encode("utf-16-le")) <= (260 - 2) * 2
+
+
 @dataclass(frozen=True)
 class SaveStorage:
     root: Path
@@ -172,8 +178,20 @@ class SaveStorage:
         if expected is not None:
             request.update(expected=expected, incoming=incoming, keep=keep)
         if not self.runner:
+            cwd = self.root
+            if os.name == "nt" and not _fits_windows_cwd(cwd):
+                # CreateProcess caps its working directory even when the filesystem
+                # supports longer paths. The helper and all storage paths are absolute.
+                for executable in (Path(self.node), Path(sys.executable)):
+                    if executable.is_absolute() and executable.is_file():
+                        parent = executable.resolve(strict=True).parent
+                        if parent != parent.parent and _fits_windows_cwd(parent):
+                            cwd = parent
+                            break
+                else:
+                    raise SaveMigrationError("The save helper needs a shorter working directory.")
             completed = subprocess.run(
-                [self.node, str(_HELPER)], cwd=self.root, input=json.dumps(request).encode(),
+                [self.node, str(_HELPER)], cwd=cwd, input=json.dumps(request).encode(),
                 capture_output=True, timeout=_TIMEOUT, env=external_process_environment(), **get_hidden_process_flags(),
             )
             try:
@@ -367,8 +385,6 @@ def _compose_layout(document, *, root, shared=False):
     services = document["services"]
     server = services["server"]
     market = services["market"]
-    _require_format_mounts(root, server, _GAME_DEFINITIONS)
-    _require_format_mounts(root, market, _MARKET_DEFINITIONS)
     project = document["name"]
     if not _VOLUME.fullmatch(project):
         raise SaveMigrationError("Could not verify the Compose project name.")
@@ -401,6 +417,10 @@ def _compose_layout(document, *, root, shared=False):
                 ):
                     continue
                 raise SaveMigrationError("This Compose project overrides the reviewed save-format code.")
+    # Reject an override of protected code before inspecting files beneath
+    # a bind source that the shared-store policy already disallows.
+    _require_format_mounts(root, server, _GAME_DEFINITIONS)
+    _require_format_mounts(root, market, _MARKET_DEFINITIONS)
     used = []
     folders = []
     for service, location in ((server, _GAME), (market, _MARKET), (server, _SKINS)):

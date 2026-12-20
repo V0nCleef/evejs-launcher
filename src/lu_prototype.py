@@ -158,10 +158,11 @@ class LivingUniverseLauncher(MainWindow):
         return True
 
     def _startup_installation(self):
+        from src.core.discovery import installation_folder_present
         identity = self._cfg.get("startup_installation_profile")
         return next((entry for entry in self._cfg.get("installation_profiles", [])
                      if entry["id"] == identity and entry["settings"].get("evejs_root")
-                     and Path(entry["settings"]["evejs_root"]).is_dir()), None)
+                     and installation_folder_present(entry["settings"]["evejs_root"])), None)
 
     def _build_ui(self):
         super()._build_ui()
@@ -397,7 +398,7 @@ class LivingUniverseLauncher(MainWindow):
         )
 
     def _can_migrate_save(self, *installations):
-        if self._lu_preview or self._save_migration_worker is not None or not self._check_playthrough_recovery():
+        if self._lu_preview or not self._check_playthrough_recovery():
             return False
         from src.core.application_operations import active_mutations, running_runtime_components
         owned = [process for process in (self._server_proc, self._market_proc)
@@ -507,35 +508,57 @@ class LivingUniverseLauncher(MainWindow):
         from src.core.client_copy import client_copy_sources
         before = config.load()
         copy_sources = client_copy_sources(before, 'living_universe')
-        wizard = SetupWizard(lu_client_sources=copy_sources) if copy_sources else SetupWizard()
+        wizard = SetupWizard(lu_client_sources=copy_sources, registration_only=True)
         wizard.setWindowTitle('Existing installation setup - EveJS')
         if root_hint:
             wizard._path_input.setText(root_hint)
-        if wizard.exec() == QDialog.DialogCode.Accepted:
-            from src.core.installation_profiles import add_profile,select_profile
-            from pathlib import Path
-            candidate=config.load();config.save(before)
-            try:
-                existing=next((e for e in before.get('installation_profiles',[]) if e['settings'].get('evejs_root') and Path(e['settings']['evejs_root']).resolve()==Path(candidate['evejs_root']).resolve()),None)
-                from src.core.lu_authors import lu_source_registration
-                source_mode=lu_source_registration(candidate['evejs_root'])
-                candidate['installation_kind']='living_universe' if source_mode else 'evejs'
-                candidate['lu_source_mode']=source_mode or 'downloaded'
-                if existing:
-                    result=select_profile(before,existing['id'])
-                    if source_mode and existing['settings'].get('installation_kind')!='living_universe':
-                        result.update(installation_kind='living_universe',lu_source_mode=source_mode)
-                else:
-                    prefix='Living Universe' if source_mode else 'My EveJS'
-                    names={e['name'] for e in before.get('installation_profiles',[])};name,number=prefix,2
-                    while name in names:name,number=f'{prefix} {number}',number+1
-                    from src.core.installation_profiles import fresh_launch_settings
-                    candidate.update(fresh_launch_settings())
-                    added=add_profile(before,name,candidate);result=select_profile(added,added['installation_profiles'][-1]['id'])
-                config.save(result);self._lu_chooser_open=False;self._on_settings_saved(result);self._settings_page.load_settings();self._installation_bar.refresh();self._switch_page_now(0)
-            except (OSError,ValueError,KeyError) as error:
-                config.save(before);QMessageBox.warning(self,'Installation registration','Your previous installations were kept. '+str(error))
-        wizard.deleteLater()
+        try:
+            if wizard.exec() != QDialog.DialogCode.Accepted:
+                return
+            candidate = wizard.registration_settings
+        finally:
+            wizard.deleteLater()
+
+        from src.core.installation_profiles import add_profile, select_profile, fresh_launch_settings
+        from src.core.discovery import installation_folder_present
+        try:
+            # The modal can stay open through a drive reconnect, a service
+            # startup or a registry edit. Never restore an old snapshot over it.
+            current = config.load()
+            for key in ("installation_profiles", "active_installation_profile", "startup_installation_profile"):
+                if current.get(key) != before.get(key) or self._cfg.get(key) != before.get(key):
+                    raise ValueError("The playthrough list changed. Reopen setup.")
+            if not candidate or not installation_folder_present(candidate.get("evejs_root")):
+                raise ValueError("The selected folder is no longer available.")
+            target = Path(candidate["evejs_root"]).resolve(strict=True)
+            existing = next((entry for entry in current["installation_profiles"]
+                             if entry["settings"].get("evejs_root")
+                             and Path(entry["settings"]["evejs_root"]).resolve() == target), None)
+            if existing:
+                if existing["settings"].get("installation_kind") == "living_universe":
+                    raise ValueError("Open this playthrough from Living Universe.")
+                result = select_profile(current, existing["id"])
+            else:
+                name, number = "My EveJS", 2
+                names = {entry["name"].casefold() for entry in current["installation_profiles"]}
+                while name.casefold() in names:
+                    name, number = f"My EveJS {number}", number + 1
+                added = add_profile(current, name, {**candidate, **fresh_launch_settings()})
+                result = select_profile(added, added["installation_profiles"][-1]["id"])
+            reason = self._installation_bar.rejection()
+            if reason or self._close_in_progress:
+                if reason:
+                    QMessageBox.information(self, "Installation setup", reason)
+                return
+            config.save(result)
+        except (OSError, ValueError, KeyError, RuntimeError) as error:
+            QMessageBox.warning(self, "Installation registration", "Your previous installations were kept. " + str(error))
+            return
+        self._lu_chooser_open = False
+        self._on_settings_saved(result)
+        self._settings_page.load_settings()
+        self._installation_bar.refresh()
+        self._switch_page_now(0)
 
     def _pause_world_reads(self):
         # The updater may temporarily replace or restore the active GameStore.
@@ -1134,6 +1157,14 @@ class LivingUniverseLauncher(MainWindow):
     def _start_market(self):
         if not self._lu_preview:
             return super()._start_all_servers() if self._lu_runtime_selected() else super()._start_market()
+
+    def _begin_lifecycle_worker(self, worker, completed_handler):
+        # The Monitor holds Market open. Close it before stopping Market or
+        # checking a stopped world for the next start. Keep Game-only stops independent.
+        monitor = getattr(self, "_lu_monitor", None)
+        if monitor is not None and getattr(worker, "changes_market", False):
+            worker.monitor_closed = monitor.release_market()
+        return super()._begin_lifecycle_worker(worker, completed_handler)
 
     def _stop_all_servers(self):
         if not self._lu_preview:

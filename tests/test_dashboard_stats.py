@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QApplication
 from src import app as app_module
 from src import config
 from src.app import MainWindow
+from src.core import character_order, groups
 from src.core.db import Account, Character
 
 
@@ -42,6 +43,31 @@ def _account(
         banned=banned,
         characters=list(characters),
     )
+
+
+@pytest.fixture
+def dashboard_config(tmp_path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    # Missing installations are rejected before the account loader can run.
+    root = tmp_path / "EveJS"
+    root.mkdir()
+    cfg = deepcopy(config.DEFAULT_CONFIG)
+    cfg.update(
+        evejs_root=str(root),
+        client_path="",
+        hide_test_characters=False,
+        update_auto_check=False,
+        update_check_interval_hours=0,
+        audio_music_enabled=False,
+        audio_voice_enabled=False,
+        audio_sound_effects_enabled=False,
+    )
+    monkeypatch.setattr(groups, "GROUPS_FILE", tmp_path / "groups.json")
+    monkeypatch.setattr(character_order, "ORDER_FILE", tmp_path / "character-order.json")
+    monkeypatch.setattr(config, "load", lambda: deepcopy(cfg))
+    monkeypatch.setattr(config, "save", lambda _cfg: None)
+    monkeypatch.setattr(app_module.CharactersPage, "refresh", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(app_module, "is_server_running", lambda **_kwargs: False)
+    return cfg
 
 
 @pytest.mark.parametrize(
@@ -78,33 +104,22 @@ def test_home_counts_only_visible_non_banned_characters(
     qapp: QApplication,
     close_main_window,
     monkeypatch: pytest.MonkeyPatch,
+    dashboard_config: dict,
     accounts: list[Account],
     hidden: list[str],
     expected_accounts: int,
     expected_characters: int,
 ) -> None:
-    cfg = deepcopy(config.DEFAULT_CONFIG)
-    cfg.update(
-        {
-            "evejs_root": "C:/Games/EveJS",
-            "client_path": "",
-            "hidden_characters": list(hidden),
-            "hide_test_characters": False,
-            "update_auto_check": False,
-            "update_check_interval_hours": 0,
-        }
-    )
-    monkeypatch.setattr(config, "load", lambda: deepcopy(cfg))
-    monkeypatch.setattr(config, "save", lambda _cfg: None)
+    dashboard_config["hidden_characters"] = list(hidden)
     monkeypatch.setattr(app_module, "load_accounts", lambda _root: accounts)
-    monkeypatch.setattr(app_module.CharactersPage, "refresh", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(app_module, "is_server_running", lambda **_kwargs: False)
 
     window = MainWindow()
     try:
         window._status_timer.stop()
         window._prune_timer.stop()
         _wait_for_data(qapp, window)
+        assert not window._data_load_error
+        assert window._accounts == accounts
         assert window._home_page.accounts_count == expected_accounts
         assert window._home_page.characters_count == expected_characters
     finally:
@@ -115,35 +130,29 @@ def test_launch_all_requires_visible_account_and_complete_paths(
     qapp: QApplication,
     close_main_window,
     monkeypatch: pytest.MonkeyPatch,
+    dashboard_config: dict,
+    tmp_path,
 ) -> None:
     accounts = [_account("account-a", 1, _character(101, "Pilot One"))]
-    cfg = deepcopy(config.DEFAULT_CONFIG)
-    cfg.update(
-        {
-            "evejs_root": "C:/Games/EveJS",
-            "client_path": "C:/Games/EVE/tq",
-            "hide_test_characters": False,
-            "update_auto_check": False,
-            "update_check_interval_hours": 0,
-        }
-    )
-    monkeypatch.setattr(config, "load", lambda: deepcopy(cfg))
-    monkeypatch.setattr(config, "save", lambda _cfg: None)
+    client = tmp_path / "tq"
+    client.mkdir()
+    dashboard_config["client_path"] = str(client)
     monkeypatch.setattr(app_module, "load_accounts", lambda _root: accounts)
-    monkeypatch.setattr(app_module.CharactersPage, "refresh", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(app_module, "is_server_running", lambda **_kwargs: False)
 
     window = MainWindow()
     try:
         window._status_timer.stop()
         window._prune_timer.stop()
         _wait_for_data(qapp, window)
+        assert not window._data_load_error
+        assert window._accounts == accounts
         assert window._home_page.btn_launch_all.isEnabled() is True
 
         window._cfg["client_path"] = ""
         window._refresh_characters()
         _wait_for_data(qapp, window)
-
+        assert not window._data_load_error
+        assert window._accounts == accounts
         assert window._home_page.btn_launch_all.isEnabled() is False
         assert "Configure" in window._home_page.btn_launch_all.toolTip()
     finally:

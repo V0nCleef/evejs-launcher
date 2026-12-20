@@ -133,6 +133,8 @@ def test_terminal_ui_nested_loop_does_not_release_operation_early(qapp):
 @pytest.mark.parametrize("target", [None, "verified-docker-target"])
 @pytest.mark.parametrize("scoped", [False, True])
 def test_shared_mod_settings_use_the_launchers_persistent_source(qapp, tmp_path, monkeypatch, automatic, target, scoped):
+    from src.app import MainWindow
+    from src.core.db import Account, Character
     from src.ui import mod_coordinator
     from src.core.shared_settings_profile import (
         SharedSettingsSource, resolve_shared_profile_source, shared_profile_main_folder,
@@ -147,20 +149,25 @@ def test_shared_mod_settings_use_the_launchers_persistent_source(qapp, tmp_path,
     if automatic:
         resolve_shared_profile_source(tq, profiles.parent / "SharedSettings", None,
             account_id=11, character_id=90000001, evejs_root=str(root), target_identity=target)
-    owner = QMainWindow()
+    owner = MainWindow.__new__(MainWindow)
+    QMainWindow.__init__(owner)
     owner._cfg = {"evejs_root": str(root), "client_settings_mode": "shared",
         "shared_settings_folder": str(tmp_path / "obsolete"),
         "shared_settings_source": {} if automatic else source.as_dict(),
         "runtime_backend": "docker_compose" if target else "native"}
     owner._current_observed_docker_target_identity = lambda: target
+    owner._data_load_error = None
+    owner._data_selection = SimpleNamespace(target_identity=target or 'native:fixture', group_identity='data:fixture')
     storage_options = {}
     if scoped:
         from src.core.groups import installation_group_identity
         owner._cfg['active_installation_profile'] = 'default'
-        owner._data_selection = SimpleNamespace(target_identity=target or 'native:fixture', group_identity='data:fixture')
         storage_options = dict(storage_identity=installation_group_identity(owner._cfg, owner._data_selection),
                                storage_root=profiles.parent / 'SharedProfiles')
-    owner._accounts = [SimpleNamespace(username="account-a")]
+    owner._accounts = [
+        Account("account-a", 11, "0", False, [Character(90000001, "Visible Pilot")]),
+        Account("account-b", 12, "0", False, [Character(90000002, "Hidden Pilot")], hidden=True),
+    ]
     schema = {"schemaVersion": 1,
         "files": [{"id": "c", "base": "profile_settings", "path": "core_public__.yaml", "format": "yaml"}],
         "fields": [{"id": "on", "label": "Enabled", "type": "boolean", "default": False,
@@ -171,8 +178,12 @@ def test_shared_mod_settings_use_the_launchers_persistent_source(qapp, tmp_path,
     expected = shared_profile_main_folder(tq, source, evejs_root=str(root), target_identity=target, **storage_options)
     expected.mkdir(parents=True)
     monkeypatch.setattr(mod_coordinator, "PROFILES_ROOT", profiles)
-    monkeypatch.setattr("src.core.overview_patch.is_eve_client_running", lambda: False)
-    monkeypatch.setattr(mod_coordinator.QInputDialog, "getItem", lambda *args: ("account-a", True))
+
+    def choose(_parent, _title, _label, names, *_args):
+        assert names == ["account-a"]
+        return names[0], True
+
+    monkeypatch.setattr(mod_coordinator.QInputDialog, "getItem", choose)
     errors, contexts = [], []
     monkeypatch.setattr(mod_coordinator.QMessageBox, "warning", lambda *args: errors.append(args[-1]))
     monkeypatch.setattr(mod_coordinator.ModSettingsSession, "open", lambda context, *args, **kwargs: contexts.append(context))
@@ -182,4 +193,19 @@ def test_shared_mod_settings_use_the_launchers_persistent_source(qapp, tmp_path,
     assert not errors
     assert contexts[0].profile_settings_root == expected
     assert contexts[0].profile_settings_storage_root == expected
+
+    # A profile change while the chooser is open must still cancel the edit.
+    def switch_profile(*args):
+        choice = choose(*args)
+        owner._cfg["active_installation_profile"] = "different"
+        return choice
+
+    monkeypatch.setattr(mod_coordinator.QInputDialog, "getItem", switch_profile)
+    monkeypatch.setattr(mod_coordinator, "client_profiles_root",
+                        lambda *_args: pytest.fail("Looked up a different installation after the picker"))
+    coordinator.configure(mod)
+    assert len(contexts) == 1
+    assert errors == [mod_coordinator.translate_ui_phrase(
+        "The selected EveJS installation changed. Refresh Mods and try again."
+    )]
     owner.deleteLater()

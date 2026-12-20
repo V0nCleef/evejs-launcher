@@ -1270,7 +1270,7 @@ class MainWindow(QMainWindow):
         try:
             target = snapshot_target(self._cfg, self._docker_setup_draft() if self._docker_mode() else None)
             if IS_LINUX and target.docker:
-                raise ValueError("Linux Setup updates Native installations. For Docker on Linux, follow EveJS’s Docker update guide.")
+                raise ValueError("This ZIP updater handles Native installations. For Docker on Linux, follow EveJS’s Docker update guide.")
         except (OSError, ValueError, RuntimeError) as exc:
             QMessageBox.warning(self, title, str(exc))
             return
@@ -2144,6 +2144,11 @@ class MainWindow(QMainWindow):
             DockerLifecycleAction.START_MARKET, DockerLifecycleAction.RESTART_GAME,
             DockerLifecycleAction.RECREATE_GAME, DockerLifecycleAction.RECREATE_STACK,
         }
+        if startup_wait and captured_installations.get("installation_kind") == "living_universe":
+            # Never launch a new Compose roster export during a world check.
+            # The worker waits for any export that is already in flight.
+            self._lu_docker_roster_held = True
+            self._cancel_data_loads()
         if startup_wait:
             self._startup_started_ns = time.monotonic_ns()
             self._startup_delayed = False
@@ -2192,6 +2197,7 @@ class MainWindow(QMainWindow):
             self._attested_docker_target_identity = previous_attested_target
             self._attested_docker_container_id = previous_attested_container
             self._apply_runtime_snapshot(snapshot)
+            MainWindow._resume_lu_docker_roster(self)
             raise
         if launching_event is not None:
             self._announce_shipboard(launching_event)
@@ -2200,16 +2206,28 @@ class MainWindow(QMainWindow):
             self._announce_shipboard(stopping_event)
         return True
 
+    @staticmethod
+    def _cancel_stop_action(epochs):
+        return {
+            frozenset({"server"}): DockerLifecycleAction.STOP_GAME,
+            frozenset({"market"}): DockerLifecycleAction.STOP_MARKET,
+            frozenset({"server", "market"}): DockerLifecycleAction.STOP_ALL,
+        }.get(frozenset(role for role, _ in epochs))
+
     def _on_docker_startup_progress(self, worker: object, result: object) -> None:
+        waiting = getattr(result, "diagnostic_code", None) == "cancel_waiting_for_game"
         if (
             worker is not getattr(self, "_lifecycle_worker", None)
             or getattr(self, "_startup_started_ns", None) is None
-            or getattr(self, "_startup_cancelling", False)
+            or (getattr(self, "_startup_cancelling", False) and not waiting)
             or not getattr(result, "pending", False)
             or getattr(result, "action", None) is not self._docker_lifecycle_action
             or self._docker_lifecycle_generation != getattr(self, "_monitor_generation", 0)
             or self._docker_lifecycle_target != self._docker_target_identity()
         ):
+            return
+        if waiting:
+            self._waiting_for_lu_boot = True
             return
         self._startup_delayed |= getattr(result, "diagnostic_code", None) == "still_starting"
         snapshot = self._docker_cached_snapshot()
@@ -2227,9 +2245,12 @@ class MainWindow(QMainWindow):
         expected_action = getattr(self, "_docker_lifecycle_action", None)
         startup_tracked = getattr(self, "_startup_started_ns", None) is not None
         startup_cancelled = bool(getattr(result, "cancelled", False))
+        close_cancel = (startup_tracked and getattr(self, "_startup_cancelling", False)
+                        and self._docker_close_pending and self._close_in_progress)
         startup_observation = getattr(self, "_docker_startup_observation", None)
         self._docker_startup_observation = None
         if startup_tracked:
+            self._waiting_for_lu_boot = False
             self._startup_started_ns = None
             self._startup_delayed = False
             self._startup_cancelling = False
@@ -2256,6 +2277,20 @@ class MainWindow(QMainWindow):
         close_stop_result = (
             self._docker_close_pending and self._docker_close_stop_started
         )
+        if close_cancel:
+            # Never let a queued window close convert cancellation into an
+            # unqualified Stop All. Carry only the verified startup epochs.
+            if current and startup_cancelled and result.target_identity and result.startup_runtimes:
+                self._docker_cancel_close_binding = (result.target_identity, result.startup_runtimes)
+            else:
+                self._docker_cancel_close_binding = None
+                self._close_in_progress = self._docker_close_pending = False
+                self._docker_close_stop_started = self._docker_close_stop_succeeded = False
+                if current and startup_cancelled:
+                    QMessageBox.information(
+                        self, "Docker startup cancelled",
+                        "No new services were confirmed. Check the stack before closing the launcher.",
+                    )
         pending_mod_recreate = bool(
             expected_action in {DockerLifecycleAction.RECREATE_GAME, DockerLifecycleAction.RECREATE_STACK}
             and getattr(self, "_pending_docker_mod_plan", None) is not None
@@ -2455,7 +2490,6 @@ class MainWindow(QMainWindow):
             and current
             and result.succeeded
             and not game_runtime_observation_conflict
-            and not game_runtime_observation_conflict
         )
         if (
             completion_succeeded
@@ -2502,11 +2536,7 @@ class MainWindow(QMainWindow):
                 )
         if startup_cancelled and current and result.target_identity and result.startup_runtimes:
             if not getattr(self, "_close_in_progress", False):
-                stop_action = {
-                    frozenset({"server"}): DockerLifecycleAction.STOP_GAME,
-                    frozenset({"market"}): DockerLifecycleAction.STOP_MARKET,
-                    frozenset({"server", "market"}): DockerLifecycleAction.STOP_ALL,
-                }.get(frozenset(role for role, _ in result.startup_runtimes))
+                stop_action = self._cancel_stop_action(result.startup_runtimes)
                 if stop_action is not None:
                     prior_callback = getattr(self, "_lifecycle_after_thread_callback", None)
 
@@ -2802,6 +2832,7 @@ class MainWindow(QMainWindow):
         from .core.application_operations import update_active
         return (
             getattr(self, "_lifecycle_thread", None) is not None
+            or getattr(self, "_save_migration_worker", None) is not None
             or getattr(self, "_linux_maintenance_dialog", None) is not None
             or getattr(self, "_evejs_update_dialog", None) is not None
             or update_active(self)
@@ -3667,7 +3698,7 @@ class MainWindow(QMainWindow):
         if thread is not None:
             thread.deleteLater()
         if self._close_in_progress:
-            QTimer.singleShot(0, self.close)
+            QTimer.singleShot(0, self._resume_requested_close)
 
     def _begin_lifecycle_worker(
         self,
@@ -3803,6 +3834,7 @@ class MainWindow(QMainWindow):
                 self._release_unbound_mod_lifecycle_lease()
                 raise
         if not self._lifecycle_active():
+            MainWindow._resume_lu_docker_roster(self)
             for page_name in ("_mods_page", "_settings_page"):
                 set_lifecycle_busy = getattr(
                     getattr(self, page_name, None),
@@ -3831,9 +3863,9 @@ class MainWindow(QMainWindow):
             and getattr(self, "_docker_close_stop_started", False)
         ):
             if getattr(self, "_docker_close_stop_succeeded", False):
-                QTimer.singleShot(0, self.close)
+                QTimer.singleShot(0, self._resume_requested_close)
         elif getattr(self, "_close_in_progress", False) and self._docker_mode():
-            QTimer.singleShot(0, self.close)
+            QTimer.singleShot(0, self._resume_requested_close)
 
     def _create_installation_bar(self):
         from .ui.installation_coordinator import InstallationBar
@@ -4120,6 +4152,10 @@ class MainWindow(QMainWindow):
         return True
 
     def _on_native_startup_phase(self, token: object, phase: str) -> None:
+        if (phase == "cancel_waiting_for_game" and token is getattr(self, "_lifecycle_start_token", None)
+                and getattr(self, "_startup_cancelling", False)):
+            self._waiting_for_lu_boot = True
+            return
         if (
             token is getattr(self, "_lifecycle_start_token", None)
             and phase == "still_starting"
@@ -4139,6 +4175,7 @@ class MainWindow(QMainWindow):
         if role is not None and getattr(self._runtime_snapshot, role) is not ServiceState.STARTING:
             return False
         self._startup_cancelling = True
+        self._waiting_for_lu_boot = False
         worker.request_start_cancellation()
         if self._docker_mode():
             snapshot = self._docker_cached_snapshot()
@@ -4189,6 +4226,11 @@ class MainWindow(QMainWindow):
             (False, False),
         )
         cancelled = result.cancelled or getattr(self, "_startup_cancelling", False)
+        self._waiting_for_lu_boot = False
+        if getattr(result, "stop_unverified", False) is True:
+            # Keep the normal error path and both owned handles for a later stop.
+            cancelled = False
+            self._close_after_lifecycle = self._close_in_progress = False
         self._startup_started_ns = None
         self._startup_delayed = False
         self._startup_cancelling = False
@@ -4279,7 +4321,7 @@ class MainWindow(QMainWindow):
                 self._market_error = None
             elif result.market_error:
                 market_reachable = False
-                self._market_intent = ServiceState.STARTING
+                self._market_intent = None
                 self._market_error = result.market_error
 
         if start_game:
@@ -4295,7 +4337,7 @@ class MainWindow(QMainWindow):
                 self._server_error = result.mod_runtime_error
             elif result.game_error:
                 game_reachable = False
-                self._server_intent = ServiceState.STARTING
+                self._server_intent = None
                 self._server_error = result.game_error
 
         self._service_reachability = (game_reachable, market_reachable)
@@ -4322,7 +4364,9 @@ class MainWindow(QMainWindow):
                     succeeded=result.succeeded,
                 )
             )
-        diagnostics = [
+        # A failed pair check is attached to each requested service. Report
+        # that shared cause once and preserve any independent failures.
+        diagnostics = list(dict.fromkeys(
             message
             for message in (
                 result.market_error,
@@ -4330,7 +4374,7 @@ class MainWindow(QMainWindow):
                 result.mod_runtime_error,
             )
             if message
-        ]
+        ))
         if mod_attestation_failed:
             self._publish_mod_runtime_snapshot(None)
             self._lifecycle_after_thread_callback = None
@@ -4385,7 +4429,8 @@ class MainWindow(QMainWindow):
         else:
             if start_game:
                 self._publish_mod_runtime_snapshot(None)
-            log.error("Native service startup failed: %s", " | ".join(diagnostics))
+            log.error("Native service startup failed: %s", " | ".join(diagnostics),
+                      extra={"launcher_dialog_shown": True})
             QMessageBox.critical(
                 self,
                 getattr(self, "_lifecycle_error_title", "Service Startup Failed"),
@@ -5278,6 +5323,8 @@ class MainWindow(QMainWindow):
         continuation: Callable[[bool], None] | None = None,
     ) -> None:
         """Commit displayed mod state only after verified container recreation."""
+        from .core.runtime.docker_cli import redact_docker_diagnostic
+        from .core.runtime.docker_controller import DockerLifecycleResult
 
         plan = getattr(self, "_pending_docker_mod_plan", None)
         apply_result = getattr(self, "_pending_docker_mod_apply_result", None)
@@ -5432,13 +5479,23 @@ class MainWindow(QMainWindow):
                 "floor": time.monotonic_ns(), "auto_retry": True,
             }
             self.__dict__.setdefault("_docker_mod_quarantined_targets", {})[target] = time.monotonic_ns()
-        log.warning("Docker mod runtime unverified target=%s; Game left running; reason=%s", target, failure)
+        log.warning("Docker mod runtime unverified target=%s; reason=%s", target, failure)
+        status = "The Game server was left running. "
+        if (not succeeded and isinstance(result, DockerLifecycleResult) and not result.succeeded
+                and result.action in (DockerLifecycleAction.RECREATE_GAME, DockerLifecycleAction.RECREATE_STACK)):
+            if result.error:
+                # Keep the bounded worker diagnostic out of the log and Qt rich text.
+                detail = " ".join(redact_docker_diagnostic(result.error).split())
+                if detail:
+                    failure += "\n\n" + detail.replace("<", "‹").replace(">", "›")
+            if result.diagnostic_code == "container_exited":
+                status = ""
         self._publish_mod_runtime_snapshot(None)
         self._clear_pending_docker_mod_operation()
         self._release_mod_lifecycle_lease()
         QMessageBox.critical(
             self, "Docker Mod Verification Pending",
-            failure + "\n\nThe Game server was left running. Client launches requiring this mod state remain blocked. Retry verification, reapply Mods, or stop Game explicitly.",
+            failure + "\n\n" + status + "Client launches requiring this mod state remain blocked. Retry verification, reapply Mods, or stop Game explicitly.",
         )
         finish_continuation(False)
 
@@ -5915,6 +5972,13 @@ class MainWindow(QMainWindow):
         from .core import client_gate
         if getattr(self,"_client_gate",None) is not None or not self._cfg.get("evejs_root"):
             return False
+        # While an image change is being verified there is no stable client
+        # context yet. Give the same reason as the Docker launch controls.
+        if self._docker_mode() and (self._lifecycle_active()
+                or getattr(self, "_pending_docker_mod_observation_token", None) is not None):
+            _, reason = self._resolve_client_launch_context()
+            self._docker_unavailable(reason)
+            return False
         expected=client_gate.scope(self)
         def after_services():
             return client_gate.begin(self,expected,on_ready)
@@ -6227,7 +6291,7 @@ class MainWindow(QMainWindow):
         elif dialog is None and not self._close_in_progress:
             QMessageBox.warning(self, "EVE Client Overview Patch", outcome.message)
         if self._close_in_progress:
-            QTimer.singleShot(0, self.close)
+            QTimer.singleShot(0, self._resume_requested_close)
 
     @pyqtSlot(str)
     def _on_new_account_login(self, username: str) -> None:
@@ -6754,7 +6818,7 @@ class MainWindow(QMainWindow):
         self._clear_docker_character_creation()
         if not current or request is None or closing:
             if closing:
-                QTimer.singleShot(0, self.close)
+                QTimer.singleShot(0, self._resume_requested_close)
             return
 
         dialog = self._new_character_dialog
@@ -6942,7 +7006,7 @@ class MainWindow(QMainWindow):
             self._character_creation_restart_market = False
             self._character_creation_restart_mode = None
             if self._close_in_progress:
-                QTimer.singleShot(0, self.close)
+                QTimer.singleShot(0, self._resume_requested_close)
                 return
             message = translate_ui_phrase(pilot_context.CHECK)
             if getattr(outcome, "message", ""):
@@ -7040,7 +7104,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, "New Character", message)
 
         if self._close_in_progress:
-            QTimer.singleShot(0, self.close)
+            QTimer.singleShot(0, self._resume_requested_close)
 
     def _restart_services_after_character_creation(self) -> None:
         restart_game = self._character_creation_restart_game
@@ -7585,7 +7649,7 @@ class MainWindow(QMainWindow):
             self._character_deletion_restart_market = False
             self._character_deletion_restart_mode = None
             if self._close_in_progress:
-                QTimer.singleShot(0, self.close)
+                QTimer.singleShot(0, self._resume_requested_close)
                 return
             message = translate_ui_phrase(pilot_context.CHECK)
             if getattr(outcome, "message", ""):
@@ -7695,7 +7759,7 @@ class MainWindow(QMainWindow):
             )
 
         if self._close_in_progress:
-            QTimer.singleShot(0, self.close)
+            QTimer.singleShot(0, self._resume_requested_close)
 
     def _restart_services_after_character_deletion(self) -> None:
         restart_game = self._character_deletion_restart_game
@@ -8205,7 +8269,7 @@ class MainWindow(QMainWindow):
             else:
                 queue.item_finished(False)
         if self._close_in_progress:
-            QTimer.singleShot(0, self.close)
+            QTimer.singleShot(0, self._resume_requested_close)
 
     def _begin_client_window_readiness(
         self,
@@ -9029,8 +9093,14 @@ class MainWindow(QMainWindow):
             self._persist_character_visibility(updated)
         return hidden_ids | hidden_names
 
+    def _resume_lu_docker_roster(self) -> None:
+        if self.__dict__.pop("_lu_docker_roster_held", False) and not self._close_in_progress:
+            self._refresh_characters()
+
     def _refresh_characters(self) -> None:
         """Schedule one serialized account refresh outside the GUI thread."""
+        if self.__dict__.get("_lu_docker_roster_held"):
+            return
         if (self.__dict__.get("_save_migration_worker") is not None
                 or self.__dict__.get("_evejs_update_dialog") is not None):
             return
@@ -9278,12 +9348,14 @@ class MainWindow(QMainWindow):
         self._data_load_warning = ""
         cached = self.__dict__.get("_last_roster_token")
         token = failure.token
-        if (failure.code in {"export_timeout", "roster_timeout"}
+        if (failure.code in {"export_timeout", "roster_timeout", "mod_lifecycle_busy"}
                 and cached is not None and cached.settings_identity == token.settings_identity
                 and self._accounts and cached.target_identity == token.target_identity
                 and (not self._docker_mode() or (cached.target_identity is not None
                      and cached.target_identity == self._current_observed_docker_target_identity()))):
-            self._data_load_error = "Character refresh timed out. Showing the last loaded roster."
+            reason = ("Character refresh paused while mod preparation is in progress."
+                      if failure.code == "mod_lifecycle_busy" else "Character refresh timed out.")
+            self._data_load_error = reason + " Showing the last loaded roster."
         else:
             self._last_roster_token = None
             self._data_load_error = failure.message or "Character data could not be loaded."
@@ -9312,7 +9384,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         """Load selected-character detail through the current runtime source."""
         selection = self._data_selection
-        if self._close_in_progress or selection is None:
+        if self._close_in_progress or selection is None or self.__dict__.get("_lu_docker_roster_held"):
             return
         token = self._new_data_token(
             target_identity=selection.target_identity,
@@ -9466,7 +9538,7 @@ class MainWindow(QMainWindow):
 
     def _resume_close_after_data(self) -> None:
         if self._close_in_progress and not self._background_data_active():
-            QTimer.singleShot(0, self.close)
+            QTimer.singleShot(0, self._resume_requested_close)
 
     def _refresh_character_creation_availability(
         self,
@@ -10465,6 +10537,8 @@ class MainWindow(QMainWindow):
                 interval_ms=5_000,
                 monitor_generation=generation,
                 settings_identity=self._docker_monitor_settings_identity(),
+                missing_selection=(draft.evejs_root, draft.project_name)
+                if getattr(self, "editions", None) is not None else None,
             )
         else:
             from .core.host import IS_LINUX
@@ -10534,9 +10608,9 @@ class MainWindow(QMainWindow):
         elif self._service_monitor_start_pending and not self._close_in_progress:
             self._schedule_service_monitor_start()
         if self._close_in_progress and self._service_thread is not None:
-            QTimer.singleShot(0, self.close)
+            QTimer.singleShot(0, self._resume_requested_close)
         elif self._close_in_progress:
-            QTimer.singleShot(0, self.close)
+            QTimer.singleShot(0, self._resume_requested_close)
 
     def _stop_service_monitor(self) -> bool:
         """Stop the worker timer and report whether its thread has terminated."""
@@ -10653,7 +10727,9 @@ class MainWindow(QMainWindow):
 
     def _close_console_for_target_change(self) -> None:
         panel = getattr(self, "_console_panel", None)
-        if panel is not None and panel.isVisible():
+        # A launcher hidden to the tray still has an open child panel. Stop
+        # its file timer as well as a Docker stream before changing worlds.
+        if panel is not None and not panel.isHidden():
             panel.stop()
         else:
             self._stop_docker_log_stream()
@@ -10691,7 +10767,7 @@ class MainWindow(QMainWindow):
                 self._pending_docker_log_service = pending
                 QTimer.singleShot(0, self._start_pending_docker_log_stream)
         if self._close_in_progress:
-            QTimer.singleShot(0, self.close)
+            QTimer.singleShot(0, self._resume_requested_close)
 
     @pyqtSlot()
     def _start_pending_docker_log_stream(self) -> None:
@@ -11106,6 +11182,8 @@ class MainWindow(QMainWindow):
     def _settings_save_rejection(self, draft: dict) -> str | None:
         """Reject unsafe Native endpoint changes before Settings writes disk."""
         from .core.application_operations import update_active
+        if getattr(self, "_save_migration_worker", None) is not None:
+            return "Wait for the current save operation to finish before changing settings."
         if getattr(self, "_drone_recovery_request", None) is not None:
             return "Wait for the active operation to finish before recovering drone groups."
         if update_active(self):
@@ -11260,6 +11338,15 @@ class MainWindow(QMainWindow):
         )
         if (current_monitor != previous_monitor
                 or previous_profile != self._cfg.get("active_installation_profile")):
+            # A terminal error belongs to the old installation. Never drop a
+            # live process handle or an in-progress operation on a target change.
+            if previous_monitor[0] != "docker_compose":
+                for role in ("server", "market"):
+                    proc = getattr(self, f"_{role}_proc", None)
+                    if (getattr(self, f"_{role}_intent", None) is None
+                            and (proc is None or proc.poll() is not None)):
+                        setattr(self, f"_{role}_proc", None)
+                        setattr(self, f"_{role}_error", None)
             self._cancel_launch_queue()
             if hasattr(self, "_account_thread"):
                 self._cancel_data_loads()
@@ -11332,10 +11419,16 @@ class MainWindow(QMainWindow):
         if caption is not None and caption.isVisible():
             caption.reposition()
 
+    def _resume_requested_close(self) -> None:
+        # Worker failures can withdraw a close request before Qt dispatches
+        # this callback, including while a modal error message is visible.
+        if getattr(self, "_close_in_progress", False):
+            self.close()
+
     def _complete_deferred_close(self) -> None:
         """Request the final close only after its lifecycle worker is released."""
         if getattr(self, "_close_after_lifecycle", False):
-            QTimer.singleShot(0, self.close)
+            QTimer.singleShot(0, self._resume_requested_close)
 
     def _wait_for_client_exit(self, event) -> bool:
         """Keep ownership during close until requested client exits are observed."""
@@ -11348,7 +11441,7 @@ class MainWindow(QMainWindow):
             return False
         event.ignore()
         if time.monotonic() < deadline:
-            QTimer.singleShot(250, self.close)
+            QTimer.singleShot(250, self._resume_requested_close)
         else:
             self._close_clients_deadline = None
             self._close_in_progress = False
@@ -11506,7 +11599,20 @@ class MainWindow(QMainWindow):
                 self._docker_close_pending = True
                 self._docker_close_stop_started = True
                 self._docker_close_stop_succeeded = False
-                if self._begin_docker_lifecycle(DockerLifecycleAction.STOP_ALL):
+                binding = self.__dict__.pop("_docker_cancel_close_binding", None)
+                if binding is None:
+                    stopping = self._begin_docker_lifecycle(DockerLifecycleAction.STOP_ALL)
+                else:
+                    target, epochs = binding
+                    action = self._cancel_stop_action(epochs)
+                    stopping = (
+                        action is not None
+                        and self._current_observed_docker_target_identity() == target
+                        and self._begin_docker_lifecycle(
+                            action, expected_target_identity=target, expected_stop_runtimes=epochs,
+                        )
+                    )
+                if stopping:
                     event.ignore()
                     return
                 self._docker_close_pending = False

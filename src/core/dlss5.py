@@ -1,6 +1,7 @@
 """Per-profile runtime isolation for the optional EveJS DLSS5 client mod."""
 from __future__ import annotations
 
+from collections.abc import Callable
 import hashlib
 import json
 import os
@@ -9,6 +10,7 @@ import re
 import stat
 import subprocess
 import tempfile
+from time import sleep
 
 from . import platform as platform_api
 from .discovery import find_dlss5_launch_environment
@@ -1163,20 +1165,70 @@ def _find_ini_keys(
     return matches
 
 
-def _write_text_atomic(path: Path, text: str) -> None:
-    temporary_path: Path | None = None
+def _preference_identity(info: os.stat_result, *, directory: bool = False) -> tuple:
+    plain = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
+    if (not plain or not info.st_ino
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise OSError("Unsafe DLSS5 preference path.")
+    return info.st_dev, info.st_ino, getattr(info, "st_birthtime_ns", None)
+
+
+def _preference_version(path: Path) -> tuple | None:
     try:
-        descriptor, temporary_name = tempfile.mkstemp(
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-        )
-        temporary_path = Path(temporary_name)
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    return _preference_identity(info), info.st_mtime_ns, info.st_size, _sha256_file(path)
+
+
+def _retry_preference_write(operation: Callable[[], None]) -> None:
+    # Windows readers can briefly deny delete sharing on either file.
+    for delay in (0.025, 0.05, 0.1, 0.2, None):
+        try:
+            operation()
+            return
+        except OSError as error:
+            if delay is None or getattr(error, "winerror", None) not in {5, 32, 33}:
+                raise
+            sleep(delay)
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    parent = _preference_identity(path.parent.lstat(), directory=True)
+    original = _preference_version(path)
+    descriptor, temporary_name = tempfile.mkstemp(
+        dir=path.parent, prefix=f".{path.name}.", suffix=".tmp",
+    )
+    temporary_path = Path(temporary_name)
+    temporary_id = None
+
+    def still_owned() -> bool:
+        return (_preference_identity(path.parent.lstat(), directory=True) == parent
+                and _preference_identity(temporary_path.lstat()) == temporary_id)
+
+    def publish() -> None:
+        # A concurrent client may save preferences during a sharing violation.
+        if (not still_owned() or _sha256_file(temporary_path) != expected
+                or _preference_version(path) != original):
+            raise OSError("DLSS5 preferences changed while saving.")
+        os.replace(temporary_path, path)
+
+    def discard() -> None:
+        try:
+            if still_owned():
+                temporary_path.unlink()
+        except FileNotFoundError:
+            pass
+
+    try:
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
+            temporary_id = _preference_identity(os.fstat(handle.fileno()))
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary_path, path)
-    finally:
-        if temporary_path is not None and temporary_path.exists():
-            temporary_path.unlink()
+        expected = hashlib.sha256(text.encode("utf-8")).hexdigest().upper()
+        _retry_preference_write(publish)
+    except BaseException:
+        if temporary_id is not None:
+            _retry_preference_write(discard)
+        raise

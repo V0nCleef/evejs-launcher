@@ -343,7 +343,7 @@ class DockerExportDataSource:
                     "connect_only_stopped",
                     "Docker character data requires a running Server container in Connect-only mode.",
                 )
-            prefix = ("run", "--rm", "--no-deps", "-T")
+            prefix = self._offline_export_prefix()
         else:
             raise DataSourceError(
                 "container_busy",
@@ -370,6 +370,30 @@ class DockerExportDataSource:
             _EXPORT_COMMAND,
         )
         return command if char_id is None else (*command, str(char_id))
+
+    def _offline_export_prefix(self) -> tuple[str, ...]:
+        prefix = ("run", "--rm", "--no-deps", "-T")
+        if self.target.compose_file.name.casefold() != "compose.lu-public.json":
+            return prefix
+
+        # Compose run replaces CMD but inherits the Sandbox entrypoint. That
+        # supervisor accepts only "server" and owns Game's settings journal.
+        # A read-only query needs the image's original entrypoint, including
+        # its version and recovery guards, without entering the Game wrapper.
+        from .. import lu_docker_sandbox
+        from ..lu_docker_update import _existing_world
+        root = self.target.project_directory
+        try:
+            if _existing_world(root).target != self.target:
+                raise ValueError("Unexpected LU project or Compose overrides.")
+            if lu_docker_sandbox.profile(root) is None:
+                return prefix
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+            raise DataSourceError(
+                "unsupported_layout",
+                "The stopped LU Docker project could not be verified. Check its Sandbox settings and last clean shutdown.",
+            ) from None
+        return (*prefix, "--pull", "never", "--entrypoint", "/app/docker/entrypoint.sh")
 
     def _assert_allowlisted(
         self,

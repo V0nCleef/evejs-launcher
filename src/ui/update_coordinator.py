@@ -229,7 +229,7 @@ def _on_update_checker_finished(self) -> None:
         if checker.isRunning()
     ]
     if self._close_in_progress:
-        QTimer.singleShot(0, self.close)
+        QTimer.singleShot(0, self._resume_requested_close)
 
 
 def _on_update_up_to_date(self, version: str = "") -> None:

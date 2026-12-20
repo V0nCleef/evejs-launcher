@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import QApplication, QMainWindow, QMessageBox
 from src import app as app_module
 from src import config
 from src.app import MainWindow
+from src.core import character_order, groups
 from src.core.db import Account, Character
 from src.core.process_tracker import ProcessTracker
 from src.core.runtime.portraits import (
@@ -325,11 +326,18 @@ def test_main_window_close_cancels_portrait_without_gui_thread_wait(
     started = threading.Event()
     release = threading.Event()
     created_loaders: list[PortraitLoader] = []
+    root = tmp_path / "runtime"
+    root.mkdir()
+    monkeypatch.setattr(groups, "GROUPS_FILE", tmp_path / "groups.json")
+    monkeypatch.setattr(character_order, "ORDER_FILE", tmp_path / "character-order.json")
     cfg = deepcopy(config.DEFAULT_CONFIG)
     cfg.update(
         {
-            "evejs_root": str(tmp_path / "runtime"),
+            "evejs_root": str(root),
             "client_path": "",
+            "audio_music_enabled": False,
+            "audio_voice_enabled": False,
+            "audio_sound_effects_enabled": False,
             "hide_test_characters": False,
             "update_auto_check": False,
             "update_check_interval_hours": 0,
@@ -368,6 +376,8 @@ def test_main_window_close_cancels_portrait_without_gui_thread_wait(
         # Readiness includes asynchronous account loading and thread scheduling;
         # only close() below has the strict responsiveness requirement.
         _wait_until(qapp, started.is_set, timeout_ms=10_000)
+        assert not window._data_load_error
+        assert window._accounts == [_account()]
         assert window._characters_page.portrait_loads_active() is True
 
         before = time.monotonic()

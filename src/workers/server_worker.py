@@ -6,6 +6,7 @@ the only owner of process handles and all widget updates.
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -72,6 +73,7 @@ class ServiceStartResult:
     mod_runtime_error: str | None = None
     market_preflight: server_launcher.NativeMarketDatabaseResult | None = None
     cancelled: bool = False
+    stop_unverified: bool = False
 
     @property
     def succeeded(self) -> bool:
@@ -155,6 +157,8 @@ class ServiceStartWorker(QObject):
         self._market_preflight_fn = market_preflight_fn
         self._existing_market_process = existing_market_process
         self._check_lu_pair = check_lu_pair
+        self.changes_market = bool(check_lu_pair and start_market)
+        self.monitor_closed: threading.Event | None = None
         self._native_selection = native_selection
         self._market_preflight_result: server_launcher.NativeMarketDatabaseResult | None = None
         self._start_game_fn = start_game_fn or server_launcher.start_game_server
@@ -163,6 +167,7 @@ class ServiceStartWorker(QObject):
         self._sleep = sleep_fn
         self._clock = clock_fn
         self._cancel_requested = threading.Event()
+        self._stop_unverified = False
 
     def request_start_cancellation(self) -> None:
         """Ask the worker to hand its owned processes to normal shutdown."""
@@ -198,7 +203,12 @@ class ServiceStartWorker(QObject):
     ) -> tuple[bool, str | None]:
         still_starting_at = self._clock() + timeout_sec
         delayed_reported = False
-        while not self._cancel_requested.is_set():
+        # LU seeds the simulation before it accepts logins. A signal in the
+        # middle of that work closes GameStore while LU is still saving.
+        # Keep ownership until this Game can greet us or exits on its own.
+        protect_boot = self._check_lu_pair and role == "game"
+        cancellation_deadline = None
+        while protect_boot or not self._cancel_requested.is_set():
             return_code = process.poll()
             if return_code is not None:
                 return False, f"{service_name} exited before readiness (code {return_code})."
@@ -211,8 +221,21 @@ class ServiceStartWorker(QObject):
                     ready = native_market_ready(pid=process.pid)
             except (OSError, ValueError):
                 ready = False
-            if ready and process.poll() is None and not self._cancel_requested.is_set():
-                return True, None
+            if ready and process.poll() is None:
+                return not self._cancel_requested.is_set(), None
+            if protect_boot and self._cancel_requested.is_set():
+                if cancellation_deadline is None:
+                    cancellation_deadline = self._clock() + 600.0
+                    self.phase_changed.emit(role, "cancel_waiting_for_game")
+                if self._clock() >= cancellation_deadline:
+                    self._stop_unverified = True
+                    return False, (
+                        "Living Universe has not finished starting. Game and Market were left running "
+                        "to protect the save. Check the Game console and choose Stop Stack when Game is ready."
+                    )
+                # The cancellation Event is already set. Waiting on it would spin.
+                self._sleep(max(0.25, self._poll_interval_sec))
+                continue
             if not delayed_reported and self._clock() >= still_starting_at:
                 self.phase_changed.emit(role, "still_starting")
                 delayed_reported = True
@@ -257,6 +280,10 @@ class ServiceStartWorker(QObject):
     @pyqtSlot()
     def run(self) -> None:
         """Run Market → Game startup and emit one terminal result."""
+        with ExitStack() as review:
+            self._run_sequence(review)
+
+    def _run_sequence(self, review: ExitStack) -> None:
         market_process: ManagedProcess | None = None
         game_process: ManagedProcess | None = None
         market_ready = False
@@ -271,6 +298,8 @@ class ServiceStartWorker(QObject):
                 from ..core.mod_preload_review import require_lu_market_isolation
                 require_lu_market_isolation(self._evejs_root)
         try:
+            if self.monitor_closed is not None and not self.monitor_closed.wait(10):
+                raise ValueError("LU Monitor is still closing. Wait for it to close, then start again.")
             require_selection()
             require_completed_evejs_setup(Path(self._evejs_root))
         except (EveJSSetupRequired, ValueError) as exc:
@@ -297,7 +326,17 @@ class ServiceStartWorker(QObject):
 
         pair = None
         if self._check_lu_pair and (self._start_market or self._start_game):
-            from ..core.lu_playthrough_gate import before_market, check_native
+            from ..core.db import roster_lock
+            from ..core.lu_playthrough_gate import _GAME, before_market, check_native
+            # A status change queues a pilot refresh even on Start Market.
+            # Drain a running reader first, then defer new ones until the
+            # last stopped-store check. Do not write a dummy WAL transaction.
+            lock = roster_lock(Path(self._evejs_root) / _GAME)
+            while not lock.acquire(timeout=0.1):
+                if self._cancel_requested.is_set():
+                    self.completed.emit(self._result(market_process=self._existing_market_process))
+                    return
+            review.callback(lock.release)
             try:
                 pair = check_native(self._evejs_root, cancelled=self._cancel_requested.is_set, market_owned=(
                     not self._start_market and self._existing_market_process is not None))
@@ -391,7 +430,12 @@ class ServiceStartWorker(QObject):
                 if pair is not None:
                     pair = before_market(self._evejs_root, pair)
                 require_selection()
+                if self._cancel_requested.is_set():
+                    self.completed.emit(self._result())
+                    return
                 market_process = self._start_market_fn(self._evejs_root)
+                if not self._start_game:
+                    review.close()
             except Exception as exc:  # noqa: BLE001 - propagated as UI state
                 market_error = f"Unable to start Market service: {exc}"
                 if not (
@@ -461,7 +505,11 @@ class ServiceStartWorker(QObject):
                         raise ValueError("The selected Living Universe Market is no longer ready.")
                     check_native(self._evejs_root, previous=pair, market_owned=True)
                 require_selection()
+                if self._cancel_requested.is_set():
+                    self.completed.emit(self._result(market_process=market_process))
+                    return
                 game_process = self._start_game_fn(self._evejs_root, mode=self._mode)
+                review.close()
             except Exception as exc:  # noqa: BLE001 - propagated as UI state
                 self.completed.emit(
                     self._result(
@@ -524,6 +572,7 @@ class ServiceStartWorker(QObject):
         return ServiceStartResult(
             market_preflight=self._market_preflight_result,
             cancelled=self._cancel_requested.is_set(),
+            stop_unverified=self._stop_unverified,
             **values,
         )
 
@@ -551,6 +600,8 @@ class ServiceStopWorker(QObject):
         super().__init__(parent)
         self._game_process = game_process
         self._market_process = market_process
+        self.changes_market = market_process is not None
+        self.monitor_closed: threading.Event | None = None
         # EveJS currently permits seven sequential 10-second hooks, then a
         # 10-second persistence-worker drain and a 1-second close, before final
         # flush/release overhead.  Two minutes covers that full server bound;
@@ -599,6 +650,9 @@ class ServiceStopWorker(QObject):
 
     @staticmethod
     def _default_graceful_game_stop(process: ManagedProcess) -> bool:
+        if isinstance(getattr(process, "game_console_input", None), Path):
+            from ..core.platform_win import request_game_console_input
+            return request_game_console_input(process)
         return request_graceful_server_shutdown(process.pid)
 
     def _request_terminate(self, process: ManagedProcess) -> bool:
@@ -759,6 +813,11 @@ class ServiceStopWorker(QObject):
     @pyqtSlot()
     def run(self) -> None:
         """Stop Game before Market and emit one terminal result."""
+        if self.monitor_closed is not None and not self.monitor_closed.wait(10):
+            self.completed.emit(ServiceStopResult(
+                game_stopped=self._game_process is None, market_stopped=False,
+                market_error="LU Monitor is still closing. Wait for it to close, then stop again."))
+            return
         game_stopped, game_error = self._stop_process(
             self._game_process,
             self._graceful_game_stop,
@@ -768,11 +827,18 @@ class ServiceStopWorker(QObject):
                 "Game service stopped without verified graceful cleanup; "
                 "persisted state may be incomplete."
             ),
-            allow_force_kill=self._allow_force_game_kill,
+            allow_force_kill=(self._allow_force_game_kill
+                              and not isinstance(getattr(self._game_process, "game_console_input", None), Path)
+                              and getattr(self._game_process, "shared_store_game", False) is not True),
         )
         code, controlled = None, False
         market = self._market_process
-        if (isinstance(getattr(market, "stock_market_image", None), Path)
+        if not game_stopped and market is not None:
+            # Game may still be flushing its last market events. Keep both
+            # process handles for a retry, even if a force request failed.
+            market_stopped = False
+            market_error = "Market was left running until Game finishes saving. Wait for Game to stop and try again."
+        elif (isinstance(getattr(market, "stock_market_image", None), Path)
                 and not hasattr(market, "lu_market_console")
                 and getattr(market, "linux_lu_market", False) is not True):
             from ..core.stock_market_stop import stop_stock

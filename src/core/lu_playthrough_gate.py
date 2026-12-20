@@ -1,5 +1,7 @@
 """Local, read-only qualification before launching a previously registered LU world."""
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, ExitStack
+from contextvars import ContextVar
+import logging
 from dataclasses import dataclass, field
 from . import lu_game_snapshot as offline
 from hashlib import sha256
@@ -9,6 +11,7 @@ from pathlib import Path
 import sqlite3
 import stat
 import tomllib
+from time import time
 
 from .lu_economy_evidence import verify_economy
 
@@ -22,6 +25,10 @@ _MISSING = ("Cannot verify this Living Universe Game and Market pair. Keep both 
             "companion files. Check the selected installation while both services are stopped.")
 _HOLD = ("This Living Universe world may still run first-start market cleanup. "
          "V3 stock could be lost. Game start is paused. Keep this world and its Market together.")
+_IN_USE = ("Game still has an active save session for this Living Universe world. "
+           "Stop Game and wait for its save session to close before starting again. Keep both stores together.")
+_MARKET_IN_USE = ("Market still has an active save session for this Living Universe world. "
+                  "Stop Market and wait for its save session to close before starting again. Keep both stores together.")
 _TABLES = ("npc_runtime_scopes","npc_runtime_scope_contents","npc_state_documents","npc_state_values")
 
 
@@ -59,17 +66,53 @@ def _header(path):
 
 def _closed(path):
     before = _header(path)
-    for ext in ("-wal","-shm","-journal"):
-        side = path.with_name(path.name+ext)
-        try:
-            _need(_identity(side)[2]==0)
-        except FileNotFoundError:
-            pass
-    return before
+    files = tuple(Path(str(path)+suffix) for suffix in ("-wal", "-shm", "-journal"))
+    wal, shm, journal = markers = tuple(offline._maybe(f) for f in files)
+    _need(not (wal and wal[2] or journal and journal[2]))
+    if shm and shm[2]:
+        _need(wal is not None and shm[2] == 32768)
+        with offline._open(files[1], shm) as stream, path.open("rb") as database:
+            offline.check_idle_index(stream.read(100), database.read(100))
+    _need(before == _identity(path) and markers == tuple(offline._maybe(f) for f in files))
+    return before + (markers,)
+
+
+def _clean_fingerprint(path, poll):
+    """Bind the stopped Market contents without duplicating a multi-GB database."""
+    poll()
+    closed = _closed(path)
+    folders = offline._parents(path)
+    hashes = []
+    for ext in ("", "-wal", "-shm", "-journal"):
+        member = Path(str(path) + ext)
+        stamp = offline._maybe(member)
+        if stamp is None:
+            hashes.append(None)
+        else:
+            with offline._open(member, stamp) as source:
+                hashes.append(offline._stream(source, stamp, None, poll))
+    _need(_closed(path) == closed and folders == offline._parents(path))
+    return closed + ((folders, tuple(hashes)),)
+
+
+def _policy_tables(db, required):
+    # Only ordinary tables named by the launcher are eligible for integrity
+    # checks. Older worlds need not have the lease or event tables.
+    optional = ("_persistence_owners",)
+    if required != _TABLES:
+        optional += ("market_orders", "market_order_events", "price_history")
+    tables = []
+    for name in (*required, *optional):
+        rows = db.execute("SELECT type,sql FROM main.sqlite_schema WHERE name=? LIMIT 2", (name,)).fetchall()
+        if not rows and name in optional:
+            continue
+        _need(len(rows) == 1 and rows[0][0] == "table" and rows[0][1].lstrip().upper().startswith("CREATE TABLE "))
+        tables.append(name)
+    return tuple(tables)
 
 
 @contextmanager
-def _read(path, required, *, private=None):
+def _read(path, required, *, private=None, poll=None):
     if private is None:
         initial = _closed(path)
     if required == _TABLES:
@@ -88,29 +131,39 @@ def _read(path, required, *, private=None):
         if sqlite3.sqlite_version_info >= (3,42):
             db.execute("PRAGMA trusted_schema=OFF")
         db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 2*1024*1024)
+        identity = 0x45564744 if required == _TABLES else 0
         if private is not None:
             page_size, committed, poll = private
-            for name in required:
-                (ddl,), = db.execute("SELECT sql FROM main.sqlite_schema WHERE type='table' AND name=? LIMIT 2",(name,))
-                _need(ddl.lstrip().upper().startswith("CREATE TABLE "))
-            offline.verify_private(db,path,page_size,committed,required,poll,
-                                   app_id=0x45564744 if required == _TABLES else 0)
-            remaining = 2000
-            def progress():
-                nonlocal remaining
-                remaining -= 1
-                poll()
-                return int(remaining <= 0)
-            db.set_progress_handler(progress,10000)
+        elif poll is None:
+            poll = offline.budget(None)
+        db.set_progress_handler(lambda: poll() or 0, 10000)
+        tables = _policy_tables(db, required)
+        if private is not None:
+            offline.verify_private(db, path, page_size, committed, tables, poll, app_id=identity)
         else:
-            db.set_progress_handler(lambda:1, 20000000)
+            _need(db.execute("PRAGMA application_id").fetchone() == (identity,))
+            for table in tables:
+                poll()
+                _need(db.execute("PRAGMA quick_check('" + table + "')").fetchone() == ("ok",))
+        remaining = 2000
+
+        def progress():
+            nonlocal remaining
+            remaining -= 1
+            poll()
+            return int(remaining <= 0)
+
+        db.set_progress_handler(progress, 10000)
+        allowed = (*required, "sqlite_master", "_persistence_owners")
         db.set_authorizer(lambda op,table,col,schema,via:
             sqlite3.SQLITE_OK if via is None and (op==sqlite3.SQLITE_SELECT or (
-                op==sqlite3.SQLITE_READ and schema=="main" and table in (*required,"sqlite_master")))
+                op==sqlite3.SQLITE_READ and schema=="main" and table in allowed))
             else sqlite3.SQLITE_DENY)
-        for name in required:
-            (ddl,), = db.execute("SELECT sql FROM main.sqlite_schema WHERE type='table' AND name=? LIMIT 2",(name,))
-            _need(ddl.lstrip().upper().startswith("CREATE TABLE "))
+        # Inspect the committed owner record, including releases in the WAL.
+        if "_persistence_owners" in tables:
+            if db.execute("SELECT active FROM main._persistence_owners "
+                          "WHERE active=1 AND lease_expires_at>? LIMIT 1", (int(time()*1000),)).fetchone():
+                raise ValueError(_IN_USE if required == _TABLES else _MARKET_IN_USE)
         yield db
     if private is None:
         _need(initial == _closed(path))
@@ -124,8 +177,8 @@ def _unique(items):
     return result
 
 
-def _seed(book, private=None):
-    with _read(book, ("manifest","seed_stock","seed_buy_orders"), private=private) as db:
+def _seed(book, private=None, *, poll=None):
+    with _read(book, ("manifest","seed_stock","seed_buy_orders"), private=private, poll=poll) as db:
         rows=db.execute("""SELECT key,value FROM main.manifest WHERE key COLLATE BINARY IN
             ('seeder','selection_mode','manifest_json','npc_overlay_order_filter') LIMIT 5""")
         meta=_unique(rows)
@@ -168,7 +221,25 @@ def _prior_game(game):
     return bound
 
 
+_STAGE = ContextVar("lu_review_stage", default="configuration")
+
+
 def _verify(root, game_rel, market_rel, config, previous, market_owned, shared, cancelled=None):
+    with ExitStack() as review:
+        if config is not None:
+            if not market_owned:
+                _STAGE.set("Market file access")
+                book, _ = _plain(root, market_rel)
+                review.enter_context(offline.stopped_store(book))
+            if shared:
+                _STAGE.set("Game file access")
+                game, _ = _plain(root, game_rel)
+                review.enter_context(offline.stopped_store(game))
+        _STAGE.set("Market identity and seed")
+        return _verify_pair(root, game_rel, market_rel, config, previous, market_owned, shared, cancelled)
+
+
+def _verify_pair(root, game_rel, market_rel, config, previous, market_owned, shared, cancelled):
     book, book_stamp = _plain(root,market_rel)
     roots = (_identity(root,True)[:2],market_rel,config)
     _need(_header(book)[:2]==book_stamp[:2])
@@ -186,15 +257,21 @@ def _verify(root, game_rel, market_rel, config, previous, market_owned, shared, 
         # start, the same worker checked this file while stopped.
         other = bool(previous and previous.other_seed)
         signature = previous.seed_identity if previous else None
-    elif legacy:
+    elif legacy or (config is not None and (log := offline._maybe(Path(str(book)+"-wal"))) and log[2]):
         poll=offline.budget(cancelled)
         with offline.snapshot(book, poll, app_id=0) as (clone, family, page_size, committed):
             _need(family[1][0][:4]==book_stamp[:4])
             other, signature = _seed(clone,(page_size,committed,poll))
-        book_stamp += (family,)
+        book_stamp += ("snapshot", family)
     else:
-        other, signature = _seed(book)
-        _need(_identity(book)==book_stamp)
+        poll = offline.budget(cancelled)
+        poll.include_files(book_stamp[2], 0)
+        closed = _clean_fingerprint(book, poll)
+        _need(closed[:5] == book_stamp)
+        other, signature = _seed(book, poll=poll)
+        _need(_clean_fingerprint(book, poll) == closed)
+        book_stamp = closed
+    _STAGE.set("Game snapshot and economy")
     if legacy and shared and other:
         game, initial = _plain(root,game_rel)
         _need(initial[:2]!=book_stamp[:2])
@@ -225,8 +302,20 @@ def _verify(root, game_rel, market_rel, config, previous, market_owned, shared, 
         _need(previous is None or bound == previous.game)
         outcome = inspect(game)
     _need(initial==_plain(root,game_rel)[1] and _plain(root,market_rel)[1][:2]==book_stamp[:2])
-    _need(market_owned or _closed(book)==book_stamp)
+    _STAGE.set("Market stability")
+    if not market_owned:
+        if _private_market(book_stamp):
+            _need(tuple(offline._maybe(Path(str(book)+ext)) for ext in ("", "-wal", "-shm", "-journal"))
+                  == book_stamp[-1][1])
+        else:
+            _need(_closed(book) == book_stamp[:6])
     return Checked(roots,bound,book_stamp,other,outcome,signature,cancelled)
+
+
+def _private_market(stamp):
+    # A private copy binds the entire file family and its content hashes.
+    # A clean immutable read binds the family directly with no scratch copy.
+    return len(stamp) == 7 and stamp[-2] == "snapshot"
 
 
 def before_market(root, checked):
@@ -238,10 +327,29 @@ def before_market(root, checked):
 
 
 def _guard(operation):
+    marker = _STAGE.set("configuration")
     try:
         return operation()
+    except offline.StoreInUse:
+        name = "Game" if _STAGE.get().startswith("Game") else "Market"
+        raise ValueError(f"The Living Universe {name} database is open in another process or launcher task. "
+                         "Stop Game and Market, close any database viewer and try again. "
+                         "Keep all database files together.") from None
     except (OSError,ValueError,TypeError,AttributeError,RecursionError,OverflowError,sqlite3.Error) as error:
-        raise ValueError(_HOLD if error.args==(_HOLD,) else _MISSING) from None
+        # Keep the stage useful for support without disclosing paths or records.
+        logging.getLogger(__name__).warning("LU pair review stopped at %s (%s)", _STAGE.get(), type(error).__name__)
+        if error.args in ((_HOLD,), (_IN_USE,), (_MARKET_IN_USE,)):
+            raise ValueError(error.args[0]) from None
+        stage = _STAGE.get()
+        if stage.startswith("Market"):
+            hint = " Check the selected Market database and its -wal, -shm and -journal files. Do not delete them."
+        elif stage.startswith("Game"):
+            hint = " Check gamestore.sqlite and its -wal, -shm and -journal files. Do not delete them."
+        else:
+            hint = " Check the Market database location in the selected server configuration."
+        raise ValueError(_MISSING + hint) from None
+    finally:
+        _STAGE.reset(marker)
 
 
 def inspect_stopped_volume(root):
@@ -268,6 +376,7 @@ def check_native(root, *, previous=None, market_owned=False, cancelled=None):
         shared=version in SHARED_STORE_EVEJS_VERSIONS or os.path.lexists(root/_GAME)
         _need(shared or version is not None)
         result=_verify(root,Path(_GAME),selected,checked_cfg+(version,),previous,market_owned,shared,cancelled)
+        _STAGE.set("configuration recheck")
         _need(offline.read_config(path)==(checked_cfg,data) and installed_evejs_version(root)==version)
         _need(cancelled is None or not cancelled())
         return result
@@ -276,8 +385,6 @@ def check_native(root, *, previous=None, market_owned=False, cancelled=None):
 
 # A worker may refresh its own snapshot once, around the managed Windows sync.
 # No approval lives on the window, in user settings or across separate starts.
-from contextvars import ContextVar
-
 _PREPARATION = ContextVar("lu_market_preflight", default=None)
 _DEFAULT_BOOK = Path(_MARKET)/"data/generated/market.sqlite"
 _WRONG = ("Windows LU preparation must use this installation's configured "
@@ -316,11 +423,15 @@ def checked_preflight_uri(root, selected, original):
     if Path(root)!=state[0] or expected!=selected or original!=expected.resolve(strict=True).as_uri()+"?mode=ro":
         raise ValueError(_MISSING)
     before_market(root,state[1])
+    if _private_market(state[1].book):
+        # _seed already read the required manifest from the checked WAL
+        # snapshot. An immutable connection here would see stale main pages.
+        return None
     return original+"&immutable=1"
 
 
 def _topology(book, checked):
-    if checked.economy == "prior-layout" and len(checked.book) > 6:
+    if _private_market(checked.book):
         poll = offline.budget(checked.cancelled)
         with offline.snapshot(book, poll, app_id=0) as (clone, family, page_size, committed):
             _need(checked.book[-1] == family)
@@ -338,15 +449,35 @@ def _topology_read(book, private=None):
             _need(type(value.get(key)) is int and value[key]>0)
 
 
+def _same_game_after_build(before, after):
+    """The Windows Market build probes Game SQLite and can touch SHM's mtime.
+
+    Only the managed build gets this exception. Both reads independently
+    verified every page and the WAL. Keep all four content hashes, file IDs,
+    parent IDs, lengths, creation times and permissions bound.
+    """
+    if before == after:
+        return True
+    if len(before) != 6 or before[:5] != after[:5] or len(after) != 6:
+        return False
+    folders, markers, hashes = before[-1]
+    new_folders, current, new_hashes = after[-1]
+    if (folders != new_folders or hashes != new_hashes or markers[:2] != current[:2]
+            or markers[3:] != current[3:] or not markers[2] or not current[2]):
+        return False
+    left, right = markers[2], current[2]
+    return left[:3] == right[:3] and left[4:] == right[4:]
+
+
 def managed_sync_complete(root):
     state = _PREPARATION.get()
     if not state or state[0] != Path(root) or state[2]:
         raise ValueError(_MISSING)
     old = state[1]
-    fresh = check_native(root, previous=old)
-    # check_native binds config, folder, Game and exact Market file identity.
-    # Topology and the file mtime can move. The recorded seed may not change.
-    if (fresh.roots[1] != _DEFAULT_BOOK or fresh.seed_identity != old.seed_identity
+    fresh = check_native(root, cancelled=old.cancelled)
+    if (fresh.roots != old.roots or fresh.book[:2] != old.book[:2]
+            or not _same_game_after_build(old.game, fresh.game)
+            or fresh.roots[1] != _DEFAULT_BOOK or fresh.seed_identity != old.seed_identity
             or fresh.other_seed != old.other_seed or fresh.economy != old.economy):
         raise ValueError(_MISSING)
     _guard(lambda:_topology(Path(root)/_DEFAULT_BOOK,fresh))

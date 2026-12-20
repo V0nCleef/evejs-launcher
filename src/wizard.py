@@ -417,9 +417,11 @@ class _WizardPage(QWidget):
 class SetupWizard(QDialog):
     """Modal wizard shown when no EveJS root is configured."""
 
-    def __init__(self, parent: QWidget | None = None, *, lu_client_sources=()) -> None:
+    def __init__(self, parent: QWidget | None = None, *, lu_client_sources=(), registration_only=False) -> None:
         super().__init__(parent)
         self._lu_client_sources = lu_client_sources
+        self._registration_only = registration_only
+        self.registration_settings = None
         self.setObjectName("setupWizard")
         self.setWindowTitle("EveJS Launcher — Setup")
         self.resize(820, 720)
@@ -473,7 +475,7 @@ class SetupWizard(QDialog):
             "Welcome to EveJS Launcher",
             "This tool manages your local EveJS services and EVE clients.\n\n" +
             ("Choose a prepared Linux installation or an existing Docker Compose project. "
-             "Linux Setup can prepare a new installation from the next page."
+             "Set up Classic directly in this launcher on the next page."
              if IS_LINUX else
              "You will choose whether EveJS runs directly on Windows or through "
              "Docker Desktop. The launcher never switches this choice automatically."),
@@ -557,7 +559,7 @@ class SetupWizard(QDialog):
         ph.addWidget(browse)
         p1.content.addLayout(ph)
         if IS_LINUX:
-            setup_button = QPushButton('Install or prepare EveJS with Linux Setup…')
+            setup_button = QPushButton('Set up EveJS Classic…')
             setup_button.clicked.connect(self._open_linux_setup)
             p1.content.addWidget(setup_button)
 
@@ -1319,9 +1321,38 @@ class SetupWizard(QDialog):
 
     def _open_linux_setup(self) -> None:
         from .widgets.linux_maintenance_dialog import LinuxMaintenanceDialog
+        from .widgets.linux_classic_setup import ClassicSetupDialog
+        from .core.linux_installation import LinuxInstallation
+        choose = ClassicSetupDialog(self, docker=self._backend_combo.currentData() == 'docker_compose',
+                                    selected=self._client_input.text())
+        if not choose.exec():
+            choose.deleteLater()
+            return
+        request = choose.request
+        choose.deleteLater()
         dialog = LinuxMaintenanceDialog('', self)
+        dialog.setWindowTitle("Classic setup")
+        dialog.form.hide()
+        dialog.run_button.hide()
+        dialog.setup_mode.hide()
+        dialog.install_button.hide()
+        dialog.start_setup(request)
         dialog.exec()
+        complete = dialog.installed_request
         dialog.deleteLater()
+        if complete:
+            self._backend_combo.setCurrentIndex(self._backend_combo.findData(
+                "docker_compose" if request.docker else "native"))
+            self._path_input.setText(str(request.root))
+            try:
+                self._client_input.setText(str(LinuxInstallation.load(request.root).client))
+            except (OSError, ValueError) as exc:
+                self._path_status.setText(str(exc))
+                return
+            if request.docker:
+                self._compose_input.setText(str(request.root / "compose.yaml"))
+                self._project_input.setText(request.project)
+                self._policy_combo.setCurrentIndex(self._policy_combo.findData("managed"))
         self._on_path_changed(self._path_input.text())
 
     def _go_next(self) -> None:
@@ -1399,7 +1430,10 @@ class SetupWizard(QDialog):
             self._client_input.setText(str(resolved))
 
     def _save_and_accept(self) -> None:
-        cfg = load()
+        from .core.installation_profiles import WORLD_DEFAULTS
+        # A second installation is a draft. Writing it over the active row can
+        # overwrite the original profile or collide with another saved path.
+        cfg = dict(WORLD_DEFAULTS) if self._registration_only else load()
         cfg["evejs_root"] = self._evejs_root
         cfg["client_path"] = self._client_path
         if self._docker_mode():
@@ -1421,21 +1455,24 @@ class SetupWizard(QDialog):
         else:
             cfg["runtime_backend"] = "native"
         from .core.host import IS_LINUX
-        if IS_LINUX and not self._docker_mode():
-            from .core.linux_installation import imported_settings
-            cfg.update(imported_settings(self._evejs_root))
         from .core.edition_clients import reject_other_edition
         from .core.lu_authors import lu_source_registration
         from PyQt6.QtWidgets import QMessageBox
         try:
+            if IS_LINUX and not self._docker_mode():
+                from .core.linux_installation import imported_settings
+                cfg.update(imported_settings(self._evejs_root))
             if lu_source_registration(self._evejs_root):
                 raise ValueError("This is a Living Universe server. Choose Use existing LU setup in the Living Universe installer.")
             if cfg.get("client_path"):
                 reject_other_edition(load(), cfg["client_path"], False)
+            if self._registration_only:
+                self.registration_settings = cfg
+            else:
+                save(cfg)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "EveJS Classic setup", str(exc))
             return
-        save(cfg)
         self.accept()
 
     def reject(self) -> None:

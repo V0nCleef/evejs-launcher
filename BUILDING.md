@@ -29,12 +29,18 @@ Do not invoke PyInstaller directly for routine builds: that bypasses retention.
 Frozen release scripts stay historical; new release drivers must use the managed
 runner and keep their qualification/publication receipts outside its payload.
 
-# Build Launcher 1.0.85
+## Linux client data reader
+
+Before running `scripts/build_linux.sh`, place the unmodified [Python 3.10.11 Windows x64 embeddable distribution](https://www.python.org/ftp/python/3.10.11/python-3.10.11-embed-amd64.zip) in `.qa/runtime/python-3.10.11-embed-amd64.zip` at the source root. The build checks SHA-256 `608619f8619075629c9c69f361352a0da6ed7e62f83a0e19c63e0ea32eb7629d` and ships the complete archive with its license. A missing or changed archive blocks the build.
+
+Linux uses the player's Proton installation to run the EveJS server's data reader with this runtime in a temporary prefix. No external Linux setup package is required. Native server dependencies, game data and Docker images are separate inputs. Keep the launcher build and client records out of the game resource cache.
+
+## Windows build inputs
 
 Use Windows x64, CPython 3.12.14 and requirements-build.txt. The recorded builder
 used PyInstaller 6.21.0. In a fresh environment, install requirements-build.txt:
 
-    python -m PyInstaller build.spec --noconfirm --distpath dist --workpath build
+    build.bat
 
 Distribute the entire EveJS-Launcher-V1 folder: its executable and `_internal`.
 The build does not launch the application. Test against isolated settings.

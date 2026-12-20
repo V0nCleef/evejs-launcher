@@ -1,4 +1,4 @@
-"""Native Linux services for an installation already prepared by Linux Setup."""
+"""Native Linux services using the saved installation and client paths."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -82,11 +82,11 @@ def start_game(root: str, mode: str, *, mod_runtime_plan=None):
         import shutil
         selected = shutil.which("node", path=env.get("PATH", ""))
         if not selected or Path(selected).resolve() != installation.node:
-            raise LinuxSetupError("Linux Setup must select the same Node executable for validation and startup.")
+            raise LinuxSetupError("Use the same Node executable for validation and startup.")
         version = run_bounded([str(installation.node), "--version"], cwd=server, env=env, timeout=10)
         match = re.fullmatch(r"v26\.(\d+)\.(\d+)", version.strip())
         if not match or tuple(map(int, match.groups())) < (13, 1):
-            raise LinuxSetupError("Select Node.js 26.13.1 or later in the 26.x series in Linux Setup.")
+            raise LinuxSetupError("Use Node.js 26.13.1 or later in the 26.x series.")
     from .native_config_preflight import validate_native_server_config
     checked = validate_native_server_config(installation.root, env=env)
     if shared and not checked.supported:
@@ -117,6 +117,7 @@ def start_game(root: str, mode: str, *, mod_runtime_plan=None):
     offset = console.stat().st_size
     from .linux_supervisor import start_supervised_service
     process = start_supervised_service(command, cwd=server, env=env, log=console)
+    process.shared_store_game = shared
     if mod_runtime_plan is not None:
         status = get_native_mod_status_log(root)
         status.parent.mkdir(parents=True, exist_ok=True)

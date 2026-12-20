@@ -114,6 +114,15 @@ def docker_window(qapp: QApplication) -> MainWindow:
     window._service_monitor_start_pending = False
     window._service_monitor_restart_pending = False
     window._monitor_generation = 0
+    window._settings_generation = 0
+    window._client_gate = None
+    window._launch_queue = None
+    window._client_launch_thread = None
+    window._data_load_error = None
+    # This fixture constructs only the observer. Record the synchronous roster
+    # revocation without rendering the Home and Characters pages.
+    window._rendered_rosters = []
+    window._refresh_character_views = lambda: window._rendered_rosters.append(tuple(window._accounts))
     window._close_in_progress = False
     yield window
     assert window._service_thread is None
@@ -757,6 +766,7 @@ def test_docker_identity_change_publishes_clean_unknown_and_rejects_old_observat
         **_identity_fields(docker_window),
     )
     docker_window._data_load_error = "Old settings roster failure"
+    docker_window._accounts = [object()]
     docker_window._apply_runtime_snapshot = lambda snapshot: setattr(docker_window, "published", snapshot)
     docker_window._service_thread = None
     page_refreshes: list[tuple[str, str]] = []
@@ -810,6 +820,7 @@ def test_docker_identity_change_publishes_clean_unknown_and_rejects_old_observat
     )
     assert docker_window.published.monitor_generation == 8
     assert portrait_invalidations == ["portrait"]
+    assert docker_window._rendered_rosters == [()]
     assert queue_cancellations == ["queue"]
     assert page_refreshes == [
         ("mods", "C:/NewEveJS"),
@@ -972,8 +983,9 @@ def test_complete_connect_only_endpoints_use_one_context_for_profile_and_client(
         def is_account_running(_username: str) -> bool:
             return False
 
-        def add(self, username, character, process) -> None:
+        def add(self, username, character, process):
             events.append(("track", username, character, process.pid))
+            return SimpleNamespace(watch_first_window=False, character_id=None)
 
     class Process:
         pid = 4242
@@ -1107,7 +1119,10 @@ def test_captured_docker_context_is_rejected_after_generation_changes(
 def test_ready_docker_server_with_complete_endpoints_runs_launch_continuation(
     docker_window: MainWindow,
     policy: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    probes = []
+    monkeypatch.setattr("src.core.client_gate.require_client_endpoints_ready", probes.append)
     docker_window._cfg["docker_control_policy"] = policy
     docker_window._runtime_snapshot = RuntimeSnapshot(
         ServiceState.ONLINE,
@@ -1121,6 +1136,13 @@ def test_ready_docker_server_with_complete_endpoints_runs_launch_continuation(
     ready: list[str] = []
 
     assert docker_window._ensure_server_if_needed(lambda: ready.append("ready")) is True
+    assert ready == []
+    deadline = time.monotonic() + 5
+    while docker_window._client_gate is not None and time.monotonic() < deadline:
+        QApplication.processEvents()
+        time.sleep(0.005)
+    assert docker_window._client_gate is None
+    assert len(probes) == 1 and probes[0].target_identity == "docker:fixture-target"
     assert ready == ["ready"]
 
 

@@ -301,6 +301,7 @@ def test_prune_repairs_card_and_detail_after_an_earlier_status_read(
         assert tracker.running_count == 0
 
         window = MainWindow.__new__(MainWindow)
+        QMainWindow.__init__(window)
         window._tracker = tracker
         window._characters_page = page
         events: list[str] = []
@@ -316,6 +317,7 @@ def test_prune_repairs_card_and_detail_after_an_earlier_status_read(
 
         window._prune_and_update()
 
+        window.deleteLater()
         assert events == ["views", "status", "queued reload"]
         assert card._launch_btn.text() == "LAUNCH"
         assert card._launch_btn.isEnabled()

@@ -225,6 +225,26 @@ _LINK_TEXT = {
         "ja": "設定済みの Linux 環境と .evejs-linux.conf を確認し、フォルダーを選び直してください。",
         "ko": "설정된 Linux 설치 폴더와 .evejs-linux.conf 파일을 확인한 후 폴더를 다시 선택하세요."
     },
+    "luRecord": {
+        "en": "This folder has no matching setup record from the launcher, the LU installer or LU's update tool. Choose a completed installation or install a new world. Your files were left alone.",
+        "de": "Dieser Living Universe-Ordner hat keinen passenden Nachweis des Launchers, des LU-Installers oder des LU-Update-Werkzeugs. Der Launcher kann ihn daher nicht prüfen und verknüpft ihn nicht. Deine Dateien wurden nicht geändert. Richte mit „Living Universe installieren“ eine Welt ein, die der Launcher prüfen kann.",
+        "nl": "Deze Living Universe-map heeft geen passend bewijs van de launcher, de LU-installer of de LU-updatetool. De launcher kan de map daarom niet controleren en koppelt haar niet. Je bestanden zijn niet gewijzigd. Gebruik Living Universe installeren om een wereld te maken die de launcher kan controleren.",
+        "fr": "Ce dossier Living Universe n’a aucun enregistrement correspondant du launcher, de l’installateur LU ou de l’outil de mise à jour LU. Le launcher ne peut donc pas le vérifier et ne le liera pas. Vos fichiers n’ont pas été modifiés. Utilisez Installer Living Universe pour créer un monde que le launcher peut vérifier.",
+        "ru": "В этой папке Living Universe нет подходящей записи от лаунчера, установщика LU или средства обновления LU, поэтому лаунчер не может её проверить и не подключит её. Ваши файлы не изменены. Используйте «Установить Living Universe», чтобы создать мир, который лаунчер сможет проверить.",
+        "zh_CN": "此 Living Universe 文件夹没有来自启动器、LU 安装程序或 LU 更新工具的匹配记录，因此启动器无法验证，也不会链接它。你的文件未被更改。请使用“安装 Living Universe”创建一个启动器可以验证的世界。",
+        "ja": "この Living Universe フォルダーには、ランチャー、LU インストーラー、または LU 更新ツールによる一致する記録がありません。そのためランチャーは検証できず、リンクしません。ファイルは変更されていません。「Living Universe をインストール」で、ランチャーが検証できるワールドを作成してください。",
+        "ko": "이 Living Universe 폴더에는 런처, LU 설치 프로그램 또는 LU 업데이트 도구가 남긴 일치하는 기록이 없어 런처가 확인할 수 없으며 연결하지 않습니다. 파일은 변경되지 않았습니다. Living Universe 설치를 사용해 런처가 확인할 수 있는 월드를 만드세요."
+    },
+    "luFiles": {
+        "en": "LU’s update record doesn’t match {path}. Check the selected server folder and its backup. Your files were left alone.",
+        "de": "Dieser Living Universe-Ordner wurde vom LU-Update-Werkzeug erfasst, aber eine Datei passt nicht mehr dazu: {path}. Der Launcher verknüpft ihn nicht. Deine Dateien wurden nicht geändert. Repariere den Ordner mit dem LU-Update-Werkzeug und versuche es erneut.",
+        "nl": "Deze Living Universe-map is vastgelegd door de LU-updatetool, maar een bestand komt daar niet meer mee overeen: {path}. De launcher koppelt de map niet. Je bestanden zijn niet gewijzigd. Herstel de map met de LU-updatetool en probeer het opnieuw.",
+        "fr": "Ce dossier Living Universe a été enregistré par l’outil de mise à jour LU, mais un fichier ne correspond plus : {path}. Le launcher ne le liera pas. Vos fichiers n’ont pas été modifiés. Réparez le dossier avec l’outil de mise à jour LU, puis réessayez.",
+        "ru": "Эта папка Living Universe записана средством обновления LU, но файл больше не совпадает с записью: {path}. Лаунчер не подключит её. Ваши файлы не изменены. Восстановите папку средством обновления LU и повторите попытку.",
+        "zh_CN": "此 Living Universe 文件夹由 LU 更新工具记录，但有一个文件已与记录不符：{path}。启动器不会链接它。你的文件未被更改。请用 LU 更新工具修复该文件夹后重试。",
+        "ja": "この Living Universe フォルダーは LU 更新ツールで記録されていますが、記録と一致しないファイルがあります: {path}。ランチャーはリンクしません。ファイルは変更されていません。LU 更新ツールでフォルダーを修復してから再試行してください。",
+        "ko": "이 Living Universe 폴더는 LU 업데이트 도구로 기록되었지만 기록과 일치하지 않는 파일이 있습니다: {path}. 런처는 연결하지 않습니다. 파일은 변경되지 않았습니다. LU 업데이트 도구로 폴더를 복구한 후 다시 시도하세요."
+    },
     "pair": {
         "en": "Game and Market could not be verified together. Keep both stores and all companion files. Choose a complete Native world.",
         "de": "Game und Market konnten nicht gemeinsam geprüft werden. Bewahre beide Datenbanken mit allen Begleitdateien auf und wähle eine vollständige Native-Welt.",
@@ -366,11 +386,20 @@ class LinkLine(str):
 
 def link_feedback(error, fallback="invalid"):
     """Translate only known launcher diagnostics. Never display arbitrary exception data."""
+    from .lu_direct_record import RecordError
+    for cause in (error, getattr(error, "__cause__", None)):
+        if isinstance(cause, RecordError):
+            if cause.changed_path:
+                return LinkLine("luFiles", path=cause.changed_path[:200])
+            return LinkLine("luRecord")
     if isinstance(error, ValueError) and len(error.args) == 1:
         item = error.args[0]
         if isinstance(item, LinkLine):
             return item.current()
         if type(item) is str:
+            if item.removeprefix("This LU installation is not ready: ").startswith(
+                    "This release needs a verified Living Universe Linux setup."):
+                return LinkLine("luRecord")
             if item == 'Choose the EVE client already configured for this LU installation.':
                 return LinkLine("clientNeeded")
             if item == 'Select the client recorded in this Linux installation’s .evejs-linux.conf.':

@@ -26,7 +26,10 @@ try {
   if (typedWallet) sql += ", w.balance_cents / 100.0 AS authoritativeBalance";
   if (hasWallet) sql += ", json_extract(w.json,'$.balance') AS authoritativeBalance";
   sql += ' FROM characters c';
-  if (typedWallet) sql += " LEFT JOIN character_wallets w ON w.legacy_key = 'character:' || c.key";
+  if (typedWallet) {
+    const hasKey = db.pragma('table_info(character_wallets)').some(column => column.name === 'legacy_key');
+    sql += " LEFT JOIN character_wallets w ON " + (hasKey ? "w.legacy_key = 'character:' || c.key" : "w.character_id = c.key");
+  }
   if (hasWallet) sql += " LEFT JOIN walletAuthorityState w ON w.key = 'character:' || c.key";
   if (id !== undefined) sql += ' WHERE c.key = ?';
   sql += ' LIMIT 10001';

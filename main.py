@@ -296,7 +296,10 @@ def _run_ui(
         return 1
 
     # ── First-run setup wizard ────────────────────────────────────────
-    if first_run_setup and not cfg.get("evejs_root") and linux_startup is None:
+    # Orbit normally opens the chooser. Its wizard diagnostic still needs the
+    # actual first-run dialog and its normal teardown, in an isolated profile.
+    check_wizard = headless is not None and headless.mode == "wizard"
+    if (first_run_setup or check_wizard) and not cfg.get("evejs_root") and linux_startup is None:
         from src.wizard import SetupWizard
         wizard = SetupWizard()
         if headless is not None:

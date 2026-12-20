@@ -278,7 +278,7 @@ class LUWorldUpdateDialog(QDialog):
             message = f"{message}\n{translate_ui_phrase('Pending backup')} · {status.pending_backup}"
         if IS_LINUX and status.market_state in ("out-of-date", "not-built"):
             message += "\n" + translate_ui_phrase(
-                "The LU tool reports that Market needs a build. Run Prepare/Verify Runtime Compatibility in Linux Setup.",
+                "Market needs a build. Open Tools, then Linux installation and maintenance, and choose Build Market from source.",
             )
         return message
 

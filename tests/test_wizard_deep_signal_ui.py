@@ -8,13 +8,15 @@ import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QLabel, QScrollArea
 
+from test_linux_installation import linux_installation
 from src.i18n import (
+    SOURCE_PHRASE_SET,
     UI_PHRASES_BY_LANGUAGE,
     format_ui_phrase,
     set_language,
     translate_ui_phrase,
 )
-from src.translations_source import SOURCE_PHRASE_SET
+from src.core.host import IS_LINUX
 from src.widgets.deep_signal_background import DeepSignalBackground
 from src.widgets.glass_panel import GlassPanel
 from src.widgets.page_header import PageHeader
@@ -24,10 +26,13 @@ from src.wizard import SetupWizard
 _FINAL_REVIEW_WIZARD_PHRASES = (
     "Changing runtime does not move characters, market data, or server data.",
     "This tool manages your local EveJS services and EVE clients.\n\n"
-    "You will choose whether EveJS runs directly on Windows or through "
-    "Docker Desktop. The launcher never switches this choice automatically.",
+    + ("Choose a prepared Linux installation or an existing Docker Compose project. "
+       "Set up Classic directly in this launcher on the next page."
+       if IS_LINUX else
+       "You will choose whether EveJS runs directly on Windows or through "
+       "Docker Desktop. The launcher never switches this choice automatically."),
     "01   Choose the runtime that owns your EveJS services",
-    "02   Locate the project and optional copied EVE client",
+    "02   Locate the project. Playing requires a copy of the EVE client.",
     "03   Verify the route, then save the launcher profile",
     "Choose how EveJS runs, then select the matching EveJS project folder.",
 )
@@ -185,7 +190,7 @@ def test_wizard_review_templates_localize_framing_and_preserve_user_values(
     set_language(language)
     wizard = SetupWizard()
     native_template = (
-        "Runtime: Native — directly on Windows\n"
+        f"Runtime: Native — directly on {'Linux' if IS_LINUX else 'Windows'}\n"
         "EveJS Root: {evejs_root}\n"
         "CLIENT Path: {client_path}\n\n"
         "Click Next to save these settings."
@@ -272,7 +277,7 @@ def test_wizard_language_selector_retranslates_existing_review_summary(
     evejs_root = r"C:\用户\EveJS Settings"
     client_path = r"C:\ユーザー\EVE Market\tq"
     native_template = (
-        "Runtime: Native — directly on Windows\n"
+        f"Runtime: Native — directly on {'Linux' if IS_LINUX else 'Windows'}\n"
         "EveJS Root: {evejs_root}\n"
         "CLIENT Path: {client_path}\n\n"
         "Click Next to save these settings."
@@ -304,11 +309,13 @@ def test_wizard_language_selector_retranslates_existing_review_summary(
 def test_wizard_validation_uses_semantic_status_states(
     qapp,
     tmp_path: Path,
+    request,
 ) -> None:
     wizard = SetupWizard()
     wizard._stack.setCurrentIndex(1)
 
-    wizard._path_input.setText(str(_make_native_root(tmp_path / "native")))
+    root = request.getfixturevalue("linux_installation").root if IS_LINUX else _make_native_root(tmp_path / "native")
+    wizard._path_input.setText(str(root))
 
     assert wizard._path_status.property("class") == "wizardStatus"
     assert wizard._path_status.property("state") == "ready"

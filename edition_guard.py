@@ -7,6 +7,7 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 from src.core.service_status import ServiceState as State, RuntimeBackend
 from src.core.application_operations import running_runtime_components, active_mutations
+from src.core.installation_recovery import MissingProject, missing_folder
 from src.workers.docker_monitor import DockerMonitor
 from orbit_i18n import tr
 
@@ -14,6 +15,10 @@ STOP = "Stop Game and Market first."
 WAIT = "Waiting for a confirmed stop."
 CLOSE = "Close your EVE clients first."
 BUSY = "Wait for the current operation to finish."
+CHECK_MISSING = "Checking the previous playthrough. Try again in a few seconds."
+DOCKER_UNAVAILABLE = ("The old folder is missing. Start the local Docker engine in Linux container mode "
+                      "so the launcher can check for running services, then try again.")
+DOCKER_ACTIVE = "The old folder is missing, but its services may still be running. Stop them in Docker first."
 PROTECTED = ('evejs_root','installation_kind','active_installation_profile','runtime_backend',
              'docker_compose_file','docker_project_name','game_port','proxy_url')
 FRESH_NS = 15_000_000_000
@@ -70,6 +75,7 @@ class Guard:
     def __init__(self,w):
         self.w=w
         self.last=None
+        self.missing_project=None
         self.preferred=None
         self.floor=monotonic_ns()
         self.owner=None
@@ -80,7 +86,10 @@ class Guard:
         bar=w._installation_bar
         previous=bar.rejection
         def rejection():
-            return previous() or self.reason()
+            selector = getattr(bar, "selector", None)
+            selected = selector.currentData() if selector is not None else None
+            switching = bool(selected and selected != w._cfg.get("active_installation_profile"))
+            return previous() or self.reason(navigate=switching)
         bar.rejection=rejection
 
     def identity(self):
@@ -89,6 +98,7 @@ class Guard:
 
     def invalidate(self):
         self.last=None
+        self.missing_project=None
         self.floor=monotonic_ns()
         self.preferred=None
 
@@ -115,6 +125,7 @@ class Guard:
         if self.last and started<=self.last[0]:
             return
         self.last=(started, self.identity(), off)
+        self.missing_project=getattr(data, "missing_project", None) if docker else None
         if self.preferred is not None:
             # One chance on the first observation. Never queue a delayed switch
             # that could fire when a busy installation eventually stops.
@@ -127,7 +138,7 @@ class Guard:
         identity, original, preferred, deadline=token
         w=self.w
         if (self.owner!=identity or monotonic_ns()>=deadline or self.identity()!=original
-                or not w._requires_chooser() or w._close_in_progress
+                or not w._requires_chooser() or w._close_in_progress or missing_folder(w._cfg.get("evejs_root"))
                 or QApplication.activeModalWidget() or QApplication.activePopupWidget()
                 or getattr(w,'faction_intro',None) and w.faction_intro.isVisible()):
             return
@@ -142,7 +153,26 @@ class Guard:
         self.owner=object()
         self.preferred=(self.owner,self.identity(),preferred,monotonic_ns()+FRESH_NS)
 
-    def reason(self, *, settings=False):
+    def _pending_verification(self):
+        w = self.w
+        if not w._docker_mode():
+            return False
+        deferred = getattr(w, "_deferred_docker_mod_verification", {})
+        held = getattr(w, "_docker_mod_quarantined_targets", {})
+        if not deferred and not held:
+            return False
+        if not isinstance(deferred, dict) or not isinstance(held, dict):
+            return True
+        target = w._runtime_snapshot.target_identity
+        settings = w._docker_monitor_settings_identity()
+        for key in deferred.keys() | held.keys():
+            entry = deferred.get(key)
+            if (key == target or not isinstance(entry, dict)
+                    or not entry.get("settings") or entry["settings"] == settings):
+                return True
+        return False
+
+    def reason(self, *, settings=False, navigate=False):
         w=self.w
         s=w._runtime_snapshot
         if (getattr(w,'_pending_client_launches',None) or s.running_clients
@@ -162,20 +192,43 @@ class Guard:
             return tr(BUSY)
         if not w._cfg.get('evejs_root'):
             return None
-        if (s.backend != (RuntimeBackend.DOCKER_COMPOSE if w._docker_mode() else RuntimeBackend.NATIVE)
-                or s.game is not State.OFFLINE or s.market is not State.OFFLINE
-                or s.game_runtime_identity is not None or not self.last or not self.last[2]
-                or self.last[1]!=self.identity() or not 0 <= monotonic_ns()-self.last[0] < FRESH_NS):
+        docker = w._docker_mode()
+        if (s.backend != (RuntimeBackend.DOCKER_COMPOSE if docker else RuntimeBackend.NATIVE)
+                or s.game_runtime_identity is not None):
             return tr(WAIT)
+        current = (self.last and self.last[1] == self.identity()
+                   and 0 <= monotonic_ns() - self.last[0] < FRESH_NS)
+        if not (current and self.last[2] and s.game is s.market is State.OFFLINE):
+            # Only manual navigation out of a missing selection can use this
+            # alternate evidence. Never convert UNKNOWN into an offline world.
+            picker = getattr(w, "connected_selector", None)
+            choosing = navigate or w._requires_chooser() or (picker and picker.isVisible())
+            failed_native = (not docker and current and self.last[2]
+                             and State.FAILED in (s.game, s.market))
+            if (settings or not choosing or w._cfg.get("lu_docker_transaction_id")
+                    or w._cfg.get("lu_recovery_return") or self._pending_verification()
+                    or not (failed_native or missing_folder(w._cfg.get("evejs_root")))):
+                return tr(WAIT)
+            if not current:
+                return tr(CHECK_MISSING)
+            if docker:
+                if self.missing_project is MissingProject.BUSY:
+                    return tr(DOCKER_ACTIVE)
+                if (self.missing_project is not MissingProject.STOPPED
+                        or s.game is not State.UNKNOWN or s.market is not State.UNKNOWN):
+                    return tr(DOCKER_UNAVAILABLE)
+            elif (not self.last[2] or s.game not in (State.OFFLINE, State.FAILED)
+                  or s.market not in (State.OFFLINE, State.FAILED)):
+                return tr(WAIT)
         ports = ([s.endpoints.game.port,s.endpoints.market.port,s.endpoints.proxy.port] if s.endpoints else
                  [w._native_game_port(),40110,26002])
         if not ports_free(ports):
             return tr(STOP)
         return None
 
-    def allow(self):
+    def allow(self, *, navigate=False):
         self.cancel_preference()
-        reason=self.reason()
+        reason=self.reason(navigate=navigate)
         if reason:
             explain(self.w,reason)
             return False

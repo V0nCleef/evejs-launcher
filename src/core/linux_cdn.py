@@ -1,4 +1,4 @@
-"""Recoverable conversion to Linux Setup's exact unprivileged CDN recipe."""
+"""Recoverable conversion to the launcher's exact unprivileged CDN recipe."""
 from __future__ import annotations
 
 import json
@@ -78,20 +78,12 @@ def recover_cdn_profile(root: Path) -> str:
 
 
 def prepare_unprivileged_cdn(root: Path) -> str:
-    from .linux_maintenance import SETUP_TOOL_HASHES
-    from .linux_process import run_bounded
+    from . import linux_client_files
     installation = LinuxInstallation.load(root)
     root = installation.root
-    helper = root / '.evejs-linux-tools/evejs-linux-client-preflight.py'
-    if helper.is_symlink() or not helper.is_file() or file_sha256(helper) != SETUP_TOOL_HASHES[helper.name]:
-        raise LinuxSetupError('The verified Linux Setup v1.19 client preflight helper is required.')
-    python = shutil.which('python3')
-    if python is None:
-        raise LinuxSetupError('Linux client preparation requires python3.')
-    command = [python, str(helper), 'check', '--repo', str(root), '--tq', str(installation.client),
-               '--build', str(installation.build), '--cdn-port', '8443']
+    params = root, installation.client, installation.build, 8443
     if installation.cdn_port == 8443:
-        run_bounded(command, cwd=root, timeout=120)
+        linux_client_files.verify(*params)
         return 'The unprivileged CDN profile on port 8443 is already prepared.'
     folder = _folder(root)
     if (folder / 'manifest.json').exists():
@@ -110,14 +102,12 @@ def prepare_unprivileged_cdn(root: Path) -> str:
     # Nothing is mutated until every rollback byte and its manifest are durable.
     _write_manifest(folder, manifest)
     try:
-        command[2] = 'apply'
-        output = run_bounded(command, cwd=root, timeout=120)
+        output = linux_client_files.prepare(*params)
         original = (folder / 'setup.conf').read_text()
         lines = [line for line in original.splitlines() if not line.startswith('EVEJS_CDN_PORT=')]
         _atomic(root / '.evejs-linux.conf', ('\n'.join([*lines, 'EVEJS_CDN_PORT=8443']) + '\n').encode(),
                 manifest['files']['setup.conf']['mode'])
-        command[2] = 'check'
-        run_bounded(command, cwd=root, timeout=120)
+        linux_client_files.verify(*params)
     except Exception as exc:
         try:
             recover_cdn_profile(root)

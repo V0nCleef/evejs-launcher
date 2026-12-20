@@ -198,7 +198,15 @@ def inspect_native_market_database(
 
         database_uri = f"{database_path.resolve(strict=True).as_uri()}?mode=ro"
         from .lu_playthrough_gate import checked_preflight_uri
-        database_uri = checked_preflight_uri(evejs_root, database_path, database_uri)
+        try:
+            database_uri = checked_preflight_uri(evejs_root, database_path, database_uri)
+        except ValueError as exc:
+            # A failed LU recheck is not evidence of a bad TOML path.
+            return NativeMarketDatabaseResult(NativeMarketDatabaseState.INVALID, str(exc))
+        if database_uri is None:
+            # The LU worker just re-read manifest_json on its isolated copy,
+            # including all verified committed Market WAL pages.
+            return NativeMarketDatabaseResult(NativeMarketDatabaseState.READY)
         # Connection's own context manager controls transactions, not its
         # lifetime. Explicit closing releases Windows file handles on every path.
         with closing(sqlite3.connect(database_uri, uri=True, timeout=0.0)) as connection:
@@ -958,8 +966,15 @@ def start_game_server(
             mod_runtime_plan=mod_runtime_plan,
         )
         stage_shared_menu(runtime_root, mod_runtime_plan.shared_menu)
+    game_input = None
     if shared_store_node is not None:
         cmd[0] = shared_store_node
+        from .game_console_win import supports_terminal, terminal_argument
+        if supports_terminal(index_js):
+            game_input = Path(shared_store_node).resolve(strict=True)
+            if game_input.name.lower() != "node.exe":
+                raise ValueError("A direct Node.js executable is required for Game shutdown.")
+            cmd.insert(1, terminal_argument())
 
     # Dependency checks and legacy-store migration can write arbitrary launcher
     # diagnostics to the normal Game console.  The attestation input begins
@@ -977,6 +992,8 @@ def start_game_server(
         stdin=subprocess.DEVNULL,
         **get_graceful_server_process_flags(),
     )
+    if game_input is not None:
+        proc.game_console_input = game_input
 
     if mod_runtime_plan is not None:
         setattr(

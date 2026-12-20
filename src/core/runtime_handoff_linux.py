@@ -78,6 +78,24 @@ def _running(identity: dict) -> bool:
         return False
 
 
+def _game_stop_policy(record, root):
+    if 'shared_store_game' in record:
+        if type(record['shared_store_game']) is not bool:
+            raise ValueError('Invalid Linux Game shutdown policy.')
+        return record['shared_store_game']
+    # Older authenticated checkpoints name the installation but carry no
+    # policy. If its metadata disappeared, never interrupt a whole Node tree.
+    from .evejs_compatibility import SHARED_STORE_EVEJS_VERSIONS
+    from .mod_evejs_compatibility import installed_evejs_version
+    try:
+        version = installed_evejs_version(root)
+    except (OSError, ValueError):
+        version = None
+    if version is None:
+        return Path(record['supervisor']['image']).name in {'node', 'nodejs'}
+    return version in SHARED_STORE_EVEJS_VERSIONS
+
+
 def prepare(owner, executable):
     from .runtime_handoff import HandoffTicket, _canonical, _context, _native_receipt, checkpoint_path
     state = vars(owner)
@@ -99,6 +117,8 @@ def prepare(owner, executable):
             raise ValueError('The Linux service depends on replaceable launcher files.')
         records.append({'kind': kind, 'supervisor': process.descriptor,
                         'receipt': _native_receipt(process) if kind == 'game' else None})
+        if kind == 'game':
+            records[-1]['shared_store_game'] = process.shared_store_game
         if kind == 'market' and getattr(process, 'linux_lu_market', False) is True:
             records[-1]['receipt'] = {'linux_lu_market': True}
         elif kind == 'market' and isinstance(getattr(process, 'stock_market_image', None), Path):
@@ -222,6 +242,7 @@ def resume(owner, executable):
                 # and its bound installation. Ownership remains supervisor-only.
                 from .lu_linux_native import MARKET, has_binding
                 root = Path(data['context']['evejs_root'])
+                shared_game = kind == 'game' and _game_stop_policy(record, root)
                 private_market = (kind == 'market' and root.is_absolute()
                                   and Path(record['supervisor']['image']) == root / MARKET
                                   and (record.get('receipt') == {'linux_lu_market': True}
@@ -240,6 +261,7 @@ def resume(owner, executable):
                     process.stock_market_image = Path(record['supervisor']['image'])
                 else:
                     process = SupervisedServiceProcess(record['supervisor'])
+                    process.shared_store_game = shared_game
                 if process.poll() is not None:
                     process.release()
                     result['skipped'] += 1

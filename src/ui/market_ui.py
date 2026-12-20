@@ -30,9 +30,9 @@ def choices(panel, combo, donor, cfg):
         if copying:
             text+="\nCopy only stock, prices and history. Unsettled trades block copying. Stop both worlds."
             if linux_native:
-                text+=" Linux Setup cannot skip Market automatically. Prepare the backend separately before restoring."
+                text+=" The launcher will leave Market empty until you restore the copy."
         elif linux_native:
-            text+="\nChoose a fresh Market in the Linux Setup wizard."
+            text+="\nThe launcher will generate a new Classic Market during setup."
         else:
             text+="\nUse the official v1 starter Market (Jita + New Caldari)."
         note.setText(text)

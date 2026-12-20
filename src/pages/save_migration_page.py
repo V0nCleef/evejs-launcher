@@ -1,6 +1,7 @@
 """Deep Signal controls for a verified, offline save transfer."""
 from __future__ import annotations
 
+from html import escape
 from pathlib import Path
 
 from PyQt6.QtCore import QSize, QThread, Qt, QUrl, pyqtSignal
@@ -11,7 +12,7 @@ from PyQt6.QtWidgets import (
 )
 
 from src.core.lu_authors import is_lu_installation
-from src.core.save_migration import transfer_issue
+from src.core.save_migration import classic_settings_route, transfer_issue
 from src.core.save_backup import (
     BACKUP_FILTER, BACKUP_SUFFIX, backup_save, inspect_backup, restore_save, suggested_backup_name,
 )
@@ -368,6 +369,10 @@ class SaveMigrationPage(QWidget):
         seed_row.addWidget(self.seed_detail, 1)
         content_panel.addLayout(seed_row)
         self.market.buttonToggled.connect(self._render)
+        self.copy_client_settings = QCheckBox("Copy overview, hotkeys and window layouts")
+        content_panel.addWidget(self.copy_client_settings)
+        self.client_settings_note = _label(subtle=True)
+        content_panel.addWidget(self.client_settings_note)
 
         action = _panel(layout, "TRANSFER TYPE")
         self.mode = QButtonGroup(self)
@@ -437,6 +442,7 @@ class SaveMigrationPage(QWidget):
             picker.blockSignals(False)
         if previous != (self.source.currentData(), self.target.currentData()):
             self._seed = None
+            self.copy_client_settings.setChecked(False)
             self._set_status("")
         self._render()
 
@@ -447,6 +453,7 @@ class SaveMigrationPage(QWidget):
 
     def _route_changed(self):
         self._seed = None
+        self.copy_client_settings.setChecked(False)
         self._set_status("")
         self._render()
 
@@ -471,6 +478,17 @@ class SaveMigrationPage(QWidget):
         self.swap.setEnabled(ready)
         issue = transfer_issue(source, target, versions[0]) if ready and versions[0] == versions[1] else None
         incompatible = bool(issue)
+        classic = bool(ready and versions[0] == versions[1] and
+                       classic_settings_route(source, target, versions[0]))
+        separate = bool(target and target.settings.get("client_settings_mode", "separate") == "separate")
+        self.copy_client_settings.setVisible(classic)
+        self.client_settings_note.setVisible(classic)
+        self.copy_client_settings.setEnabled(classic and separate and not self.busy)
+        if not classic or not separate:
+            self.copy_client_settings.setChecked(False)
+        set_translatable_text(self.client_settings_note,
+            "Copies saved client preferences into independent destination profiles."
+            if separate else "Use Separate client settings at the destination to copy per-character preferences.")
         self.review.setEnabled(ready and not self.busy and not incompatible)
         if self.route_banner.property("blocked") != incompatible:
             self.route_banner.setProperty("blocked", incompatible)
@@ -695,7 +713,9 @@ class SaveMigrationPage(QWidget):
         if (self.busy or not source or not target or source.root == target.root
                 or not self._can_start(source, target)):
             return
-        request = Transfer(source, target, self.move.isChecked(), self.bring.isChecked(), self._seed)
+        request = Transfer(source, target, self.move.isChecked(), self.bring.isChecked(), self._seed,
+                           carry_client_settings=self.copy_client_settings.isEnabled()
+                           and self.copy_client_settings.isChecked())
         try:
             review_transfer(request)
         except (OSError, SaveMigrationError, ValueError) as error:
@@ -704,6 +724,7 @@ class SaveMigrationPage(QWidget):
             return
         action = "Move playthrough" if request.move else "Copy playthrough"
         dialog = _MigrationDialog(self, title=action)
+        dialog.setObjectName("saveMigrationReview")
         content = dialog.content
         route = QHBoxLayout()
         verb = "MOVE" if request.move else "COPY"
@@ -713,8 +734,10 @@ class SaveMigrationPage(QWidget):
         ):
             panel = _panel(route, f"{verb} {direction}")
             location = _label(subtle=True)
-            location.setText(name)
             location.setProperty("i18nIgnore", True)
+            location.setAccessibleName(name)
+            location.setToolTip(f"<span>{escape(name)}</span>")
+            location.setText(location.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, 210))
             panel.addWidget(location)
             path = str(installation.root)
             path_label = _label(subtle=True)
@@ -732,6 +755,8 @@ class SaveMigrationPage(QWidget):
             "Copy the playthrough and keep the original."
         ))
         content.addWidget(_label("Any existing destination save and market are backed up first."))
+        if request.carry_client_settings:
+            content.addWidget(_label("Copy saved overview, hotkeys and window layouts. Existing destination preferences are backed up first."))
         if request.carry_market:
             content.addWidget(_label("Bring the market database if the formats match."))
         else:
@@ -828,6 +853,9 @@ class SaveMigrationPage(QWidget):
         else:
             outcome = "Playthrough moved." if result.moved else "Playthrough copied."
             detail = result.note
+            if result.client_settings_count:
+                summary = translate_ui_phrase("Saved client settings copied.")
+                detail = f"{detail}\n{summary}" if detail else summary
             self._last_backup = result.backup
             self.backup_button.show()
             self.transfer_finished.emit(request)
@@ -842,9 +870,13 @@ class SaveMigrationPage(QWidget):
         dialog.setObjectName("saveMigrationOutcome")
         route = _label()
         route.setObjectName("saveMigrationRoute")
-        route.setText(f"{request.source.name}  →  {request.destination.name}")
         route.setProperty("i18nIgnore", True)
         route.setStyleSheet(f"color: {accent}; font-size: 15px; font-weight: 600;")
+        route_name = f"{request.source.name}  →  {request.destination.name}"
+        route.setAccessibleName(route_name)
+        route.setToolTip(f"<span>{escape(route_name)}</span>")
+        route.setText("  →  ".join(route.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, 220)
+                                 for name in (request.source.name, request.destination.name)))
         dialog.content.addWidget(route)
         if detail:
             message = QPlainTextEdit(_translated_message(detail))

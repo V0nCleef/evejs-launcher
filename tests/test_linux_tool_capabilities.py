@@ -23,3 +23,35 @@ def test_linux_managed_docker_keeps_semantic_tools_and_rejects_windows_wrappers(
     readonly = resolve_tools(tmp_path, backend=RuntimeBackend.DOCKER_COMPOSE,
         docker_policy=DockerControlPolicy.CONNECT_ONLY)
     assert not any(action.available for tool in readonly for action in tool.actions)
+
+
+def test_linux_deck_opens_internal_maintenance_and_blocks_batch_buttons(qapp, tmp_path, monkeypatch):
+    from src.pages.tools_page import ToolsPage
+    from src.core.tool_catalog import supported_tool_definitions
+
+    monkeypatch.setattr(host, 'IS_LINUX', True)
+    for definition in supported_tool_definitions():
+        wrapper = tmp_path / "tools" / definition.relative_entrypoint
+        wrapper.parent.mkdir(parents=True, exist_ok=True)
+        wrapper.write_text("@echo off\n", encoding="utf-8")
+    for root in ("", str(tmp_path)):
+        page = ToolsPage(root)
+        requests = []
+        page.launch_requested.connect(lambda tool, action: requests.append(
+            (tool.definition.id, action.dispatch_kind)))
+        page.show()
+        qapp.processEvents()
+        try:
+            assert page.available_count_label.text() == '1 available'
+            assert page.visible_tool_ids()[0] == 'linux-maintenance'
+            for definition in supported_tool_definitions():
+                card = page.card_for(definition.id)
+                for button in card.action_buttons.values():
+                    assert not button.isEnabled()
+                    button.click()
+            page.card_for('linux-maintenance').action_buttons['open'].click()
+            assert requests == [('linux-maintenance', ToolDispatchKind.LINUX_MAINTENANCE)]
+        finally:
+            page.close()
+            page.deleteLater()
+            qapp.processEvents()

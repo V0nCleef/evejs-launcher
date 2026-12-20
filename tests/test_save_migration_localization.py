@@ -14,7 +14,7 @@ from src.translations_save_migration import SOURCE_PHRASES, UI_PHRASES_BY_LANGUA
 @pytest.mark.parametrize('language', ['nl','de','fr','ru','zh_CN','ja','ko'])
 def test_page_and_review_translate_while_names_and_seed_files_stay_literal(qapp, tmp_path, language):
     set_language('en')
-    page = SaveMigrationPage(verifier=verify_stock_game, can_start=lambda: True,
+    page = SaveMigrationPage(verifier=verify_stock_game, can_start=lambda source, target: source.root != target.root,
                              installation_label=lambda entry: entry['name'])
     entries = []
     for identity, name in (('first','Copy'),('second','Move')):
@@ -28,6 +28,8 @@ def test_page_and_review_translate_while_names_and_seed_files_stay_literal(qapp,
         set_language(language)
         page.retranslate_ui()
         assert page.copy.text() == translate_ui_phrase('Copy') != 'Copy'
+        settings = "Copy overview, hotkeys and window layouts"
+        assert page.copy_client_settings.text() == translate_ui_phrase(settings) != settings
         assert page.page_header.title_label.text() == translate_ui_phrase('Saves')
         assert page.page_header.eyebrow_label.isHidden()
         assert [page.sections.tabText(i) for i in range(3)] == [

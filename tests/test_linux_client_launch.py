@@ -19,7 +19,11 @@ _NATIVE_POPEN = subprocess.Popen
 
 @pytest.fixture(params=[3396210, 3724492])
 def prepared_launch(linux_installation, monkeypatch, tmp_path, request):
-    if request.param == 3724492:
+    return prepare_linux_launch(linux_installation, monkeypatch, tmp_path, request.param)
+
+
+def prepare_linux_launch(linux_installation, monkeypatch, tmp_path, build):
+    if build == 3724492:
         conf = linux_installation.root / ".evejs-linux.conf"
         conf.write_text(conf.read_text().replace("261108.1", "261130.2").replace("3396210", "3724492"))
         (linux_installation.root / "config/version.json").write_text(json.dumps({"evejsVersion": "261130.2"}))

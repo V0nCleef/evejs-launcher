@@ -102,7 +102,7 @@ while True:
     except ValueError:
         assert time.monotonic()<deadline
         time.sleep(.02)
-entry=SimpleNamespace(username='fixture-account',character_name='Fixture Pilot',process=process,started_at=datetime.now(),has_seen_window=True)
+entry=SimpleNamespace(username='fixture-account',character_name='Fixture Pilot',character_id=1127,process=process,started_at=datetime.now(),has_seen_window=True)
 owner=SimpleNamespace(_cfg=cfg,_server_proc=None,_market_proc=None,_tracker=SimpleNamespace(running=[entry]))
 assert prepare_runtime_handoff(owner,sys.executable) is not None
 '''
@@ -115,6 +115,7 @@ assert prepare_runtime_handoff(owner,sys.executable) is not None
     entry = tracker.running[0]
     try:
         assert entry.username == 'fixture-account' and entry.has_seen_window
+        assert entry.character_id == 1127
         entry.process.terminate()
         assert entry.process.wait(timeout=5) == UNKNOWN_EXIT_STATUS
         assert not resume_runtime_handoff(owner, sys.executable).clients

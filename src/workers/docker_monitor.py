@@ -30,6 +30,7 @@ from src.core.runtime.docker_controller import (
     probe_docker_proxy,
 )
 from src.core.service_status import ServiceState
+from src.core.installation_recovery import MissingProject, check_missing_project
 
 
 @dataclass(frozen=True)
@@ -55,6 +56,8 @@ class DockerObservation:
     # taken against the plain project instead. This does not attest to mods;
     # mutating actions still require their own preflight.
     mod_error: str | None = None
+    # Chooser-only evidence. An absent project stays UNKNOWN for all operations.
+    missing_project: MissingProject | None = None
 
     def equality_key(self) -> tuple[object, ...]:
         return (self.game, self.market, self.game_identity, self.market_identity,
@@ -79,6 +82,7 @@ class DockerMonitor(QObject):
                  interval_ms: int = 5_000,
                  monitor_generation: int | None = None,
                  settings_identity: str | None = None,
+                 missing_selection: tuple[str, str] | None = None,
                  parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._target_factory = target_factory
@@ -100,6 +104,7 @@ class DockerMonitor(QObject):
         self._service_healthchecks = {"server": True, "market": True}
         self._target_identity: str | None = None
         self._settings_identity = settings_identity
+        self._missing_selection = missing_selection
         self._monitor_generation = monitor_generation
         self._last_key: tuple[object, ...] | None = None
         self._last_game_runtime: str | None = None
@@ -291,7 +296,11 @@ class DockerMonitor(QObject):
         self._preflight_ok = False
         self._endpoints = None
         self._last_game_runtime = None
+        missing = None
+        if self._missing_selection and not self._shutdown_requested.is_set():
+            missing = check_missing_project(*self._missing_selection)
         self._emit(DockerObservation(ServiceState.UNKNOWN, ServiceState.UNKNOWN,
+                   missing_project=missing,
                    game_error=diagnostic, market_error=diagnostic, endpoints=None,
                    target_identity=self._target_identity,
                    settings_identity=self._settings_identity,

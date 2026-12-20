@@ -147,10 +147,10 @@ def test_docker_uses_only_the_verified_authoritative_save_mount(tmp_path, monkey
         assert cwd == tmp_path
         if argv[1:3] == ("context", "inspect"):
             return completed(argv, endpoint)
-        if argv[1] == "version":
-            return completed(argv, "linux")
         assert argv[1:3] == ("--host", endpoint)
         action = argv[3:]
+        if action == ("version", "--format", "{{.Server.Os}}"):
+            return completed(argv, "linux")
         if action[:2] == ("volume", "inspect"):
             return completed(argv, json.dumps([{
                 "Name": "rename-qa-save", "Driver": "local",

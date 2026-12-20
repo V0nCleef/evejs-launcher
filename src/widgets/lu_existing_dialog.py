@@ -2,7 +2,7 @@
 from pathlib import Path
 from PyQt6.QtCore import QEvent, QThread, pyqtSignal, Qt
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton
-from src.core.lu_authors import validate_existing_lu
+from src.core.lu_authors import validate_existing_lu, verify_existing_lu_contents
 from src.core.lu_setup_hold import LinkLine, link_feedback, link_stamp, require_managed_pair
 from src.core.host import IS_LINUX
 from src.widgets.localized_dialogs import LocalizedFileDialog as QFileDialog
@@ -20,6 +20,9 @@ class _CheckExistingLU(QThread):
             require_managed_pair(Path(self.root))
             result = validate_existing_lu(self.root, self.client)
             self.review = link_stamp(result.root, result.client)
+            verify_existing_lu_contents(result.root)
+            if link_stamp(result.root, result.client) != self.review:
+                raise ValueError("The selected installation changed while linking.")
             self.result_ready.emit((result, None))
         except Exception as error:
             self.result_ready.emit((None, link_feedback(error, "linuxCheck" if IS_LINUX else "invalid")))
@@ -141,6 +144,25 @@ class ExistingLUDialog(QDialog):
             root = self.root_edit.text().strip()
             if not Path(root).is_absolute() or ".." in Path(root).parts:
                 raise ValueError(LinkLine("absolute"))
+            # A common install layout keeps the launcher, server and client as
+            # siblings. Only descend into an unambiguous LU server folder.
+            from src.core.lu_authors import lu_source_registration
+            from src.core.lu_installation import _check_plain
+            selected = Path(root)
+            if (not lu_source_registration(root) and not (selected / "config").exists()
+                    and not (selected / ".evejs-linux.conf").exists()
+                    and lu_source_registration(str(selected / "server"))):
+                _check_plain(selected / "server")
+                root = str(selected / "server")
+                self.root_edit.setText(root)
+            if IS_LINUX and self.client_edit.text().strip():
+                # A supplied folder is still required to match TQ_PATH.
+                from src.core.discovery import resolve_client_tq_path
+                chosen = Path(self.client_edit.text().strip())
+                if chosen == Path(root):
+                    self.client_edit.clear()
+                elif not resolve_client_tq_path(chosen) and resolve_client_tq_path(chosen/"client"):
+                    self.client_edit.setText(str(chosen/"client"))
             from src.core.public_context import needs_public_install
             if needs_public_install(root):
                 from PyQt6.QtWidgets import QMessageBox

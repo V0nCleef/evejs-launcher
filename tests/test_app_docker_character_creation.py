@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -166,6 +167,8 @@ def _window(
     window._docker_close_stop_started = False
     window._docker_close_stop_succeeded = False
     window._close_in_progress = False
+    window._service_thread = None
+    window._active_update_checkers = []
     window._docker_character_token = None
     window._docker_character_generation = None
     window._docker_character_target = None
@@ -175,6 +178,9 @@ def _window(
     window._docker_character_result = None
     window._docker_character_restore_game = False
     window._docker_character_restore_market = False
+    window._data_load_error = None
+    window._data_selection = None
+    app_module.pilot_context.bind(window, window._new_character_dialog)
     return window
 
 
@@ -348,7 +354,17 @@ def test_offline_create_enters_docker_worker_through_shared_lifecycle_slot(
 
     worker = captured["worker"]
     assert isinstance(worker, DockerCharacterCreationWorker)
-    assert captured["handler"] == window._on_docker_character_creation_completed
+    # Delivery is now token-bound. The current worker can deliver once.
+    received = []
+    window._on_docker_character_creation_completed = received.append
+    token = window._docker_character_token
+    window._docker_character_token = object()
+    captured["handler"]("stale")
+    window._docker_character_token = token
+    captured["handler"]("current")
+    window._docker_character_result = object()
+    captured["handler"]("duplicate")
+    assert received == ["current"]
     assert worker._request == DockerCharacterCreationRequest(
         "local-account",
         "Local Pilot",
@@ -375,7 +391,15 @@ def test_docker_create_keeps_overview_scope_after_roster_refresh(qapp, tmp_path,
     window._keep_created_character_visible = lambda *_: None
     path = tmp_path / "overview.json"
     window._overview_kwargs = lambda: {"path": path}
-    window._begin_docker_character_creation(replace(_draft(), overview_source_character_id=140000010))
+    monkeypatch.setattr(app_module, "is_eve_client_running", lambda: False)
+    window._data_selection = SimpleNamespace(target_identity=_TARGET_IDENTITY)
+    source = SimpleNamespace(char_id=140000010, name="Source")
+    window._accounts = [SimpleNamespace(account_id=91, username="fixture", characters=[source])]
+    app_module.pilot_context.bind(window, window._new_character_dialog)
+    draft = replace(_draft(), overview_source_character_id=source.char_id)
+    bound = app_module.pilot_context.Intent.capture(window, draft)
+    assert bound is not None
+    window._begin_docker_character_creation(draft, bound)
     # A refresh can drop the cached roster while the container is offline.
     window._overview_kwargs = lambda: None
     result = DockerCharacterCreationResult(
@@ -755,3 +779,28 @@ def test_close_during_helper_restores_prior_stack_when_keep_running_enabled(
         DockerLifecycleAction.START_STACK,
     ]
     assert window._docker_character_token is token
+
+    # Finish the simulated restore and its queued close in this test, while
+    # the fixture and the no-Docker guards still own the window.
+    accepted = []
+
+    def observe_close(event):
+        MainWindow._close_launcher(window, event)
+        accepted.append(event.isAccepted())
+
+    window._close_launcher = observe_close
+    restore = lifecycle_calls[-1]
+    assert restore["expected_target_identity"] == _TARGET_IDENTITY
+    window._lifecycle_thread = _ThreadStub()
+    qapp.processEvents()
+    assert not any(accepted)
+    window._lifecycle_thread = None
+    restore["on_complete"](True)
+    assert window._docker_character_token is None
+    qapp.processEvents()
+    assert accepted and accepted[-1]
+    assert [call["action"] for call in lifecycle_calls] == [
+        DockerLifecycleAction.STOP_ALL,
+        DockerLifecycleAction.START_STACK,
+    ]
+    window.deleteLater()

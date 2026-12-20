@@ -673,6 +673,8 @@ class StatusBar(QFrame):
         language_tooltip = translate("nav.language_tooltip")
         self.language_combo.setAccessibleName(language_tooltip)
         self.language_combo.setToolTip(language_tooltip)
+        set_translatable_accessible_name(self, "Launcher telemetry footer")
+        set_translatable_accessible_name(self.version_label, "Launcher version")
         for section in (
             self.server_section,
             self.market_section,

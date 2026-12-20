@@ -18,10 +18,7 @@ pytestmark = pytest.mark.skipif(sys.platform != 'linux', reason='Linux launch/ba
 @pytest.fixture
 def checked_client(linux_installation, monkeypatch):
     installation = linux_installation
-    helper = installation.root / '.evejs-linux-tools/evejs-linux-client-preflight.py'
-    helper.parent.mkdir()
-    helper.write_text('fixture exact checked helper')
-    monkeypatch.setattr(linux_client, '_PREFLIGHT_SHA256', file_sha256(helper))
+    from src.core import linux_client_files
     recipes = installation.root / 'tools/ClientSETUP'
     recipes.mkdir(parents=True)
     for name, target in (
@@ -38,7 +35,7 @@ def checked_client(linux_installation, monkeypatch):
         calls.append(args)
         if any(path.read_bytes() != content for path, content in expected.items()):
             raise RuntimeError('exact client patch gate rejected changed binary')
-    monkeypatch.setattr(linux_client, 'run_bounded', check)
+    monkeypatch.setattr(linux_client_files, 'verify', check)
     linux_client.require_client_patches(installation)
     assert len(calls) == 1
     return installation, calls

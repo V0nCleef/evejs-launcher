@@ -1,5 +1,6 @@
 """Authors-only Qt ownership and selected-playthrough checks."""
 from pathlib import Path
+from threading import Event
 import subprocess
 
 from PyQt6.QtCore import QObject, QThread, QTimer, QUrl, pyqtSignal
@@ -19,6 +20,7 @@ class _MonitorWorker(QThread):
         self.root = root
         self.target_factory = target_factory
         self.error = ""
+        self.released = Event()
 
     def run(self):
         try:
@@ -35,6 +37,9 @@ class _MonitorWorker(QThread):
             self.error = "The selected installation does not have a usable LU Monitor or runtime."
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             self.error = "LU Monitor could not start for the selected installation."
+        finally:
+            # Notify service workers after panel_session has closed the reader.
+            self.released.set()
 
 
 class MonitorController(QObject):
@@ -67,6 +72,20 @@ class MonitorController(QObject):
             return None
         return (profile, *self.host._docker_target_identity())
 
+    def release_market(self):
+        """Close the panel on its own thread. Never wait on the Qt event loop."""
+        if self.worker is None:
+            return None
+        self.key = ()
+        self.url = None
+        self.worker.requestInterruption()
+        self.sync()
+        return self.worker.released
+
+    def _changing_market(self):
+        operation = getattr(self.host, "_lifecycle_worker", None)
+        return bool(getattr(operation, "changes_market", False))
+
     def sync(self):
         selection = self.selection()
         if self.worker is not None and self.key and selection != self.key:
@@ -75,7 +94,7 @@ class MonitorController(QObject):
             self.key = ()
             self.url = None
             self.worker.requestInterruption()
-        ready = bool(selection and not self.close_pending and not self.host._close_in_progress
+        ready = bool(selection and not self._changing_market() and not self.close_pending and not self.host._close_in_progress
                      and (self.worker is None or self.url is not None))
         title = tr("Open LU Monitor")
         tip = tr("Open the selected world’s Sandbox and Market in your browser.")
@@ -103,7 +122,7 @@ class MonitorController(QObject):
 
     def open(self):
         selection = self.selection()
-        if selection is None or self.close_pending or self.host._close_in_progress:
+        if selection is None or self.close_pending or self.host._close_in_progress or self._changing_market():
             return
         if self.worker is not None:
             if self.key == selection and self.url:

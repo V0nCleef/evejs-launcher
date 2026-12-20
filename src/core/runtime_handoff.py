@@ -94,6 +94,11 @@ def prepare_runtime_handoff(owner: object, executable: str | Path) -> HandoffTic
             raise ValueError("Native ownership does not match the selected installation")
         records.append({"kind": kind, "process": capture_process_identity(process).payload(),
                         "receipt": _native_receipt(process) if kind == "game" else None})
+        if kind == "game" and isinstance(getattr(process, "game_console_input", None), Path):
+            if (process.game_console_input != Path(records[-1]["process"]["image"])
+                    or process.game_console_input.name.lower() != "node.exe"):
+                raise ValueError("Cannot transfer unverified Game console ownership")
+            records[-1]["game_console_input"] = True
         if kind == "market" and getattr(process, "lu_market_console", None) is not None:
             expected = _market_image(cfg)
             if (getattr(process, "lu_market_console") != expected
@@ -202,6 +207,10 @@ def _validate_records(records: object) -> list[dict]:
         if identity.pid in seen or kind not in ("game", "market", "client"):
             raise ValueError("Duplicate or invalid process record")
         seen.add(identity.pid)
+        if "game_console_input" in record and (
+                kind != "game" or record["game_console_input"] is not True
+                or Path(identity.image).name.lower() != "node.exe"):
+            raise ValueError("Invalid Game console receipt")
         if kind != "client":
             if kind in services:
                 raise ValueError("Duplicate service ownership")
@@ -294,6 +303,8 @@ def resume_runtime_handoff(owner: object, executable: str | Path) -> ResumeResul
                 continue
             try:
                 process = ReconnectedProcess(ProcessIdentity.parse(record["process"]))
+                if kind == "game" and record.get("game_console_input") is True:
+                    process.game_console_input = Path(record["process"]["image"])
                 if kind == "market":
                     _restore_market_console(process, record, vars(owner)["_cfg"])
             except (OSError, ValueError):

@@ -95,6 +95,7 @@ def test_settings_identity_change_cancels_log_before_monitor_restart(docker_wind
     docker_window._apply_runtime_snapshot = lambda _snapshot: None
     docker_window._apply_runtime_settings = lambda: None
     docker_window._home_page = type("Home", (), {"set_server_mode": lambda *_args: None})()
+    docker_window._refresh_character_views = lambda: None
     docker_window._refresh_characters = lambda: None
 
     docker_window._on_settings_saved({**docker_window._cfg, "docker_project_name": "other"})
@@ -225,7 +226,7 @@ def test_native_existing_log_routes_tail_exact_path(
 
     docker_window._on_console_toggled(name)
 
-    assert tailed == [(log_path, name.title())]
+    assert tailed == [(log_path, name.title() + " Console")]
 
 
 def test_native_missing_log_presentations_remain_service_specific(
@@ -238,12 +239,12 @@ def test_native_missing_log_presentations_remain_service_specific(
     panel._log.setPlainText("old output")
 
     docker_window._on_console_toggled("server")
-    assert panel._title_label.text() == "Server"
+    assert panel._title_label.text() == "Server Console"
     assert panel._log.toPlainText() == ""
     assert not panel._notepad_btn.isEnabled()
 
     docker_window._on_console_toggled("market")
-    assert panel._title_label.text() == "Market"
+    assert panel._title_label.text() == "Market Console"
     assert panel._log_path.name == "market_console.log"
     panel.stop()
 

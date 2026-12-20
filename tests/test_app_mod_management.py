@@ -19,19 +19,25 @@ from src.core.mod_management import (
     RemovalInventoryEntry,
 )
 from src.core.mod_manager import Mod
+from src.core.service_status import RuntimeBackend
 from src.workers.mod_management_worker import ManagedModRemovalWorker
 
 
 class _FakeModsPage:
-    def __init__(self) -> None:
+    def __init__(self, root: Path) -> None:
+        self._evejs_root = root
+        self._runtime_backend = RuntimeBackend.NATIVE
         self.refresh_count = 0
-        self.lifecycle_busy = False
+        self._lifecycle_busy = False
+
+    def _can_mutate(self) -> bool:
+        return self._runtime_backend is RuntimeBackend.NATIVE
 
     def refresh_mods(self) -> None:
         self.refresh_count += 1
 
     def set_lifecycle_busy(self, busy: bool) -> None:
-        self.lifecycle_busy = busy
+        self._lifecycle_busy = busy
 
 
 class _LiveProcess:
@@ -48,14 +54,14 @@ class _FinishedThread:
         self.deleted = True
 
 
-def _window() -> MainWindow:
+def _window(root: Path) -> MainWindow:
     window = MainWindow.__new__(MainWindow)
     QMainWindow.__init__(window)
-    window._cfg = {"evejs_root": r"C:\fixture\EveJS"}
+    window._cfg = {"evejs_root": str(root)}
     window._server_proc = None
     window._market_proc = None
     window._lifecycle_thread = None
-    window._mods_page = _FakeModsPage()
+    window._mods_page = _FakeModsPage(root)
     return window
 
 
@@ -99,7 +105,7 @@ def test_removal_stops_launcher_owned_stack_then_starts_worker(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    window = _window()
+    window = _window(tmp_path)
     registration = _registration(tmp_path)
     candidate = _mod(tmp_path)
     window._server_proc = _LiveProcess()
@@ -116,10 +122,17 @@ def test_removal_stops_launcher_owned_stack_then_starts_worker(
         stop_calls.append(kwargs)
         callback = kwargs["on_complete"]
         assert callable(callback)
+        # A successful shutdown releases both owned handles before the
+        # continuation revalidates the selected installation.
+        window._server_proc = window._market_proc = None
         callback()
         return True
 
     window._run_stop_sequence = stop
+    monkeypatch.setattr(
+        app_module.QMessageBox, "warning",
+        lambda _parent, title, text: pytest.fail(f"{title}: {text}"),
+    )
     monkeypatch.setattr(
         app_module,
         "read_managed_mod_registration",
@@ -144,7 +157,7 @@ def test_removal_refuses_server_started_outside_launcher(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    window = _window()
+    window = _window(tmp_path)
     registration = _registration(tmp_path)
     candidate = _mod(tmp_path)
     window._docker_mode = lambda: False
@@ -181,12 +194,14 @@ def test_removal_refuses_server_started_outside_launcher(
         window.deleteLater()
 
 
+@pytest.mark.parametrize("became_live", ["after-confirmation", "before-worker"])
 def test_removal_rechecks_external_ports_after_confirmation_before_worker(
     qapp,
     tmp_path: Path,
     monkeypatch,
+    became_live: str,
 ) -> None:
-    window = _window()
+    window = _window(tmp_path)
     registration = _registration(tmp_path)
     candidate = _mod(tmp_path)
     window._docker_mode = lambda: False
@@ -199,11 +214,12 @@ def test_removal_rechecks_external_ports_after_confirmation_before_worker(
 
     def server_running(*, port: int) -> bool:
         probes.append(port)
-        # Initial Game/Market checks are clear. The Game port becomes reachable
-        # only after confirmation, at the final worker-launch boundary.
-        return len(probes) == 3
+        # Both endpoints are checked initially, again after confirmation and
+        # once more before the worker takes ownership.
+        return len(probes) == (3 if became_live == "after-confirmation" else 5)
 
     def stop(**kwargs: object) -> bool:
+        assert became_live == "before-worker"
         assert kwargs["stop_game"] is False
         assert kwargs["stop_market"] is False
         callback = kwargs["on_complete"]
@@ -230,14 +246,14 @@ def test_removal_rechecks_external_ports_after_confirmation_before_worker(
     try:
         window._on_mod_remove_requested(candidate)
 
-        assert probes == [
-            int(app_module.Ports.GAME_TCP),
-            int(app_module.Ports.MARKET_RPC),
-            int(app_module.Ports.GAME_TCP),
-            int(app_module.Ports.MARKET_RPC),
-        ]
-        assert warnings and warnings[-1][1] == "Stop External EveJS Services"
-        assert "reachable again" in warnings[-1][2]
+        both = [int(app_module.Ports.GAME_TCP), int(app_module.Ports.MARKET_RPC)]
+        if became_live == "after-confirmation":
+            assert probes == both + [int(app_module.Ports.GAME_TCP)]
+            assert warnings and warnings[-1][1] == "Mod Operation"
+        else:
+            assert probes == both * 3
+            assert warnings and warnings[-1][1] == "Stop External EveJS Services"
+            assert "reachable again" in warnings[-1][2]
         assert window._lifecycle_thread is None
     finally:
         window.deleteLater()
@@ -258,7 +274,7 @@ def test_removal_refuses_active_native_character_maintenance(
     monkeypatch,
     active_attribute: str,
 ) -> None:
-    window = _window()
+    window = _window(tmp_path)
     candidate = _mod(tmp_path)
     setattr(window, active_attribute, object())
     window._docker_mode = lambda: False
@@ -296,7 +312,7 @@ def test_successful_worker_result_refreshes_mods_and_releases_lifecycle(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    window = _window()
+    window = _window(tmp_path)
     request = ManagedModRemovalRequest(
         _registration(tmp_path),
         ModDataPolicy.KEEP,
@@ -334,7 +350,7 @@ def test_missing_removal_worker_result_releases_slot_with_terminal_failure(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    window = _window()
+    window = _window(tmp_path)
     request = ManagedModRemovalRequest(
         _registration(tmp_path),
         ModDataPolicy.KEEP,
@@ -370,7 +386,7 @@ def test_missing_removal_worker_result_releases_slot_with_terminal_failure(
 def test_legacy_review_keeps_result_reservation_through_modal(qapp, tmp_path, monkeypatch):
     from src.core.mod_management import LegacyRemovalConflict
     from src.widgets.legacy_mod_removal_dialog import LegacyModRemovalDialog
-    window = _window()
+    window = _window(tmp_path)
     result = ManagedModRemovalResult(
         ManagedModRemovalRequest(_registration(tmp_path), ModDataPolicy.KEEP),
         False, "review required", review=(LegacyRemovalConflict("shared.json", "overlap", "absent", None),))
@@ -398,7 +414,7 @@ def test_managed_removal_worker_start_exception_does_not_claim_lifecycle_slot(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    window = _window()
+    window = _window(tmp_path)
     request = ManagedModRemovalRequest(
         _registration(tmp_path),
         ModDataPolicy.KEEP,
@@ -430,7 +446,7 @@ def test_managed_removal_worker_start_exception_does_not_claim_lifecycle_slot(
         assert window._lifecycle_worker is None
         assert window._lifecycle_result_received is False
         assert window._lifecycle_thread_finished is False
-        assert window._mods_page.lifecycle_busy is False
+        assert window._mods_page._lifecycle_busy is False
         assert failures and "simulated QThread start failure" in failures[-1]
     finally:
         window.deleteLater()

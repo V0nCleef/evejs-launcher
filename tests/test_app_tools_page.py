@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from hashlib import sha256
 from pathlib import Path
 import time
 
@@ -393,7 +394,7 @@ def test_central_handler_rejects_action_not_in_curated_definition(
 
 
 @pytest.mark.skipif(IS_LINUX, reason="Windows batch-wrapper and native window contract; Linux dispatch has separate coverage")
-def test_central_handler_confirmed_reset_launches_without_modifier(
+def test_central_handler_accepts_only_verified_reset_preview_even_after_yes(
     tools_window: MainWindow,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -403,19 +404,37 @@ def test_central_handler_confirmed_reset_launches_without_modifier(
         "launch_tool_wrapper",
         lambda entrypoint, arguments: calls.append((entrypoint, arguments)),
     )
-    monkeypatch.setattr(
-        app_module.QMessageBox,
-        "warning",
-        lambda *_args, **_kwargs: QMessageBox.StandardButton.Yes,
-    )
+    warnings = []
+
+    def confirm(_parent, _title, message, *_args, **_kwargs):
+        warnings.append(message)
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(app_module.QMessageBox, "warning", confirm)
     card = tools_window._tools_page.card_for("reset-local-databases")
     reset_action = next(
         action for action in card.tool.definition.actions if action.id == "reset"
     )
+    preview = next(action for action in card.tool.actions if action.id == "preview")
+    entrypoint = card.tool.absolute_entrypoint
+    script = entrypoint.with_suffix(".ps1")
+    script.write_bytes(b"# fixture preview\n")
+    # Pin a harmless fixture pair. Keep the actual file and digest checks in place.
+    for path in (entrypoint, script):
+        digest = sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        monkeypatch.setitem(app_module.reset_preview.PAIR, path.name, digest)
 
     tools_window._on_tool_launch_requested(card.tool, reset_action)
+    assert calls == []
+    assert warnings == [app_module.reset_preview.RISK]
 
-    assert calls == [(card.tool.absolute_entrypoint, ())]
+    tools_window._on_tool_launch_requested(card.tool, preview)
+    assert calls == [(entrypoint, ("/whatif",))]
+
+    script.write_bytes(b"# changed after review\n")
+    tools_window._on_tool_launch_requested(card.tool, preview)
+    assert calls == [(entrypoint, ("/whatif",))]
+    assert app_module.reset_preview.UNKNOWN in warnings[-1]
 
 
 @pytest.mark.skipif(IS_LINUX, reason="Windows batch-wrapper and native window contract; Linux dispatch has separate coverage")

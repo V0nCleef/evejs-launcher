@@ -95,6 +95,7 @@ def docker_overviews(qapp, tmp_path, monkeypatch, request):
         target_identity="docker:fixture", settings_identity="docker-settings", monitor_generation=1,
         game_runtime_identity="a" * 64,
     )
+    window._data_load_error = None
     window._data_selection = RuntimeDataSelection(
         None, None, "docker:fixture", "docker-settings", 1, "docker-game-store:" + "b" * 64,
     )

@@ -1,224 +1,155 @@
-"""Closed maintenance commands and recovery without a healthy client runtime."""
-import dataclasses
+"""Launcher-owned Classic preparation, verified snapshots and recovery."""
 from pathlib import Path
+from types import SimpleNamespace
+import os
 import sys
+import threading
 
 import pytest
 
 from test_linux_installation import linux_installation
-from src.core import linux_maintenance as maintenance
-from src.core.linux_installation import LinuxSetupError, file_sha256
+from src.core import linux_maintenance as maintenance, linux_classic_update as update
+from src.core.linux_installation import LinuxSetupError
+from src.core.linux_maintenance import LinuxMaintenanceAction as Action, LinuxMaintenanceRequest as Request
 
 
-@pytest.fixture
-def maintenance_root(linux_installation, monkeypatch):
-    tools = linux_installation.root / '.evejs-linux-tools'
+def test_backup_inventory_needs_no_install_program_or_working_game(linux_installation, monkeypatch):
+    root = linux_installation.root
+    (root / "config/version.json").write_text("broken metadata")
+    tools = root / ".evejs-linux-tools"
     tools.mkdir()
-    updater = tools / 'evejs-linux-update.py'
-    compat = tools / 'evejs-linux-lu-compat.py'
-    updater.write_text('verified updater fixture')
-    compat.write_text('verified compatibility fixture')
-    monkeypatch.setattr(maintenance, 'UPDATER_SHA256', file_sha256(updater))
-    monkeypatch.setitem(maintenance.SETUP_TOOL_HASHES, 'evejs-linux-lu-compat.py', file_sha256(compat))
-    monkeypatch.setattr(maintenance.shutil, 'which', lambda name: sys.executable)
-    return linux_installation.root
-
-
-def test_backup_inventory_does_not_require_healthy_client_or_version(maintenance_root):
-    (maintenance_root / 'config/version.json').write_text('broken version metadata')
-    request = maintenance.LinuxMaintenanceRequest(maintenance.LinuxMaintenanceAction.LIST_BACKUPS, maintenance_root)
-    command, root = maintenance.maintenance_command(request)
-    assert command[-1] == 'list'
-    assert command[-3:-1] == ['--repo', str(root)]
+    for name in ("evejs-linux-update.py", "install-evejs-linux.sh", "evejs-linux-lu-compat.py"):
+        (tools/name).write_text("raise AssertionError()")
+    import subprocess
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("No executable is needed"))
+    request = Request(Action.LIST_BACKUPS, root)
     assert not request.mutates
+    assert "No launcher backups" in maintenance.run_maintenance(request)
+    assert not hasattr(maintenance, "download_setup_bundle")
 
 
-@pytest.mark.parametrize('action,tail', [
-    (maintenance.LinuxMaintenanceAction.RESTORE, ['restore', '--yes']),
-    (maintenance.LinuxMaintenanceAction.RESTORE_DATA, ['restore', '--data-only', '--yes']),
-    (maintenance.LinuxMaintenanceAction.RESTORE_PROGRAM, ['restore', '--program-only', '--yes']),
-    (maintenance.LinuxMaintenanceAction.PRUNE_BACKUPS, ['prune', '--keep', '3', '--yes']),
-    (maintenance.LinuxMaintenanceAction.RESEED_MARKET, ['reseed-market', 'v1', '--yes']),
-])
-def test_exact_maintenance_commands(maintenance_root, action, tail):
-    request = maintenance.LinuxMaintenanceRequest(action, maintenance_root)
-    command, _ = maintenance.maintenance_command(request)
-    assert command[4:] == tail
-    assert request.mutates
+@pytest.mark.parametrize("backup", ["", "../other", "/absolute", "--program-only", "folder\\escape", "line\nbreak"])
+def test_restore_needs_exact_selected_backup(linux_installation, monkeypatch, backup):
+    monkeypatch.setattr(update, "_classic", lambda request: linux_installation)
+    with pytest.raises(LinuxSetupError, match="Select a launcher backup"):
+        update.maintain(Request(Action.RESTORE, linux_installation.root, backup=backup))
 
 
-def test_update_preview_never_requests_confirmation_or_mutation(maintenance_root, tmp_path):
-    release = tmp_path / 'release with spaces.zip'
-    release.touch()
-    request = maintenance.LinuxMaintenanceRequest(maintenance.LinuxMaintenanceAction.PREVIEW_UPDATE,
-                                                 maintenance_root, release_zip=release)
-    command, _ = maintenance.maintenance_command(request)
-    assert command[4:] == ['update', str(release.resolve()), '--preview']
-    assert not request.mutates
+@pytest.mark.parametrize("keep", [0, -1, 21, True, "3"])
+def test_prune_has_bounded_positive_retention(linux_installation, keep):
+    with pytest.raises(LinuxSetupError, match="between 1 and 20"):
+        update.maintain(Request(Action.PRUNE_BACKUPS, linux_installation.root, keep=keep))
 
 
-@pytest.mark.parametrize('backup', ['../other', '/absolute', '--program-only', 'folder\\escape', 'line\nbreak'])
-def test_restore_rejects_out_of_root_or_option_shaped_names(maintenance_root, backup):
-    request = maintenance.LinuxMaintenanceRequest(maintenance.LinuxMaintenanceAction.RESTORE,
-                                                 maintenance_root, backup=backup)
-    with pytest.raises(LinuxSetupError):
-        maintenance.maintenance_command(request)
+def test_unrecognized_market_profile_rejected(linux_installation):
+    with pytest.raises(LinuxSetupError, match="Market profile"):
+        update.reseed(Request(Action.RESEED_MARKET, linux_installation.root, market_profile="unknown"))
 
 
-@pytest.mark.parametrize('keep', [0, -1, 21, True, '3'])
-def test_prune_has_a_bounded_positive_retention(maintenance_root, keep):
-    request = maintenance.LinuxMaintenanceRequest(maintenance.LinuxMaintenanceAction.PRUNE_BACKUPS,
-                                                 maintenance_root, keep=keep)
-    with pytest.raises(LinuxSetupError):
-        maintenance.maintenance_command(request)
+def test_preview_does_not_run_an_update(linux_installation, tmp_path, monkeypatch):
+    archive = tmp_path / "EveJS.zip"
+    archive.write_bytes(b"fixture")
+    monkeypatch.setattr(update, "_classic", lambda request: linux_installation)
+    monkeypatch.setattr(update, "_transaction", lambda *a: pytest.fail("preview must not replace files"))
+    monkeypatch.setattr(update, "_unpack_update", lambda *a: SimpleNamespace(version="261130.2"))
+    request = Request(Action.PREVIEW_UPDATE, linux_installation.root, release_zip=archive)
+    assert not request.mutates and "261130.2" in update.maintain(request)
 
 
-def test_missing_v4_seeder_is_unavailable(maintenance_root):
-    request = maintenance.LinuxMaintenanceRequest(maintenance.LinuxMaintenanceAction.RESEED_MARKET,
-                                                 maintenance_root, market_profile='v4')
-    with pytest.raises(LinuxSetupError, match='v4'):
-        maintenance.maintenance_command(request)
-
-
-def test_changed_helper_is_never_executed(maintenance_root):
-    (maintenance_root / '.evejs-linux-tools/evejs-linux-update.py').write_text('modified')
-    request = maintenance.LinuxMaintenanceRequest(maintenance.LinuxMaintenanceAction.LIST_BACKUPS, maintenance_root)
-    with pytest.raises(LinuxSetupError, match='supported Linux Setup'):
-        maintenance.maintenance_command(request)
-
-
-def test_verified_previous_tool_pair_remains_usable(maintenance_root, monkeypatch):
-    tools = maintenance_root / '.evejs-linux-tools'
-    previous = (file_sha256(tools / 'evejs-linux-update.py'),
-                file_sha256(tools / 'evejs-linux-lu-compat.py'))
-    monkeypatch.setattr(maintenance, 'LEGACY_MAINTENANCE_TOOLS', frozenset({previous}))
-    monkeypatch.setattr(maintenance, 'UPDATER_SHA256', '0' * 64)
-    monkeypatch.setitem(maintenance.SETUP_TOOL_HASHES, 'evejs-linux-lu-compat.py', '1' * 64)
-    command, _ = maintenance.maintenance_command(maintenance.LinuxMaintenanceRequest(
-        maintenance.LinuxMaintenanceAction.LIST_BACKUPS, maintenance_root))
-    assert command[-1] == 'list'
-
-
-def test_mixed_verified_tool_versions_are_refused(maintenance_root, monkeypatch):
-    tools = maintenance_root / '.evejs-linux-tools'
-    previous_updater = file_sha256(tools / 'evejs-linux-update.py')
-    monkeypatch.setattr(maintenance, 'LEGACY_MAINTENANCE_TOOLS',
-                        frozenset({(previous_updater, '1' * 64)}))
-    monkeypatch.setattr(maintenance, 'UPDATER_SHA256', '0' * 64)
-    with pytest.raises(LinuxSetupError, match='mixed maintenance tools'):
-        maintenance.maintenance_command(maintenance.LinuxMaintenanceRequest(
-            maintenance.LinuxMaintenanceAction.LIST_BACKUPS, maintenance_root))
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='Linux file locking')
-def test_mutation_holds_root_and_client_locks_through_final_check(maintenance_root, monkeypatch):
-    from src.core import linux_process
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux file locking")
+def test_mutation_holds_both_locks_through_the_operation(linux_installation, monkeypatch):
     from src.core.mod_lifecycle_lock import acquire_mod_lifecycle_lease, ModLifecycleBusyError
     from src.core.linux_client import client_launch_lock
-    import threading
-    request = maintenance.LinuxMaintenanceRequest(maintenance.LinuxMaintenanceAction.PRUNE_BACKUPS, maintenance_root)
+    root = linux_installation.root
     observed = []
 
     def check(_):
         with pytest.raises(ModLifecycleBusyError):
-            acquire_mod_lifecycle_lease(maintenance_root, timeout_sec=0)
+            acquire_mod_lifecycle_lease(root, timeout_sec=0)
         errors = []
+
         def other_client():
             try:
                 with client_launch_lock(timeout_seconds=0.02):
-                    errors.append('unexpectedly acquired')
+                    errors.append("unexpectedly acquired")
             except LinuxSetupError:
                 pass
         thread = threading.Thread(target=other_client)
         thread.start()
         thread.join(timeout=1)
         assert not thread.is_alive() and not errors
-        observed.append('stopped check under locks')
+        observed.append("locked")
+        return "done"
 
-    def execute(*args, **kwargs):
-        check(request)
-        return 'done'
-
-    monkeypatch.setattr(maintenance, 'assert_maintenance_stopped', check)
-    monkeypatch.setattr(linux_process, 'run_bounded', execute)
-    assert maintenance.run_maintenance(request) == 'done'
-    assert len(observed) == 2
-    with acquire_mod_lifecycle_lease(maintenance_root):
+    monkeypatch.setattr(maintenance, "assert_maintenance_stopped", check)
+    monkeypatch.setattr(update, "maintain", check)
+    assert maintenance.run_maintenance(Request(Action.PRUNE_BACKUPS, root)) == "done"
+    assert observed == ["locked", "locked"]
+    with acquire_mod_lifecycle_lease(root):
         pass
 
 
-@pytest.mark.parametrize('terminal,flags', [
-    ('konsole', ['--separate', '--nofork', '-e']),
-    ('gnome-terminal', ['--wait', '--']),
-    ('xterm', ['-e']),
-])
-def test_terminal_keeps_wizard_arguments_as_literal_argv(monkeypatch, terminal, flags):
-    monkeypatch.setattr(maintenance.shutil, 'which', lambda name: '/bin/' + name if name == terminal else None)
-    args = ['/bin/bash', '/folder with spaces/installer;literal.sh', '--no-launch']
-    assert maintenance.terminal_command(args) == ['/bin/' + terminal, *flags, *args]
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux atomic exchange")
+@pytest.mark.parametrize("fail", [False, True])
+def test_atomic_activation_retains_paired_data_and_rolls_back(linux_installation, monkeypatch, fail):
+    from src.core import linux_market, linux_client
+    root = linux_installation.root
+    for name in ("game", "market", "market-wal"):
+        (root/name).write_text(name + "-original")
+    request = Request(Action.UPDATE, root)
+    monkeypatch.setattr(update, "assert_maintenance_stopped", lambda r: None)
+    monkeypatch.setattr(linux_client, "require_client_trust", lambda i: None)
+    monkeypatch.setattr(linux_client, "require_client_patches", lambda i: None)
+    monkeypatch.setattr(linux_market, "build_market", lambda i: None)
+    monkeypatch.setattr(update, "LinuxInstallation", SimpleNamespace(load=lambda _:
+        SimpleNamespace(verified_market_binary=lambda: check())))
 
+    def check():
+        assert (root / "version").read_text() == "new"
+        if fail:
+            raise RuntimeError("cold start failed")
 
-@pytest.mark.parametrize('mode,expected', [
-    (maintenance.LinuxSetupMode.INSTALL, ['--mode', 'install']),
-    (maintenance.LinuxSetupMode.PREPARE, ['--mode', 'compat']),
-    (maintenance.LinuxSetupMode.PREFIX, ['--mode', 'prefix']),
-])
-def test_setup_mode_and_existing_root_are_explicit(linux_installation, tmp_path, monkeypatch, mode, expected):
-    folder = tmp_path / 'verified setup'
-    folder.mkdir()
-    installer = folder / 'install-evejs-linux.sh'
-    installer.write_bytes(b'fixture installer')
-    monkeypatch.setattr(maintenance, 'verify_setup_bundle', lambda path: folder)
-    monkeypatch.setattr(maintenance, 'INSTALLER_SHA256', file_sha256(installer))
-    monkeypatch.setattr(maintenance.shutil, 'which', lambda name: '/bin/bash')
-    request = maintenance.LinuxSetupRequest(mode, linux_installation.root if mode is not maintenance.LinuxSetupMode.INSTALL else None)
-    command = maintenance.installer_command(folder, request)
-    assert command[:3] == ['/bin/bash', str(installer.resolve()), '--no-launch']
-    assert command[3:5] == expected
-    assert command[5:] == ([] if mode is maintenance.LinuxSetupMode.INSTALL else ['--existing', str(linux_installation.root)])
+    def change(candidate, folder):
+        update._copy(root, candidate)
+        (candidate/"version").write_text("new")
 
-
-@pytest.mark.parametrize("fail", [None, "certificate", "checksum"])
-def test_linux_setup_download_uses_verified_transport_and_pinned_cache(tmp_path, monkeypatch, fail):
-    import hashlib
-    import io
-    import ssl
-    import urllib.error
-    import urllib.request
-    import zipfile
-    from src.core import host
-
-    content = b"reviewed installer"
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("Linux Setup/install-evejs-linux.sh", content)
-    payload = buffer.getvalue()
-    monkeypatch.setattr(maintenance, "SETUP_ARCHIVE_SHA256",
-                        (hashlib.sha256(payload).hexdigest() if fail != "checksum" else "0" * 64))
-    monkeypatch.setattr(maintenance, "SETUP_TOOL_HASHES",
-                        {"install-evejs-linux.sh": hashlib.sha256(content).hexdigest()})
-    monkeypatch.setattr(host, "cache_directory", lambda: tmp_path)
-    verified = ssl.create_default_context()
-    monkeypatch.setattr(maintenance, "update_ssl_context", lambda: verified)
-    requests = []
-
-    def download(request, *, context, timeout):
-        assert context is verified and context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
-        assert request.full_url == maintenance.SETUP_URL and "/v1.23/" in request.full_url
-        assert timeout == 30
-        requests.append(request)
-        if fail == "certificate":
-            raise urllib.error.URLError(ssl.SSLCertVerificationError("untrusted issuer"))
-        return io.BytesIO(payload)
-
-    monkeypatch.setattr(urllib.request, "urlopen", download)
-    installed = tmp_path / "linux-setup/v1.23"
     if fail:
-        with pytest.raises(LinuxSetupError, match=("system certificates" if fail == "certificate" else "checksum")):
-            maintenance.download_setup_bundle()
-        assert list(installed.parent.iterdir()) == []
+        with pytest.raises(RuntimeError, match="cold start"):
+            update._transaction(request, change)
+        assert not (root/"version").exists()
+        assert not update.backup_paths(root)
     else:
-        assert maintenance.download_setup_bundle() == installed
-        assert (installed / "install-evejs-linux.sh").read_bytes() == content
-        assert maintenance.download_setup_bundle() == installed
-    assert len(requests) == 1
+        update._transaction(request, change)
+        [path] = update.backup_paths(root)
+        backup = update._backup(path)
+        assert not (backup/"version").exists()
+        assert (backup/"market-wal").read_text() == "market-wal-original"
+        (backup/"game").write_text("changed")
+        with pytest.raises(LinuxSetupError, match="changed"):
+            update._backup(path)
+    for name in ("game", "market", "market-wal"):
+        assert (root/name).read_text() == name + "-original"
+
+
+def test_modes_are_launcher_operations(monkeypatch, tmp_path):
+    from src.core import linux_classic_setup
+    monkeypatch.setattr(maintenance.os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(maintenance.sys, "platform", "linux")
+    launched = []
+    monkeypatch.setattr(linux_classic_setup, "install", lambda request, progress: launched.append(request))
+    for mode in maintenance.LinuxSetupMode:
+        request = maintenance.LinuxSetupRequest(mode, tmp_path)
+        maintenance.run_installer(request)
+        assert launched[-1] is request
+    assert len(launched) == 3
+
+
+def test_integrated_setup_never_downloads_or_launches_external_tools():
+    folder = Path(maintenance.__file__).parent
+    for name in ("linux_maintenance", "linux_client", "linux_classic_setup", "linux_classic_update",
+                 "linux_cdn", "lu_linux_client", "lu_linux_native", "lu_docker_records",
+                 "evejs_update_handoff", "linux_static_data", "client_copy"):
+        code = (folder / (name+".py")).read_text(encoding="utf-8")
+        for blocked in ("download_setup_bundle", "install-evejs-linux.sh", "Daghie/evejs-linux-setup",
+                        "evejs-linux-client-preflight.py", "evejs-linux-update.py", "evejs-linux-static-data.py"):
+            assert blocked not in code, (name, blocked)

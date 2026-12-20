@@ -3,7 +3,7 @@ from pathlib import Path
 from subprocess import SubprocessError
 import threading
 
-from PyQt6.QtCore import QDir, QThread, pyqtSignal
+from PyQt6.QtCore import QDir, QThread, Qt, pyqtSignal
 from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
                              QLineEdit, QPushButton, QVBoxLayout)
 
@@ -54,8 +54,8 @@ class _CopyWorker(QThread):
                                       scan_progress=self.scan_progress.emit)
         except (OSError, ValueError, RuntimeError) as error:
             self.complete.emit(None, str(error))
-        except SubprocessError:
-            self.complete.emit(None, 'Could not prepare the copy. Check the selected client and its setup.')
+        except SubprocessError as error:
+            self.complete.emit(None, f'Client verification failed ({type(error).__name__}). Check the client tools and retry.')
         else:
             self.complete.emit(path, '')
 
@@ -80,12 +80,14 @@ def client_copy_panel(*, for_lu, available=True):
               f"(TQ) for {target}. Your {source} setup stays as it is.")
     paragraph("Both copies use the same large graphics folder (ResFiles). <b>Keep that folder where it is.</b> "
               "We’ll check that the versions match before copying.")
-    if not available:
+    if not available and not (for_lu and IS_LINUX):
         paragraph("To enable copying, add a Classic playthrough with EVE build 3724492. "
                   "You can also browse to your own separate client below.")
     button = QPushButton(f"Create {target} TQ from {source}…")
     button.setAutoDefault(False)
     button.setEnabled(available)
+    if IS_LINUX and for_lu and not available:
+        panel.hide()
     layout.addWidget(button)
     return panel, button
 
@@ -104,7 +106,8 @@ class ClientCopyDialog(QDialog):
             from .lu_setup_style import decorate
             decorate(self)
         self.certificate = certificate
-        self.destination_name = destination.name
+        self.destination_name = destination.name if destination else (
+            "EveJS-LU-Client" if for_lu else "EveJS-Classic-Client")
         self.result_path = None
         self.result_artifact = None
         self.cleanup_thread = None
@@ -124,7 +127,8 @@ class ClientCopyDialog(QDialog):
         layout.addWidget(self.sources)
 
         layout.addWidget(QLabel('New client folder'))
-        self.destination = QLineEdit(QDir.toNativeSeparators(str(destination)))
+        self.destination = QLineEdit(QDir.toNativeSeparators(str(destination)) if destination else "")
+        self.destination.setPlaceholderText("Choose a new or empty folder for this client")
         from .lu_setup_style import path_font
         path_font(self.sources, self.destination)
         self.destination.setAccessibleName('New client folder')
@@ -136,6 +140,7 @@ class ClientCopyDialog(QDialog):
         layout.addLayout(row)
 
         self.status = QLabel('The launcher will verify the files and check available space before copying.')
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.scan = ClientCopyScan(self) if for_lu else None
@@ -143,7 +148,7 @@ class ClientCopyDialog(QDialog):
             layout.addWidget(self.scan)
             self.scan.hide()
         if IS_LINUX and not for_lu:
-            next_step = QLabel('Choose this new client folder when preparing your regular server with Linux Setup.')
+            next_step = QLabel('Select this new client when setting up EveJS Classic in the launcher.')
             next_step.setWordWrap(True)
             layout.addWidget(next_step)
         self.controls = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
@@ -156,10 +161,15 @@ class ClientCopyDialog(QDialog):
     def _choose_destination(self):
         parent = LocalizedFileDialog.getExistingDirectory(self, 'Choose where to put the new client')
         if parent:
-            self.destination.setText(QDir.toNativeSeparators(str(Path(parent) / self.destination_name)))
+            from src.core.lu_destination import suggested_folder
+            self.destination.setText(QDir.toNativeSeparators(str(suggested_folder(parent, self.destination_name))))
 
     def _copy(self):
         if self.worker is not None:
+            return
+        if not self.destination.text().strip():
+            self.status.setText("Choose a new client folder for the copy.")
+            self.destination.setFocus()
             return
         self.result_error = ''
         self.close_requested = False

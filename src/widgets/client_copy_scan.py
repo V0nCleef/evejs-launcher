@@ -176,6 +176,12 @@ class ClientCopyScan(QWidget):
         self._timer.stop()
         if succeeded:
             self.update_progress(ClientCopyStage.READY, 0, 0)
+        else:
+            for threshold, _, label in self._rows:
+                if self._scope.stage < threshold:
+                    label.setText(translate_ui_phrase("Stopped"))
+                    label.setStyleSheet("background:transparent; color:#ffb18a;")
+                    break
 
     def _set_motion(self, allowed):
         if self._running and allowed:

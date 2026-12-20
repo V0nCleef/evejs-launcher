@@ -438,9 +438,9 @@ def resolve_tools(
     from .host import IS_LINUX
     if IS_LINUX and backend is RuntimeBackend.NATIVE:
         definition = ToolDefinition(
-            'linux-maintenance', 'Linux installation and maintenance', 'Client & Setup', 'Linux Setup',
+            'linux-maintenance', 'Linux installation and maintenance', 'Client & Setup', 'Built-in setup',
             'Install or prepare EveJS, preview updates, restore backups, retain backups and reseed Market.',
-            Path('.evejs-linux-tools/evejs-linux-update.py'), 'LX', 'client', 'Linux Setup v1.19',
+            Path('.evejs-linux.conf'), 'LX', 'client', 'Built-in Linux setup',
             (ToolAction('open', 'Open…'),))
         action = ResolvedToolAction(definition.actions[0], ToolDispatchKind.LINUX_MAINTENANCE)
         return (ResolvedTool(definition, None, True, actions=(action,)), *_unavailable_tools(

@@ -235,6 +235,12 @@ def test_failed_read_only_worker_does_not_silence_the_next_committed_import(qapp
     _loader(root, 'A')
     page = _mods_page(qapp, monkeypatch, root, RuntimeBackend.NATIVE)
     owner = QMainWindow()
+    owner._cfg = {
+        "evejs_root": str(root),
+        "active_installation_profile": "fixture",
+        "runtime_backend": RuntimeBackend.NATIVE.value,
+        "installation_kind": "classic",
+    }
     owner._set_operation_controls_busy = page.set_lifecycle_busy
     owner._docker_mode = lambda: False
     coordinator = ModCoordinator(owner)

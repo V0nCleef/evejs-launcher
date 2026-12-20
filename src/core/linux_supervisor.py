@@ -55,6 +55,7 @@ class SupervisedServiceProcess:
         self.pid = descriptor['pid']
         self.started = descriptor['started']
         self.termination_signal = termination_signal
+        self.shared_store_game = False
         self.returncode = None
         self._released = False
         self._stop_observer = threading.Event()
@@ -114,10 +115,40 @@ class SupervisedServiceProcess:
         # GUI timers read a cached value; IPC and /proc scans stay off the GUI.
         return self.returncode
 
+    def _signal_game_leader(self, value):
+        """Let the World process drain Scheduler and Wallet through its own hooks."""
+        # A supervisor surviving an update may predate this policy. Its
+        # authenticated status and full-group wait still own the lifecycle.
+        self._query('status')
+        if self.returncode is not None:
+            return True
+        if not hasattr(os, 'pidfd_open') or not hasattr(signal, 'pidfd_send_signal'):
+            raise OSError('Linux Game shutdown requires process descriptor support.')
+        try:
+            fd = os.pidfd_open(self.pid)
+            try:
+                proc = Path('/proc') / str(self.pid)
+                fields = (proc / 'stat').read_text().rsplit(')', 1)[-1].split()
+                if (len(fields) < 20 or fields[19] != self.started
+                        or fields[1:4] != [str(self.descriptor['supervisorPid']), str(self.pid), str(self.pid)]
+                        or proc.stat().st_uid != self.descriptor['uid']
+                        or os.readlink(proc / 'exe') != self.descriptor['image']):
+                    raise OSError('The supervised Linux Game process identity changed.')
+                signal.pidfd_send_signal(fd, value)
+            finally:
+                os.close(fd)
+        except (ProcessLookupError, FileNotFoundError):
+            # The leader can finish while its children are draining. Never
+            # turn this race into a group interrupt. Wait for supervisor status.
+            self._query('status')
+        return True
+
     def send_group_signal(self, value):
         if value not in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
             raise ValueError('Unsupported service signal.')
         if self.returncode is None:
+            if self.shared_store_game and value in (signal.SIGINT, signal.SIGTERM):
+                return self._signal_game_leader(value)
             self._query('signal', signal=int(value))
         return True
 

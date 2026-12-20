@@ -7,8 +7,8 @@ import pytest
 from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtWidgets import QMainWindow
 
-from src import app as app_module
-from src.app import MainWindow
+from src import lu_prototype as app_module
+from src.lu_prototype import LivingUniverseLauncher
 from src.core.application_operations import active_mutations, update_blocked
 from src.core.runtime.docker_cli import DockerCommandRunner
 from src.core import save_migration_storage as storage
@@ -16,15 +16,20 @@ from src.ui.installation_coordinator import InstallationBar
 
 
 def owner():
-    window = MainWindow.__new__(MainWindow)
+    window = LivingUniverseLauncher.__new__(LivingUniverseLauncher)
     QMainWindow.__init__(window)
-    window._save_migration_thread = object()
+    window._save_migration_worker = None
+    window._lu_install_dialog = window._lu_world_update_dialog = None
+    window._lu_preview = False
+    window._server_proc = window._market_proc = None
+    window._check_playthrough_recovery = lambda: True
     window._cfg = {}
     return window
 
 
 def test_retained_migration_blocks_update_lifecycle_settings_switch_and_close(qapp):
     window = owner()
+    window._save_migration_worker = object()
     try:
         assert "save_migration" in active_mutations(window)
         assert update_blocked(window)
@@ -34,35 +39,50 @@ def test_retained_migration_blocks_update_lifecycle_settings_switch_and_close(qa
         bar = SimpleNamespace(_launcher=window)
         assert InstallationBar.rejection(bar)
         event = QCloseEvent()
-        window._close_launcher(event)
+        window.closeEvent(event)
         assert not event.isAccepted()
     finally:
         # This is deliberately not a running worker or a complete app window.
-        window._save_migration_thread = None
+        window._save_migration_worker = None
         window.deleteLater()
 
 
-def test_footer_refresh_does_not_rebuild_an_unchanged_migration_picker(tmp_path):
-    calls = []
-    page = SimpleNamespace(busy=False, set_installations=lambda *args: calls.append(args))
-    window = SimpleNamespace(_cfg={'evejs_root':str(tmp_path),'runtime_backend':'native'},
-                             _save_migration_page=page)
-    MainWindow._refresh_save_migration_installations(window)
-    MainWindow._refresh_save_migration_installations(window)
-    assert len(calls) == 1
-    page.busy = True
-    window._cfg['client_path'] = str(tmp_path/'changed-client')
-    MainWindow._refresh_save_migration_installations(window)
-    assert len(calls) == 1
-    page.busy = False
-    MainWindow._refresh_save_migration_installations(window)
-    assert len(calls) == 2
+def test_footer_refresh_does_not_rebuild_an_unchanged_migration_picker(qapp, tmp_path):
+    from PyQt6.QtTest import QSignalSpy
+    from src.pages.save_migration_page import SaveMigrationPage
+    window = owner()
+    window._cfg = {"evejs_root": str(tmp_path), "runtime_backend": "native"}
+    window._service_monitor = None
+    window._build_runtime_snapshot = lambda: object()
+    statuses = []
+    window._apply_runtime_snapshot = statuses.append
+    page = window._save_migration_page = SaveMigrationPage(
+        parent=window, verifier=None, can_start=window._can_migrate_save,
+        installation_label=lambda entry: entry["name"],
+    )
+    inserted = QSignalSpy(page.source.model().rowsInserted)
+    try:
+        window._refresh_save_migration()
+        window._update_status_bar()
+        window._update_status_bar()
+        assert len(statuses) == 2 and len(inserted) == 1
+        page._worker = object()
+        changed = str(tmp_path / "changed-client")
+        window._cfg["client_path"] = changed
+        window._refresh_save_migration()
+        assert len(inserted) == 1
+        assert page.source.currentData().settings["client_path"] != changed
+        page._worker = None
+        window._refresh_save_migration()
+        assert len(inserted) == 2
+        assert page.source.currentData().settings["client_path"] == changed
+    finally:
+        window.deleteLater()
 
 
-@pytest.mark.parametrize("retained", ["_save_migration_thread", "_client_launch_request", "_update_install_worker"])
+@pytest.mark.parametrize("retained", ["_save_migration_worker", "_client_launch_request", "_update_install_worker"])
 def test_migration_refuses_an_existing_retained_operation(qapp, monkeypatch, retained):
     window = owner()
-    window._save_migration_thread = None
     setattr(window, retained, object())
     messages = []
     monkeypatch.setattr(app_module.QMessageBox, "information", lambda *args: messages.append(args))
@@ -76,7 +96,6 @@ def test_migration_refuses_an_existing_retained_operation(qapp, monkeypatch, ret
 
 def test_migration_does_not_close_running_clients(qapp, monkeypatch):
     window = owner()
-    window._save_migration_thread = None
     window._tracker = SimpleNamespace(running_count=1)
     monkeypatch.setattr(app_module.QMessageBox, "information", lambda *args: None)
     try:
@@ -138,7 +157,7 @@ def test_transfer_progress_cannot_be_dismissed_mid_transaction(qapp):
 @pytest.mark.parametrize("empty_error", [False, True])
 def test_worker_start_failure_releases_ownership_and_keeps_page_usable(qapp, monkeypatch, empty_error):
     from src.pages import save_migration_page as page_module
-    page = page_module.SaveMigrationPage(verifier=lambda *a: None, can_start=lambda: True,
+    page = page_module.SaveMigrationPage(verifier=lambda *a: None, can_start=lambda source, target: True,
                                          installation_label=lambda entry: entry['name'])
     ownership = []
     outcomes = []

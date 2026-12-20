@@ -1,5 +1,8 @@
 """Account and character discovery from EveJS SQLite database."""
+from contextlib import closing, contextmanager
 import json
+import os
+import weakref
 import math
 import sqlite3
 import threading
@@ -8,6 +11,29 @@ from pathlib import Path
 from typing import Callable
 
 from .evejs_compatibility import SHARED_STORE_APPLICATION_ID, SHARED_STORE_SCHEMA_VERSIONS
+
+
+# Even mode=ro can rebuild the SQLite WAL index. Serialize only reads of
+# this particular Game file with the launch worker's stopped-pair checks.
+# These locks are process-local. External changes must still fail validation.
+_reader_locks = weakref.WeakValueDictionary()
+_reader_guard = threading.Lock()
+
+
+def roster_lock(path: Path):
+    key = os.path.normcase(os.path.abspath(path))
+    with _reader_guard:
+        lock = _reader_locks.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _reader_locks[key] = lock
+        return lock
+
+
+@contextmanager
+def _roster_connection(path):
+    with roster_lock(path), closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as con:
+        yield con
 
 
 def _finite_number(value: object) -> bool:
@@ -37,8 +63,11 @@ def _wallet_balances(con: sqlite3.Connection, char_id: int | None = None) -> dic
         version, = con.execute("PRAGMA user_version").fetchone()
         if version not in SHARED_STORE_SCHEMA_VERSIONS:
             return {}
+        columns = {row[1] for row in con.execute("PRAGMA table_info(character_wallets)")}
+        key = ("w.legacy_key = 'character:' || c.key" if "legacy_key" in columns
+               else "w.character_id = c.key")
         sql = ("SELECT c.key, w.balance_cents / 100.0 FROM characters c "
-               "JOIN character_wallets w ON w.legacy_key = 'character:' || c.key")
+               "JOIN character_wallets w ON " + key)
     elif con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='walletAuthorityState'").fetchone():
         sql = ("SELECT c.key, json_extract(w.json, '$.balance') FROM characters c "
                "JOIN walletAuthorityState w ON w.key = 'character:' || c.key")
@@ -226,11 +255,8 @@ def _load_accounts_from_database(
     if not db_path.exists():
         return []
 
-    con = sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=ro", uri=True)
-    try:
+    with _roster_connection(db_path) as con:
         return _read_accounts(con, resolve_location, publish_roster=publish_roster)
-    finally:
-        con.close()
 
 
 def _read_accounts(
@@ -325,9 +351,8 @@ def _get_character_detail_from_database(
     if not db_path.exists():
         return None
 
-    con = sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=ro", uri=True)
-    cur = con.cursor()
-    try:
+    with _roster_connection(db_path) as con:
+        cur = con.cursor()
         con.execute("BEGIN")
         for (blob,) in cur.execute("SELECT json FROM characters WHERE key = ?", (str(char_id),)):
             data = json.loads(blob)
@@ -342,8 +367,6 @@ def _get_character_detail_from_database(
             if location:
                 data["solarSystemName"] = location
             return data
-    finally:
-        con.close()
     return None
 
 

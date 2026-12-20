@@ -167,6 +167,7 @@ _STOP_SERVICES = {
     DockerLifecycleAction.STOP_ALL: ("server", "market"),
 }
 _STARTUP_POLL_INTERVAL_SEC = 2.0
+_LU_CANCEL_BOOT_TIMEOUT_SEC = 600.0
 # Docker may step its guest clock during startup. The shared GameStore's
 # supported lease setting keeps its ownership fence intact across those steps.
 _GAME_LEASE_OVERRIDE = json.dumps({"services": {"server": {"environment": {
@@ -276,11 +277,18 @@ class ManagedComposeController:
     ) -> DockerLifecycleResult | None:
         cancellation = self._startup_cancellation
         if not self._verification_only and action in _STARTUP_SERVICES and cancellation is not None and cancellation.is_set():
-            return DockerLifecycleResult(action, False, records=records, target_identity=target_identity,
-                                         diagnostic_code="startup_cancelled", cancelled=True,
-                                         startup_runtimes=tuple((role, identity) for role, (_, identity)
-                                             in self._startup_identities.items() if role in self._startup_stop_roles))
+            return self._cancelled_result(action, target_identity, records)
         return None
+
+    def _cancelled_result(self, action, target_identity, records) -> DockerLifecycleResult:
+        return DockerLifecycleResult(action, False, records=records, target_identity=target_identity,
+                                     diagnostic_code="startup_cancelled", cancelled=True,
+                                     startup_runtimes=tuple((role, identity) for role, (_, identity)
+                                         in self._startup_identities.items() if role in self._startup_stop_roles))
+
+    def _lu_cancelling(self) -> bool:
+        return (self._lu_probe is not None and self._startup_cancellation is not None
+                and self._startup_cancellation.is_set())
 
     def _trace(self, action, stage, *, target=None, records=None, reason=""):
         states = ",".join(f"{name}:{record.state.value}:{record.short_id or 'absent'}"
@@ -314,7 +322,27 @@ class ManagedComposeController:
                         return result
                     self._inspector = ComposeInspector(self._runner)
                     self._lu_probe = Gate(self._runner,self._target)
-            result = self._execute_with_lease(action)
+            if self._lu_probe is None:
+                result = self._execute_with_lease(action)
+            else:
+                # A roster query may already own a Compose one-off and touch
+                # Game's SQLite index. Drain it on the worker before preflight.
+                from ..mod_lifecycle_lock import DockerOfflineExportBusyError, pause_docker_offline_exports
+                try:
+                    with pause_docker_offline_exports(self._target.project_directory):
+                        result = self._execute_with_lease(action)
+                except DockerOfflineExportBusyError:
+                    result = DockerLifecycleResult(
+                        action, False, error="The launcher is still reading the pilot list. Wait for it to finish and try again.",
+                        target_identity=self._expected_target_identity, diagnostic_code="lu_roster_busy",
+                    )
+            if (self._lu_cancelling() and self._startup_stop_roles and not result.succeeded
+                    and not result.cancelled and result.diagnostic_code != "cancel_unverified"):
+                # Cancellation may race a failed CLI command or an inspection
+                # failure. A deferred window close must not issue Stop All.
+                result = replace(result, diagnostic_code="cancel_unverified", startup_runtimes=(),
+                    error=(result.error or "LU Docker startup could not be verified.")
+                          + " Automatic stop was withheld. Check the service consoles before retrying.")
             return result
         finally:
             self._runner, self._inspector, self._lu_probe = runner, inspector, None
@@ -434,11 +462,28 @@ class ManagedComposeController:
                 # enforce package safety before reusing a prepared runtime.
                 review(self._config if fresh_binds else None, self._inspector)
             command = _COMMANDS[action]
+            if action in (DockerLifecycleAction.STOP_GAME, DockerLifecycleAction.STOP_ALL):
+                from ..lu_stopped_volume import selected
+                lu = selected(self._target, self._lu_selected)
+                if action is DockerLifecycleAction.STOP_ALL and (self._expected_stop_runtimes or lu):
+                    return self._stop_stack_in_order(preflight.records, target_identity, lu=lu)
+                if lu and action is DockerLifecycleAction.STOP_GAME:
+                    if self._expected_stop_runtimes and self._expected_stop_runtimes.keys() != {"server"}:
+                        raise ValueError("The requested stop does not match the cancelled startup services.")
+                    if self._expected_stop_runtimes or not _safely_stopped(preflight.records.get("server")):
+                        self._stop_lu_game(self._stop_binding("server", preflight.records), target_identity)
+                    return self._poll(action, target_identity)
             if self._expected_stop_runtimes:
-                runtime_ids = self._validated_stop_runtimes(action, preflight.records)
+                roles = _STOP_SERVICES.get(action, ())
+                if len(roles) != 1 or self._expected_stop_runtimes.keys() != set(roles):
+                    raise ValueError("The requested stop does not match the cancelled startup services.")
+                binding = self._stop_binding(roles[0], preflight.records)
+                if action is DockerLifecycleAction.STOP_MARKET:
+                    self._stop_checked_market(binding, target_identity)
+                    return self._poll(action, target_identity)
                 if not self._target_matches(target_identity):
                     raise ValueError("The Docker project changed before the selected runtime could be stopped.")
-                self._runner.run(("stop", *runtime_ids), cwd=self._target.project_directory,
+                self._runner.run(("stop", binding[0]), cwd=self._target.project_directory,
                                  timeout=self._command_timeouts[action])
                 return self._poll(action, target_identity)
             self._trace(action, "command", target=target_identity,
@@ -474,7 +519,9 @@ class ManagedComposeController:
                     self._runner.run(self._target.compose_args(self._runner.executable, "stop", "server"),
                                      cwd=self._target.project_directory, timeout=75.0)
                 elif exact_server:
-                    self._runner.run(("stop",exact_server),cwd=self._target.project_directory,timeout=75.0)
+                    epoch = docker_container_runtime_identity(exact_server, expected[1],
+                                                              expected_short_id=game_record.short_id)
+                    self._stop_lu_game((exact_server, epoch), target_identity)
                 stopped = self._inspector.status(self._target)
                 if not _safely_stopped(stopped.get("server")):
                     raise ValueError("Game did not stop; mod preparation was refused.")
@@ -509,6 +556,10 @@ class ManagedComposeController:
                     self._startup_stop_roles.add("market")
                 try:
                     self._check_lu_mods()
+                    if self._lu_probe is not None:
+                        cancelled = self._startup_cancelled(action, None, preflight.records)
+                        if cancelled is not None:
+                            return cancelled
                     self._runner.run(self._target.compose_args(self._runner.executable,*market_command),
                                      cwd=self._target.project_directory,timeout=180.0)
                 except DockerCommandError as exc:
@@ -521,9 +572,9 @@ class ManagedComposeController:
                     return replace(market_result,action=action)
                 if action is DockerLifecycleAction.RECREATE_STACK:
                     command = _COMMANDS[DockerLifecycleAction.RECREATE_GAME]
-                if retained_init:
-                    # The verified init must not run again as a side effect of
-                    # either command. Keep the existing Market health poll.
+                if retained_init or (self._lu_probe is not None and "market" in self._startup_stop_roles):
+                    # Bind the actual Market start and avoid running init twice.
+                    # Its first run can open and update the timestamp on Game's WAL index.
                     market_record = (market_result.records or {}).get("market")
                     epoch = self._inspector.container_runtime_id_and_identity(self._target, market_record) if market_record else None
                     if (not epoch or self._startup_identities.get("market",(None,epoch[1]))[1]!=epoch[1]):
@@ -532,6 +583,10 @@ class ManagedComposeController:
                     if action in {DockerLifecycleAction.START_GAME, DockerLifecycleAction.START_STACK}:
                         command = ("up","-d","--no-deps","server")
             prepare_game = preparing and (replace_game or _safely_stopped(preflight.records.get("server")))
+            if self._lu_probe is not None and prepare_game:
+                cancelled = self._startup_cancelled(action, target_identity if start_market else None)
+                if cancelled is not None:
+                    return cancelled
             if prepare_game:
                 self._trace(action, "prepare_server", target=target_identity)
                 self._before_game_start()
@@ -569,18 +624,19 @@ class ManagedComposeController:
                 review(self._config, self._inspector)
             if self._lu_probe is not None and action in _GAME_START_ACTIONS:
                 self._lu_probe.verify()
-                if retained_init:
+                if self._lu_probe.started_market is not None:
                     record = self._inspector.status(self._target).get("market")
                     if (not self._service_ready("market", record)
                             or self._inspector.container_runtime_id_and_identity(self._target,record)!=epoch):
                         raise ValueError("The selected LU Market changed before Game startup.")
                 if not self._target_matches(target_identity):
                     raise ValueError("The LU Docker target changed during inspection.")
+            if action in _STARTUP_SERVICES:
+                self._check_lu_mods()
+            if self._lu_probe is not None:
                 cancelled = self._startup_cancelled(action, target_identity if start_market else None)
                 if cancelled is not None:
                     return cancelled
-            if action in _STARTUP_SERVICES:
-                self._check_lu_mods()
             last_command_started = True
             if apply_lease_default and starts_game:
                 if command[0] == "restart":
@@ -616,24 +672,75 @@ class ManagedComposeController:
                                          error=_diagnostic(f"Docker lifecycle command failed: {exc}"),
                                          target_identity=target_identity)
         result = self._poll(action, target_identity, previous_runtime=previous_runtime)
-        if can_recover and result.diagnostic_code == "container_exited":
+        if can_recover and result.diagnostic_code == "container_exited" and not self._lu_cancelling():
             return self._recover_game_start(result, prior_attempt, prior_markers)
         return result
 
-    def _validated_stop_runtimes(self, action, records) -> tuple[str, ...]:
-        roles = _STOP_SERVICES.get(action, ())
-        if set(roles) != self._expected_stop_runtimes.keys():
+    def _stop_binding(self, role, records) -> tuple[str, str]:
+        record = records.get(role)
+        if (record is None or record.service != role or record.one_off
+                or not record.exists or record.raw_state != "running"):
+            raise ValueError(f"The selected Docker {role} is not a confirmed running service.")
+        binding = self._inspector.container_runtime_id_and_identity(self._target, record)
+        if binding is None or (self._expected_stop_runtimes and binding[1] != self._expected_stop_runtimes[role]):
+            raise ValueError(f"The selected Docker {role} changed before it could be stopped.")
+        return binding
+
+    def _stop_checked_market(self, binding, target_identity):
+        # Inspecting the Market epoch takes another CLI round trip. Game
+        # could have restarted in the meantime, even in a Market-only cancel.
+        latest = self._inspector.status(self._target)
+        market = latest.get("market")
+        if ("server" not in latest or not _safely_stopped(latest["server"])
+                or not market or not market.exists or market.raw_state != "running"
+                or not market.short_id or not binding[0].startswith(market.short_id)
+                or not self._target_matches(target_identity)):
+            raise ValueError("Docker services changed after stopping Game. Market was not stopped.")
+        self._runner.run(("stop", binding[0]), cwd=self._target.project_directory,
+                         timeout=self._command_timeouts[DockerLifecycleAction.STOP_MARKET])
+
+    def _stop_lu_game(self, binding, target_identity):
+        from ..lu_docker_stop import stop_lu_game
+        stop_lu_game(self._runner, self._target, binding, pinned=self._lu_probe is not None,
+                     target_matches=lambda: self._target_matches(target_identity))
+
+    def _stop_stack_in_order(self, records, target_identity, *, lu):
+        """Never dispatch a Market stop while Game could still be writing to it."""
+        action = DockerLifecycleAction.STOP_ALL
+        guarded = bool(self._expected_stop_runtimes)
+        if guarded and self._expected_stop_runtimes.keys() != set(_STOP_SERVICES[action]):
             raise ValueError("The requested stop does not match the cancelled startup services.")
-        verified = []
-        for role in roles:
-            record = records.get(role)
-            if record is None or not record.exists or record.raw_state != "running":
-                raise ValueError(f"The selected Docker {role} is no longer the running startup target.")
-            candidate = self._inspector.container_runtime_id_and_identity(self._target, record)
-            if candidate is None or candidate[1] != self._expected_stop_runtimes[role]:
-                raise ValueError(f"The selected Docker {role} changed before it could be stopped.")
-            verified.append(candidate[0])
-        return tuple(verified)
+        # Validate both identities before changing either. A cancelled start
+        # owns only the two exact epochs captured by the startup worker.
+        market = None
+        if guarded or not _safely_stopped(records.get("market")):
+            market = self._stop_binding("market", records)
+        if guarded or not _safely_stopped(records.get("server")):
+            game = self._stop_binding("server", records)
+            if not self._target_matches(target_identity):
+                raise ValueError("The Docker project changed before Game could be stopped.")
+            if lu:
+                self._stop_lu_game(game, target_identity)
+            else:
+                self._runner.run(("stop", game[0]), cwd=self._target.project_directory,
+                                 timeout=self._command_timeouts[DockerLifecycleAction.STOP_GAME])
+
+        if market is not None:
+            # A stop can take a full grace period. Re-read effective Compose
+            # configuration, then check again after inspecting the Market epoch.
+            fresh = self._inspector.preflight(self._target)
+            config = getattr(fresh, "config", None)
+            if (not fresh.ok or fresh.records is None
+                    or docker_project_identity(self._target, getattr(config, "project_name", None),
+                                               config=config) != target_identity):
+                raise ValueError("The Docker project could not be confirmed. Market was left running.")
+            if "server" not in fresh.records or not _safely_stopped(fresh.records["server"]):
+                raise ValueError("Game did not stop. Market was left running.")
+            if not _safely_stopped(fresh.records.get("market")):
+                if self._stop_binding("market", fresh.records) != market:
+                    raise ValueError("The Docker Market runtime changed before it could be stopped.")
+                self._stop_checked_market(market, target_identity)
+        return self._poll(action, target_identity)
 
     def _startup_command_still_running(
         self, action, roles, error, *, previous_runtime=None, replaced: ContainerRecord | None = None,
@@ -721,11 +828,12 @@ class ManagedComposeController:
                 return cancelled
             self._trace(result.action, "retry_game_start", target=result.target_identity, reason="world_lease_lost")
             if self._lu_probe is not None:
-                    self._lu_probe.verify(retry=(attempt.container_id,attempt.started_at))
-                    cancelled = self._startup_cancelled(result.action, result.target_identity, records)
-                    if cancelled is not None:
-                        return cancelled
+                self._lu_probe.verify(retry=(attempt.container_id,attempt.started_at))
             self._check_lu_mods()
+            if self._lu_probe is not None:
+                cancelled = self._startup_cancelled(result.action, result.target_identity, records)
+                if cancelled is not None:
+                    return cancelled
             self._runner.run(("start", attempt.container_id), cwd=self._target.project_directory, timeout=75.0)
         except (DockerCommandError, EveJSSetupRequired, OSError, ValueError):
             return result
@@ -735,6 +843,65 @@ class ManagedComposeController:
         if not recovered.succeeded and recovered.diagnostic_code == "container_exited":
             return replace(recovered, error="Game lost its save lease during startup and could not restart. Open Game Console for details.")
         return recovered
+
+    def _cancel_lu_start(self, action, target_identity, roles, previous_runtime) -> DockerLifecycleResult:
+        """Hold the startup lease until World has finished opening its store.
+
+        A running container is not a ready Game. Signalling during genesis
+        can close the store before the last startup save. Only return stop
+        authority for the original epochs after a bound readiness probe.
+        """
+        deadline = self._clock() + _LU_CANCEL_BOOT_TIMEOUT_SEC
+        game_started = "server" in roles
+        if game_started:
+            self._trace(action, "cancel_waiting_for_game", target=target_identity)
+            self._startup_progress(DockerLifecycleResult(
+                action, False, pending=True, target_identity=target_identity,
+                diagnostic_code="cancel_waiting_for_game",
+            ))
+
+        def inspect():
+            if not self._target_matches(target_identity):
+                raise _StartupRuntimeChanged("The selected LU Docker project changed.")
+            records = self._inspector.status(self._target)
+            for role in roles:
+                record = records.get(role)
+                if (not record or not record.exists or record.one_off or record.service != role
+                        or record.raw_state != "running"):
+                    raise _StartupRuntimeChanged(f"The selected Docker {role} is no longer running.")
+            if not self._capture_startup_runtimes(roles, records, previous_runtime):
+                raise _StartupRuntimeChanged("The new LU Docker runtime could not be confirmed.")
+            return records
+
+        reason = "LU Game did not confirm readiness within 10 minutes."
+        while self._clock() < deadline:
+            try:
+                records = inspect()
+                # A click during Compose up can precede the first sample.
+                # Pin the new Market once, without waiting or launching Game.
+                if not game_started or self._service_ready("server", records["server"]):
+                    fresh = inspect() if game_started else records
+                    if not self._target_matches(target_identity):
+                        raise _StartupRuntimeChanged("The selected LU Docker project changed.")
+                    if self._clock() < deadline:
+                        return self._cancelled_result(action, target_identity, fresh)
+            except _StartupRuntimeChanged as exc:
+                reason = str(exc)
+                break
+            except (DockerCommandError, OSError, ValueError):
+                # Retry temporary inspection failures only while we already
+                # own the runtime. Never adopt a later, unrelated container.
+                if not game_started or not all(name in self._startup_identities for name in roles):
+                    reason = "The original LU Docker startup could not be verified."
+                    break
+            # The cancellation Event is already set. Waiting on it would spin.
+            remaining = deadline - self._clock()
+            if remaining > 0:
+                self._sleep(min(remaining, _STARTUP_POLL_INTERVAL_SEC))
+        return DockerLifecycleResult(
+            action, False, target_identity=target_identity, diagnostic_code="cancel_unverified",
+            error=f"{reason} No stop was sent. Check the Game console and use Stop All once Game is ready.",
+        )
 
     def _poll(
         self,
@@ -749,6 +916,9 @@ class ManagedComposeController:
         startup_action = startup_action or action
         continuing = (self._startup_progress is not None and not self._verification_only
                       and startup_action in _STARTUP_SERVICES)
+        launch_role = "market" if action is DockerLifecycleAction.START_MARKET else "server"
+        lu_owned_start = (continuing and (self._lu_probe is not None or self._lu_selected)
+                          and launch_role in self._startup_stop_roles)
         required_roles = _STARTUP_SERVICES.get(action, ("server", "market"))
         inspection_error = None
         previous_states = None
@@ -756,6 +926,8 @@ class ManagedComposeController:
         while True:
             cancelled = self._startup_cancelled(startup_action, target_identity, last_records)
             if cancelled is not None:
+                if lu_owned_start:
+                    return self._cancel_lu_start(startup_action, target_identity, required_roles, previous_runtime)
                 return cancelled
             sample_started = time.monotonic_ns()
             if continuing and not self._target_matches(target_identity):
@@ -792,7 +964,13 @@ class ManagedComposeController:
                     except _StartupRuntimeChanged as exc:
                         return DockerLifecycleResult(action, False, records=last_records, error=str(exc),
                             target_identity=target_identity, diagnostic_code="runtime_changed")
+            if lu_owned_start and self._startup_cancellation.is_set():
+                continue
             if inspection_error is None and (not continuing or current_runtime) and self._desired(action, last_records):
+                if lu_owned_start and self._startup_cancellation.is_set():
+                    # The request arrived inside a health or greeting probe.
+                    # Skip launch attestation and recheck only stop authority.
+                    continue
                 node_options_sha256 = getattr(
                     self._config,
                     "server_node_options_sha256",

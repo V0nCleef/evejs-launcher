@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication, QPushButton
 
@@ -16,6 +18,14 @@ from src.core.tool_catalog import (
     supported_tool_definitions,
 )
 from src.pages.tools_page import ToolCard, ToolsPage
+
+
+@pytest.fixture(autouse=True)
+def windows_tool_deck(monkeypatch):
+    # This suite creates .bat entry points. Linux has its own built-in action
+    # and UI contract in test_linux_tool_capabilities.
+    from src.core import host
+    monkeypatch.setattr(host, "IS_LINUX", False)
 
 
 def _install_all_wrappers(root: Path) -> None:
@@ -61,7 +71,8 @@ def test_valid_root_renders_all_cards_under_ordered_category_sections(
             assert card.category_label.text() == definition.category.upper()
             assert card.source_label.text() == definition.source_folder
             assert card.description_label.text() == definition.description
-            assert card.status_label.text() == "Ready"
+            expected = "Preview only" if definition.id == "reset-local-databases" else "Ready"
+            assert card.status_label.text() == expected
             assert card.status_label.toolTip().endswith(
                 str(definition.relative_entrypoint)
             )
@@ -272,7 +283,7 @@ def test_normal_and_preview_actions_emit_one_truthful_launch_request(
         _close_page(page)
 
 
-def test_risky_actions_are_forwarded_to_the_central_launch_boundary(
+def test_only_system_setup_reaches_the_central_launch_boundary(
     qapp: QApplication,
     tmp_path: Path,
 ) -> None:
@@ -289,15 +300,12 @@ def test_risky_actions_are_forwarded_to_the_central_launch_boundary(
         page.card_for("rust-msvc-market-setup").action_buttons["launch"].click()
         qapp.processEvents()
 
-        assert requests == [
-            ("reset-local-databases", "reset"),
-            ("rust-msvc-market-setup", "launch"),
-        ]
+        assert requests == [("rust-msvc-market-setup", "launch")]
     finally:
         _close_page(page)
 
 
-def test_reset_action_emits_no_reset_modifier(
+def test_native_reset_cannot_dispatch_even_with_a_forged_action(
     qapp: QApplication,
     tmp_path: Path,
 ) -> None:
@@ -310,10 +318,20 @@ def test_reset_action_emits_no_reset_modifier(
     _show_page(qapp, page)
 
     try:
-        page.card_for("reset-local-databases").action_buttons["reset"].click()
+        card = page.card_for("reset-local-databases")
+        button = card.action_buttons["reset"]
+        assert card.action_buttons["preview"].isEnabled()
+        assert not button.isEnabled() and button.text() == "Reset unavailable"
+        assert button.toolTip() == card.tool.definition.description
+        button.click()
+        reset = next(action for action in card.tool.actions if action.id == "reset")
+        page._on_action_requested(card.tool, reset)
+        page._on_action_requested(card.tool, ResolvedToolAction(
+            reset.action, ToolDispatchKind.NATIVE_WRAPPER, available=True,
+        ))
         qapp.processEvents()
 
-        assert requests == [("reset", ())]
+        assert requests == []
     finally:
         _close_page(page)
 

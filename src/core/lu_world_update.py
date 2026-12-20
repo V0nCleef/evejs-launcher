@@ -284,7 +284,7 @@ class LUWorldUpdater:
         declared = Path(values.get("EVEJS_REPO", ""))
         node = Path(values.get("NODE_BIN", ""))
         if not declared.is_absolute() or declared.resolve() != self.root.resolve() or not node.is_absolute():
-            raise ValueError("Linux Setup must record a Node.js path for this installation.")
+            raise ValueError("This installation needs a saved Node.js path.")
         return str(node.resolve(strict=True))
 
     def _check_update_receipt(self):
@@ -312,7 +312,7 @@ class LUWorldUpdater:
             env["PATH"] = str(Path(node).parent) + os.pathsep + env.get("PATH", "")
         node = shutil.which(node, path=env.get("PATH", ""))
         if node is None:
-            raise ValueError("Install the Node.js version required by this LU release or use the runtime configured in Linux Setup.")
+            raise ValueError("Install the Node.js version required by this LU release or use the runtime saved for this world.")
         args = [command, *options, "--install", str(self.root)]
         entry = [str(script)]
         if command == "update":

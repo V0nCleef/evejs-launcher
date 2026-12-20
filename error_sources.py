@@ -16,6 +16,20 @@ from src.widgets.localized_dialogs import LocalizedMessageBox
 from orbit_i18n import tr
 
 
+def _inventory_notice(result):
+    from src.core.discovery import MISSING_INSTALLATION
+    from src.i18n import translate_ui_phrase
+    # skip_missing already shows this on the unavailable installation's page
+    # and warns on a manual check. Do not send it to the next world's Lyra.
+    failures = [getattr(result, 'registry_error', '')]
+    if failures[0] == translate_ui_phrase(MISSING_INSTALLATION):
+        failures.clear()
+    failures.extend(getattr(result, name, '') for name in
+                    ('state_error', 'registry_repair_error', 'updater_warning'))
+    failures.extend((getattr(result, 'management_errors', {}) or {}).values())
+    return '\n'.join(dict.fromkeys(str(msg) for msg in failures if msg))
+
+
 def around(obj, method_name, handler):
     """Adapt only this private window's callback, keeping existing callers and signatures."""
     original = getattr(obj, method_name, None)
@@ -44,6 +58,10 @@ class LauncherLog(logging.Handler):
         self.setFormatter(_DiagnosticFormatter())
 
     def emit(self, record):
+        # The lifecycle controller also shows a dedicated error dialog.
+        # Keep the file log without opening a second copy through Lyra.
+        if getattr(record, "launcher_dialog_shown", False):
+            return
         if not (record.name.startswith('src.') or record.name == 'src'
                 or record.pathname.startswith(self.ui + str(Path('/')))):
             return
@@ -265,10 +283,7 @@ class Sources(QObject):
         around(w._mod_coordinator, 'run', start)
 
         def inventory(result, *_, **__):
-            failures = [getattr(result, name, '') for name in
-                        ('registry_error','state_error','registry_repair_error','updater_warning')]
-            failures.extend((getattr(result, 'management_errors', {}) or {}).values())
-            center.later("Mods", '\n'.join(dict.fromkeys(str(msg) for msg in failures if msg)), key='inventory')
+            center.later("Mods", _inventory_notice(result), key='inventory')
         after(page, 'show_inventory', inventory)
 
     def roster(self):

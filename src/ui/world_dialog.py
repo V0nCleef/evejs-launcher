@@ -526,7 +526,7 @@ def create(bar,cfg,src,fresh,preselect=None):
             from PyQt6.QtCore import QUrl
             from PyQt6.QtGui import QDesktopServices
             done.option('Open folder','',lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(dest))))
-            launch=sys.platform=='win32' or (not copying and job.result['runtime_backend']=='native')
+            launch=sys.platform in ('win32','linux')
             if launch:
                 done.option('Run EveJS Setup…',market_ui.setup_help(copying),done.accept)
             if done.exec() and launch and unchanged_after_create(w,src,n,dest):

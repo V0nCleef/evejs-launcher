@@ -129,8 +129,15 @@ def test_zoom_changes_rendered_text_with_launcher_styles_and_survives_navigation
     guide.show()
     qapp.processEvents()
     try:
-        assert guide.minimumWidth() == 1140 and guide.minimumHeight() == 800
+        area = guide.screen().availableGeometry()
+        assert (guide.minimumWidth(), guide.minimumHeight()) == (720, 480)
+        assert guide.width() == max(720, min(1140, area.width() - 24))
+        assert guide.height() == max(480, min(800, area.height() - 24))
         assert guide.windowFlags() & Qt.WindowType.WindowMaximizeButtonHint
+        guide.resize(guide.minimumSize())
+        qapp.processEvents()
+        for control in (guide.zoom_out, guide.zoom_in, guide.navigation, guide.browser):
+            assert control.isVisible() and guide.rect().contains(control.geometry())
         def size():
             return next(f.charFormat().fontPointSize() for f in guide._fragments()
                         if not f.charFormat().isImageFormat())

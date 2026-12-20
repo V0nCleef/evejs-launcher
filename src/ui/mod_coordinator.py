@@ -217,7 +217,7 @@ class ModCoordinator(QObject):
             thread.deleteLater()
             self.window._set_operation_controls_busy(False)
             if getattr(self.window, "_close_in_progress", False):
-                QTimer.singleShot(0, self.window.close)
+                QTimer.singleShot(0, self.window._resume_requested_close)
             elif self._refresh_pending and self._guided_import_pending is None:
                 self._refresh_timer.start(0)
 
@@ -955,6 +955,8 @@ class ModCoordinator(QObject):
                 username, accepted = QInputDialog.getItem(self.window, "Mod Settings", "Choose a profile", names, 0, False)
                 if not accepted:
                     return
+                if captured != selection():
+                    raise RuntimeError(stale)
                 profiles_root = client_profiles_root(self.window._cfg, PROFILES_ROOT)
                 def account_folder():
                     rows = roster()
@@ -976,8 +978,8 @@ class ModCoordinator(QObject):
                         )
                         cfg = self.window._cfg
                         from src.core.groups import installation_group_identity
-                        selection = getattr(self.window, "_data_selection", None)
-                        storage_identity = installation_group_identity(cfg, selection) if selection is not None else ""
+                        data_selection = getattr(self.window, "_data_selection", None)
+                        storage_identity = installation_group_identity(cfg, data_selection) if data_selection is not None else ""
                         storage_options = ({"storage_identity": storage_identity,
                                             "storage_root": profiles_root.parent / "SharedProfiles"}
                                            if storage_identity.startswith("installation-groups:") else {})

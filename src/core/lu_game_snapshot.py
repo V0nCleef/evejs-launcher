@@ -18,10 +18,11 @@ class _Budget:
         self.base = self.limit = monotonic() + _SECONDS
         self.cancelled = cancelled
 
-    def include_log(self, size):
-        # Same additional time as Docker. At most 128 additional seconds, including the final recheck.
+    def include_files(self, database_size, log_size):
+        # Native copies and hashes the entire database and then checks it
+        # again. Keep one absolute deadline even for a slow or large disk.
         self()
-        self.limit = self.base + min(128, size >> 24)
+        self.limit = self.base + min(128, (database_size >> 25) + (log_size >> 24))
 
     def __call__(self):
         _wal_check(monotonic() < self.limit and (self.cancelled is None or not self.cancelled()))
@@ -54,6 +55,74 @@ def _maybe(path):
     except FileNotFoundError:
         return None
     return _stamp(info)
+
+
+class StoreInUse(ValueError):
+    """The stopped-store path must never be used on an open SQLite writer."""
+
+
+def _unlocked(fd):
+    if os.name == "posix":
+        import fcntl
+        # Ask the kernel about conflicting locks without acquiring SQLite's
+        # byte range or writing to its index. Same ABI as the volume verifier.
+        _wal_check(sys.platform == "linux" and os.uname().machine == "x86_64")
+        shape = "@hhqqi4x"
+        request = struct.pack(shape, fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0)
+        if struct.unpack(shape, fcntl.fcntl(fd, fcntl.F_GETLK, request))[0] != fcntl.F_UNLCK:
+            raise StoreInUse
+
+
+@contextmanager
+def stopped_store(path):
+    """Hold read handles during review. Never open a world for write."""
+    # Closing any descriptor for a SQLite file on Linux can release the
+    # process's other POSIX locks. Check our own open file IDs first. F_GETLK
+    # alone only reports locks held by *other* processes.
+    if sys.platform == "linux":
+        ids = {identity[:2] for suffix in ("", "-wal", "-shm", "-journal")
+               if (identity := _maybe(Path(str(path) + suffix)))}
+        for entry in os.listdir("/proc/self/fd"):
+            try:
+                current = os.fstat(int(entry))
+            except OSError:
+                continue  # The descriptor was closed during enumeration.
+            if (current.st_dev, current.st_ino) in ids:
+                raise StoreInUse
+    with ExitStack() as stack:
+        handles = []
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            member = Path(str(path) + suffix)
+            stamp = _maybe(member)
+            if stamp is None:
+                _wal_check(suffix != "")
+                continue
+            if os.name == "nt":
+                import ctypes
+                from ctypes import wintypes as w
+                kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+                create = kernel.CreateFileW
+                create.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE]
+                create.restype = w.HANDLE
+                close = kernel.CloseHandle
+                close.argtypes = [w.HANDLE]
+                close.restype = w.BOOL
+                # GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, OPEN_REPARSE_POINT.
+                handle = create(str(member), 0x80000000, 1, None, 3, 0x00200000, None)
+                if handle == w.HANDLE(-1).value:
+                    error = ctypes.get_last_error()
+                    if error in (32, 33):
+                        raise StoreInUse
+                    raise ctypes.WinError(error)
+                stack.callback(close, handle)
+            else:
+                stream = stack.enter_context(_open(member, stamp))
+                _unlocked(stream.fileno())
+                handles.append(stream)
+            _wal_check(_maybe(member) == stamp)
+        yield
+        for stream in handles:
+            _unlocked(stream.fileno())
 
 
 def _open(path, stamp):
@@ -114,7 +183,6 @@ def snapshot(path, poll, *, app_id=0x45564744):
     main, wal, shm, journal = markers
     _wal_check(main and main[2] >= 512 and (not journal or not journal[2]))
     has_wal = bool(wal and wal[2])
-    _wal_check(not shm or not shm[2] or has_wal)
     with ExitStack() as stack:
         streams = [stack.enter_context(_open(p, item)) if item else None for p,item in zip(family, markers)]
         header = streams[0].read(100)
@@ -125,13 +193,16 @@ def snapshot(path, poll, *, app_id=0x45564744):
         _wal_check(512 <= page_size <= 65536 and not page_size & (page_size-1) and main[2] % page_size == 0)
         if has_wal:
             _wal_check(header[18:20] == b"\x02\x02")
+        elif shm and shm[2]:
+            _wal_check(wal is not None and shm[2] == 32768)
+            check_idle_index(streams[2].read(100), header)
         base = Path(tempfile.gettempdir())
         _parents(base/"test")
         _wal_check(base != path.parent and path.parent not in base.parents)
         free = shutil.disk_usage(base).free
         wal_size = wal[2] if has_wal else 0
         if isinstance(poll, _Budget):
-            poll.include_log(wal_size)
+            poll.include_files(main[2], wal_size)
         # The private index needs one 32 KiB block per ~4k frames.
         needed = main[2] + wal_size + 32768*(2+wal_size//((page_size+24)*4096))
         _wal_check(needed + (16 << 20) <= free)
@@ -200,6 +271,25 @@ def _checksum(data, order, state=(0, 0)):
         first = (first + second + a) & 0xFFFFFFFF
         second = (second + first + b) & 0xFFFFFFFF
     return first, second
+
+
+def check_idle_index(head, database):
+    """A read-only SQLite connection can create an empty WAL and an initialized
+    index even when no transaction was written. Only accept that precise state.
+    Never discard an orphaned index, a missing WAL or evidence of any frames.
+    """
+    _wal_check(database[18:20] == b"\x02\x02" and len(head) == 100)
+    _wal_check(head[:48] == head[48:96])
+    native = "<" if sys.byteorder == "little" else ">"
+    version, unused, change, ready, order, page, frames, pages, a, b = struct.unpack_from(native+"3IBBH4I", head)
+    _wal_check(version == 3007000 and ready == 1 and order in (0, 1))
+    _wal_check(_checksum(head[:40], native) == struct.unpack_from(native+"II", head, 40))
+    _wal_check(frames == 0 and not any(head[96:100]))
+    if page:
+        _wal_check(page == int.from_bytes(database[16:18], "big"))
+        _wal_check(pages == int.from_bytes(database[28:32], "big"))
+    else:
+        _wal_check(not any((unused, change, pages, a, b)) and not any(head[32:40]))
 
 
 def wal_committed(stream, size, page_size, poll, *, index_header=None):

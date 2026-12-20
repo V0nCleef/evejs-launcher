@@ -100,7 +100,7 @@ def test_older_release_without_updater_requires_no_changes(tmp_path):
 def test_read_only_backend_or_foreign_registry_never_prepares_policy(tmp_path, monkeypatch, native, foreign):
     policy, original = fixture(tmp_path)
     inventory = ModInventory(str(tmp_path), mods=(mod(),), registry_error="foreign" if foreign else "")
-    monkeypatch.setattr(protection, "load_mod_inventory", lambda root: inventory)
+    monkeypatch.setattr(protection, "load_mod_inventory", lambda root, *, selected_lu: inventory)
     assert protection.load_inventory_with_updater_protection(str(tmp_path), native=native) is inventory
     assert policy.read_bytes() == original
 
@@ -108,7 +108,7 @@ def test_read_only_backend_or_foreign_registry_never_prepares_policy(tmp_path, m
 def test_failed_protection_keeps_inventory_visible_and_explains_failure(tmp_path, monkeypatch):
     policy, original = fixture(tmp_path)
     inventory = ModInventory(str(tmp_path), mods=(mod(),))
-    monkeypatch.setattr(protection, "load_mod_inventory", lambda root: inventory)
+    monkeypatch.setattr(protection, "load_mod_inventory", lambda root, *, selected_lu: inventory)
     atomic = protection._atomic
     def fail_policy(path, data):
         if path == policy:
@@ -121,24 +121,29 @@ def test_failed_protection_keeps_inventory_visible_and_explains_failure(tmp_path
     assert policy.read_bytes() == original
 
 
-def test_mods_refresh_prepares_policy_in_worker_and_finishes_on_gui(qapp, tmp_path, monkeypatch):
+@pytest.mark.parametrize("kind", ["classic", "living_universe"])
+def test_mods_refresh_prepares_policy_in_worker_and_finishes_on_gui(qapp, tmp_path, monkeypatch, kind):
     from PyQt6.QtCore import QThread
     from PyQt6.QtWidgets import QMainWindow, QLabel
+    from src.core.service_status import RuntimeBackend
     from src.ui.mod_coordinator import ModCoordinator
     policy, _ = fixture(tmp_path)
     owner = QMainWindow()
+    owner._cfg = {"evejs_root": str(tmp_path), "runtime_backend": RuntimeBackend.NATIVE.value,
+                  "installation_kind": kind, "active_installation_profile": "fixture"}
     owner._close_in_progress = False
     owner._docker_mode = lambda: False
     owner._set_operation_controls_busy = lambda busy: None
     inventory = ModInventory(str(tmp_path), mods=(mod(),))
     threads = []
-    def load(root):
-        threads.append(QThread.currentThread() != qapp.thread())
+    def load(root, *, selected_lu):
+        threads.append((QThread.currentThread() != qapp.thread(), root, selected_lu))
         return inventory
     monkeypatch.setattr(protection, "load_mod_inventory", load)
     presented = []
     coordinator = ModCoordinator(owner)
-    coordinator._page = SimpleNamespace(_evejs_root=str(tmp_path), operation_notice=QLabel(owner),
+    coordinator._page = SimpleNamespace(_evejs_root=str(tmp_path), _runtime_backend=RuntimeBackend.NATIVE,
+        operation_notice=QLabel(owner),
         show_inventory=lambda value: presented.append((value, QThread.currentThread() == qapp.thread())))
     monkeypatch.setattr(coordinator._updates, "inventory_ready", lambda: None)
     coordinator.refresh()
@@ -149,6 +154,7 @@ def test_mods_refresh_prepares_policy_in_worker_and_finishes_on_gui(qapp, tmp_pa
             coordinator._thread.wait(5)
     qapp.processEvents()
     assert coordinator._token is None
-    assert threads == [True] and presented == [(inventory, True)]
+    assert threads == [(True, str(tmp_path), kind == "living_universe")]
+    assert presented == [(inventory, True)]
     assert "mods" in json.loads(policy.read_bytes())["keepTrees"]
     owner.deleteLater()

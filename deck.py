@@ -632,6 +632,13 @@ class Deck(QWidget):
         for proxy, source in ((self.launch, play), (self.stack, stack)):
             proxy.setEnabled(self.can_dispatch(source))
             label = source.text()
+            if source is stack and getattr(self.host, "_waiting_for_lu_boot", False):
+                proxy.setEnabled(False)
+                proxy.setText(tr("Waiting for LU…").upper())
+                detail = tr("Cancellation requested. Living Universe must finish its startup save before Game and Market can stop.")
+                proxy.setToolTip(detail)
+                proxy.setAccessibleDescription(detail)
+                continue
             if source is play and home._launch_in_progress:
                 label = tr("Cancel")+"  ·  " + label
             proxy.setText(label.upper())

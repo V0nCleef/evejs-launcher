@@ -156,8 +156,7 @@ def _windows_export(root, client, output):
 
 def _linux_export(root, client, output, scratch):
     from .linux_installation import LinuxInstallation
-    from .linux_maintenance import download_setup_bundle
-    from .lu_linux_native import _run, STATIC
+    from .linux_static_data import export_records
 
     donor = LinuxInstallation.load(client.setup_root)
     _need(donor.client == client.path and str(donor.build) == BUILD)
@@ -173,28 +172,7 @@ def _linux_export(root, client, output, scratch):
             continue
         _copy_records(root, cached, output, client.path)
         return
-    tools = donor.root / ".evejs-linux-tools"
-    if not (tools / STATIC).is_file() or not (tools / "tools/winpy-runner.py").is_file():
-        tools = download_setup_bundle()
-    # Use only the pinned Linux Setup export function. Its full prepare command also
-    # downloads the SDE, which the official Docker init already handles.
-    from .linux_maintenance import SETUP_TOOL_HASHES
-    isolated = scratch / "tools"
-    (isolated / "tools").mkdir(parents=True)
-    for name in (STATIC, "tools/winpy-runner.py"):
-        original = inspect_path(tools, name)
-        dest = isolated / name
-        shutil.copyfile(original, dest)
-        _need(_digest(dest) == SETUP_TOOL_HASHES[name])
-    share = scratch / "export"
-    env = setup_environment(root, donor.server_environment())
-    env["EVEJS_LINUX_SHARE"] = str(share)
-    extract = ("import runpy,sys; from pathlib import Path; "
-               "tool,root,build,proton,prefix,steam,cache=sys.argv[1:]; "
-               "runpy.run_path(tool)['extract_with_proton'](Path(root),int(build),proton,Path(prefix),steam,Path(cache))")
-    _run(["python3", "-I", "-B", "-c", extract, isolated / STATIC, root, BUILD, donor.proton,
-          donor.prefix, donor.steam, donor.cache], root, env, timeout=3300)
-    (share / "client-records" / BUILD).rename(output)
+    export_records(root, donor, output, scratch)
 
 
 def prepare_records(root, client, progress):

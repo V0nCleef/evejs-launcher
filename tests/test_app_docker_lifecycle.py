@@ -203,7 +203,8 @@ def test_home_connect_only_is_observational_and_native_is_reversible(qapp) -> No
     assert home.btn_start_servers.isEnabled()
 
 
-@pytest.mark.parametrize("finish", ("ready", "cancel", "newer-conflict"))
+@pytest.mark.parametrize("finish", ("ready", "cancel", "newer-conflict", "cancel-close",
+                                    "cancel-timeout", "cancel-failed", "cancel-replaced"))
 def test_managed_start_keeps_neutral_ui_and_rejects_stale_container_sample(
     qapp, tmp_path, monkeypatch, finish,
 ) -> None:
@@ -222,7 +223,7 @@ def test_managed_start_keeps_neutral_ui_and_rejects_stale_container_sample(
     window._refresh_character_views = lambda: None
     window._start_companion_scripts_for_game = lambda: None
     errors = []
-    monkeypatch.setattr(QMessageBox, "critical", lambda *args: errors.append(args))
+    monkeypatch.setattr(app_module.QMessageBox, "critical", lambda *args: errors.append(args))
 
     def retain(worker, handler):
         window._captured_lifecycle = worker, handler
@@ -250,7 +251,7 @@ def test_managed_start_keeps_neutral_ui_and_rejects_stale_container_sample(
         "server", ServiceState.ONLINE, raw_state="running", identity="new",
     )}
 
-    if finish != "cancel":
+    if not finish.startswith("cancel"):
         sampled = time.monotonic_ns()
         if finish == "newer-conflict":
             window._on_docker_observation(
@@ -276,16 +277,54 @@ def test_managed_start_keeps_neutral_ui_and_rejects_stale_container_sample(
             assert not window._docker_recheck_after_startup_conflict
             assert window._runtime_snapshot.game is ServiceState.ONLINE
     else:
-        home.btn_start_servers.click()
+        closing = finish != "cancel"
+        callbacks = []
+        if closing:
+            window._cfg["docker_keep_running_on_exit"] = False
+            event = _CloseEvent()
+            window.closeEvent(event)
+            assert event.ignored and window._docker_close_pending
+            monkeypatch.setattr(app_module.QTimer, "singleShot", lambda delay, run: callbacks.append(run))
+            # Simulate another worker queuing a close before the stop verdict.
+            callbacks.append(window._resume_requested_close)
+        else:
+            home.btn_start_servers.click()
         assert window._runtime_snapshot.game is ServiceState.STOPPING
+        worker.starting.emit(DockerLifecycleResult(
+            DockerLifecycleAction.START_GAME, False, pending=True,
+            target_identity=observed_target, diagnostic_code="cancel_waiting_for_game",
+        ))
+        assert window._waiting_for_lu_boot
         stop_requests = []
-        window._begin_docker_lifecycle = lambda action, **kw: stop_requests.append((action, kw))
+        window._begin_docker_lifecycle = lambda action, **kw: not stop_requests.append((action, kw))
+        failed = finish in ("cancel-timeout", "cancel-failed")
         complete(DockerLifecycleResult(
             DockerLifecycleAction.START_GAME, False, records=records,
-            target_identity=observed_target, cancelled=True,
-            startup_runtimes=(("server", "new-runtime"),),
+            target_identity=observed_target, cancelled=not failed,
+            startup_runtimes=() if failed else (("server", "new-runtime"),),
+            error="Cannot confirm startup" if failed else None,
+            diagnostic_code={"cancel-timeout": "cancel_unverified", "cancel-failed": "failed"}.get(finish),
         ))
+        assert not window._waiting_for_lu_boot
         window._on_lifecycle_thread_finished()
+        if closing:
+            assert not stop_requests
+            if finish == "cancel-replaced":
+                window._current_observed_docker_target_identity = lambda: "other"
+            attempted = []
+            window.close = lambda: attempted.append(True)
+            for run in callbacks:
+                run()
+            if failed:
+                assert not attempted and not window._close_in_progress
+                assert not window._docker_close_pending and not stop_requests
+                assert len(errors) == 1 and errors[0][2] == "Cannot confirm startup"
+                return
+            assert attempted
+            window.closeEvent(_CloseEvent())
+            if finish == "cancel-replaced":
+                assert not stop_requests and not window._close_in_progress
+                return
         assert stop_requests == [(DockerLifecycleAction.STOP_GAME, {
             "expected_target_identity": observed_target,
             "expected_stop_runtimes": (("server", "new-runtime"),),

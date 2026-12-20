@@ -35,6 +35,12 @@ class DockerLifecycleWorker(QObject):
         self._policy = policy
         self._emitted = False
         self._startup_cancellation = Event()
+        self.changes_market = policy is DockerControlPolicy.MANAGED and action in {
+            DockerLifecycleAction.STOP_MARKET, DockerLifecycleAction.STOP_ALL,
+            DockerLifecycleAction.START_MARKET, DockerLifecycleAction.START_STACK,
+            DockerLifecycleAction.RECREATE_STACK, DockerLifecycleAction.START_GAME,
+        }
+        self.monitor_closed: Event | None = None
 
     def request_start_cancellation(self) -> None:
         """Wake the startup worker without waiting for its Qt event loop."""
@@ -50,6 +56,8 @@ class DockerLifecycleWorker(QObject):
                     error="Connect-only Docker mode cannot change containers.",
                 )
             else:
+                if self.monitor_closed is not None and not self.monitor_closed.wait(10):
+                    raise RuntimeError("LU Monitor is still closing. Wait for it to close, then try again.")
                 target = self._target_factory()
                 controller = self._controller_factory(target)
                 if isinstance(controller, ManagedComposeController):

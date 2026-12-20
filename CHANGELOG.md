@@ -2,6 +2,26 @@
 
 ## Changelog
 
+## v2.1.1 · Living Universe setup and startup fixes
+
+- Switch away from a missing playthrough folder or select another installation. The launcher keeps the old entry and checks for running services before switching. Selecting a folder you already added opens its saved playthrough.
+- Start Living Universe again after a normal database read or an interrupted Market shutdown. The launcher checks the latest committed data and keeps Game and Market together.
+- Close the launcher’s LU Monitor before Market shuts down. Stop requests wait for the panel to release its database connection without freezing the launcher.
+- Use the selected Docker world's Market for Fit Finder and Inventory Pricer in LU Monitor.
+- Recognize existing worlds recorded by LU’s updater. The launcher checks both records, the release and the managed files before linking. Changed files and missing setup records have separate messages.
+- Wait for the startup check before refreshing pilots. An active save, a damaged transaction log or an unexpected file change still blocks startup.
+- Choose where to put your server and client. New Living Universe installations start with blank destination fields. An empty folder you select is used as-is. On Linux, start from extracted EVE files, choose Steam and Proton, and prepare a dedicated client inside the launcher. Existing installations with saved Linux client paths remain supported.
+- Finish Windows Native setup even if the setup console has already closed. An unsuccessful installer exit still stops the wizard.
+- See which client copy step stopped and which database check needs attention. Duplicate startup alerts are suppressed.
+- Cancel an LU start without interrupting the first world save. **Waiting for LU…** means the launcher is waiting for Game to finish startup. If Game cannot confirm a clean shutdown, Market stays open.
+- Prepare the dedicated Linux client from compatible extracted files, including the client fix for the missing manifest error. The original game files stay in place.
+- Retry a briefly locked Windows destination when creating a server or client. A changed destination stops the copy.
+- Choose whether to bring client settings along when copying or moving a compatible Classic save. The option starts unchecked.
+- Recheck the selected profile before applying shared client mods.
+- Refresh the pilot list for stopped Docker worlds with Sandbox options. Starting the stack waits for any ongoing refresh to finish.
+- Refresh the Home controls immediately when the pilot list loads so the first Start click reaches the selected playthrough.
+- Restore the existing Linux launcher window even with a long runtime directory name.
+
 ## v2.1.0 · EveJS Classic and Living Universe
 
 - Choose EveJS Classic or Living Universe and keep existing Classic playthroughs.

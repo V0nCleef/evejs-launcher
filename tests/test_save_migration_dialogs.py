@@ -16,7 +16,8 @@ def page_for(tmp_path, *, names=("Copy", "Move"), backends=("native", "native"))
     owner = QWidget()
     owner.setProperty("animationsEnabled", False)
     page = ui.SaveMigrationPage(parent=owner, verifier=verify_stock_game,
-                               can_start=lambda: True, installation_label=lambda entry: entry["name"])
+                               can_start=lambda source, target: source.root != target.root,
+                               installation_label=lambda entry: entry["name"])
     entries = []
     for identity, name, backend in zip(("source", "target"), names, backends):
         root = tmp_path / identity
@@ -197,6 +198,65 @@ def test_dialog_flow_preserves_selected_backend_route(qapp, tmp_path, monkeypatc
         assert "Docker" in (page.source_detail.text() + page.target_detail.text())
     finally:
         dispose(qapp, owner, driver)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_classic_settings_are_opt_in_and_reviewed_for_exact_profiles(qapp, tmp_path, monkeypatch, enabled):
+    owner, page = page_for(tmp_path)
+    seen = []
+
+    def transfer(request, **_kwargs):
+        seen.append((request.source.profile_id, request.destination.profile_id, request.carry_client_settings))
+        return TransferResult(tmp_path / "backup", False, client_settings_count=2 if enabled else 0)
+
+    monkeypatch.setattr(ui, "migrate", transfer)
+    driver = DialogDriver(page)
+    try:
+        assert page.copy_client_settings.isEnabled() and not page.copy_client_settings.isChecked()
+        if enabled:
+            page.copy_client_settings.click()
+        driver.start()
+        page.review.click()
+        deadline = time.monotonic() + 5
+        while not driver.outcomes and time.monotonic() < deadline:
+            QTest.qWait(10)
+        assert not driver.errors and seen == [("source", "target", enabled)]
+        label = "Copy saved overview, hotkeys and window layouts. Existing destination preferences are backed up first."
+        assert (label in driver.reviews[0]["labels"]) is enabled
+        assert driver.outcomes[0]["detail"] == ("Saved client settings copied." if enabled else "")
+        page.swap.click()
+        assert not page.copy_client_settings.isChecked()
+    finally:
+        dispose(qapp, owner, driver)
+
+
+@pytest.mark.parametrize("reason", ["source-lu", "destination-lu", "marker", "shared", "version"])
+def test_settings_copy_rejects_incompatible_targets_in_ui_and_core(qapp, tmp_path, reason):
+    owner, page = page_for(tmp_path)
+    try:
+        entries = [
+            {"id": side, "name": side, "settings": {"evejs_root": str(tmp_path / side)}}
+            for side in ("source", "target")
+        ]
+        if reason == "shared":
+            entries[1]["settings"]["client_settings_mode"] = "shared"
+        elif reason == "marker":
+            marker = tmp_path / "source/server/src/gameStore/rootSplitStorage.js"
+            marker.parent.mkdir(parents=True)
+            marker.touch()
+        elif reason == "version":
+            (tmp_path / "target/config/version.json").write_text('{"evejsVersion":"261115.3"}')
+        else:
+            entries[0 if reason == "source-lu" else 1]["settings"]["installation_kind"] = "living_universe"
+        page.copy_client_settings.setChecked(True)
+        page.set_installations(entries, "source")
+        assert not page.copy_client_settings.isEnabled() and not page.copy_client_settings.isChecked()
+        request = ui.Transfer(page.source.currentData(), page.target.currentData(), False, False,
+                              carry_client_settings=True)
+        with pytest.raises(SaveMigrationError, match="Classic|Separate|same verified"):
+            ui.review_transfer(request)
+    finally:
+        dispose(qapp, owner)
 
 
 def test_preflight_rejection_shows_stopped_without_starting_worker(qapp, tmp_path, monkeypatch):

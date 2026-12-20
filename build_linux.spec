@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_submodules
 from src.core.mod_guide import catalog_paths
+from src.core.linux_static_data import runtime_archive, PYTHON_DIGEST
+from src.core.linux_installation import file_sha256
 
 
 
@@ -15,6 +17,10 @@ for path in guide:
         raise ValueError(f'Invalid public guide path: {path}')
 
 datas = [(str(path), str(path.parent)) for path in guide]
+embedded = runtime_archive()
+if not embedded.is_file() or embedded.is_symlink() or file_sha256(embedded) != PYTHON_DIGEST:
+    raise ValueError(f'Prepare the verified Python embeddable distribution at {embedded}. See BUILDING.md.')
+datas.append((str(embedded), 'runtime'))
 datas += [
     ('assets/data/character_names.json', 'assets/data'),
     ('assets/hero/hero_nebula.png', 'assets/hero'),

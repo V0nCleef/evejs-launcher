@@ -205,7 +205,11 @@ def _file_choices(client, relative, original, *, keep_local_patches):
 def _modern_files(client, relative, original):
     """Only verified client files. Never copy a modded code.ccp, local trust or configuration."""
     from .stock_client_3724492 import _PREPARED_FILES
+    from .linux_client_files import SDK, PORTABLE
     path = client / relative
+    if IS_LINUX and relative == 'bin64/' + SDK and _plain_file(path, client) and _digest(path) == PORTABLE:
+        yield relative, path, PORTABLE
+        return
     if relative == 'code.ccp' and (not _plain_file(path, client) or _digest(path) != original):
         backup_root = client.parent / '_evejs/dlss5/install/backups'
         for part in (backup_root, *backup_root.parents):
@@ -252,7 +256,7 @@ def trust_copied_client(client, certificate):
 def _local_name_constraints():
     """Exact critical X.509 NameConstraints expected by EveJS 261130.2.
 
-    The copy may come from a client-only Linux Setup without Node dependencies.
+    A dedicated client folder may have no Node dependencies.
     Restrict leaves to the local game endpoints. Deny DNS descendants and all
     nonempty directory names, as required by localTlsCertificate.js.
     """
@@ -276,25 +280,42 @@ def _local_name_constraints():
     return tlv(0x30, tlv(0xA0, permitted) + tlv(0xA1, excluded))
 
 
-def _linux_setup_copy(stage, target, installation):
-    from .linux_client import _PREFLIGHT_SHA256
+def _client_tool(tool, args, folder, timeout):
+    """Run system tools outside the packaged launcher's library environment."""
+    from .host import external_process_environment
+    env = external_process_environment()
+    for key in ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP"):
+        env.pop(key, None)
+    binary = shutil.which(args[0], path=env.get("PATH"))
+    if not binary:
+        raise ValueError(f"{tool} requires {args[0]} on your PATH.")
+    try:
+        subprocess.run([binary, *args[1:]], cwd=folder, env=env, check=True, timeout=timeout,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError(f"{tool} timed out after {timeout} seconds. Check the client folder and retry.") from exc
+    except subprocess.CalledProcessError as exc:
+        text = (exc.stderr or exc.stdout or b'').decode("utf-8", "replace")
+        tail = next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "")
+        detail = tail.replace(str(folder), "the new client folder")[-320:]
+        raise ValueError(f"{tool} failed (exit {exc.returncode}). {detail}") from exc
+
+
+def _linux_setup_copy(stage, target, installation, *, for_lu):
+    from .linux_client_files import BLUE_RECIPE, RECIPES, prepare
 
     source = installation.root
-    helper = source / '.evejs-linux-tools/evejs-linux-client-preflight.py'
-    if not helper.is_file():
-        helper = source / 'evejs-linux-client-preflight.py'
-    if not _plain_file(helper, source) or _digest(helper) != _PREFLIGHT_SHA256:
-        raise ValueError('Prepare the source installation with supported EveJS Linux Setup first.')
+    recipes = RECIPES
+    if installation.build == 3724492 and os.path.lexists(source / 'tools/ClientSETUP' / BLUE_RECIPE):
+        # Keep the release data on Classic copies for later Classic → LU copies.
+        recipes += (BLUE_RECIPE,)
     for name, origin in {
         'config/version.json': source / 'config/version.json',
         'server/index.js': source / 'server/index.js',
-        '.evejs-linux-tools/evejs-linux-client-preflight.py': helper,
-        **{f'tools/ClientSETUP/{name}': source / 'tools/ClientSETUP' / name for name in (
-            'launchdarkly_patch_recipe.json', 'launchdarkly_localhost_upgrade_recipe.json',
-            'crash_upload_patch_recipe.json')},
+        **{f'tools/ClientSETUP/{name}': source / 'tools/ClientSETUP' / name for name in recipes},
     }.items():
-        if not _plain_file(origin, source):
-            raise ValueError('The source Linux Setup is missing its client preparation files.')
+        if not _plain_file(origin, source) or (origin.name == BLUE_RECIPE and origin.stat().st_size > 65536):
+            raise ValueError('The chosen EveJS installation is missing its client setup data.')
         output = stage / name
         output.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(origin, output)
@@ -302,15 +323,12 @@ def _linux_setup_copy(stage, target, installation):
     certs = stage / '_local/certs'
     certs.mkdir(parents=True, mode=0o700)
     (stage / 'proton-prefix').mkdir()
-    openssl = shutil.which('openssl')
-    if not openssl:
-        raise ValueError('Install OpenSSL to prepare a separate Proton client certificate.')
-    subprocess.run([openssl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '3650',
+    _client_tool("OpenSSL certificate creation", ['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '3650',
                     '-subj', '/CN=EveJS Local CA', '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0',
                     '-addext', 'nameConstraints=critical,DER:' + _local_name_constraints().hex(),
                     '-addext', 'keyUsage=critical,digitalSignature,keyCertSign,cRLSign',
                     '-keyout', str(certs / 'xmpp-ca-key.pem'), '-out', str(certs / 'xmpp-ca-cert.pem')],
-                   cwd=stage, check=True, timeout=25, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                 stage, 25)
     trust_copied_client(stage / 'tq', certs / 'xmpp-ca-cert.pem')
     values = {
         'EVEJS_REPO': target, 'EVEJS_VERSION': installation.version,
@@ -321,17 +339,12 @@ def _linux_setup_copy(stage, target, installation):
         'EVEJS_PLATFORM_MODE': installation.platform_mode,
     }
     (stage / '.evejs-linux.conf').write_text(''.join(f'{k}={shlex.quote(str(v))}\n' for k,v in values.items()), encoding='utf-8')
-    from .host import external_process_environment
-
-    subprocess.run(['python3', str(stage / '.evejs-linux-tools/evejs-linux-client-preflight.py'),
-                    'apply', '--repo', str(stage), '--tq', str(stage / 'tq'),
-                    '--build', str(installation.build), '--cdn-port', str(installation.cdn_port)],
-                   cwd=stage, env=external_process_environment(), check=True, timeout=60,
-                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    prepare(stage, stage / 'tq', installation.build, installation.cdn_port, lu_copy=for_lu)
 
 
 def create_client_copy(source, target, *, for_lu, certificate=None, progress=lambda _message: None,
-                       cancel=None, on_created=None, scan_progress=lambda *_args: None):
+                       cancel=None, on_created=None, scan_progress=lambda *_args: None,
+                       raw_setup=None):
     cancel = cancel or threading.Event()
     target = Path(target)
     client = source.tq.resolve(strict=True)
@@ -340,20 +353,27 @@ def create_client_copy(source, target, *, for_lu, certificate=None, progress=lam
         raise ValueError('Choose a new client folder outside the source client and its game cache.')
     for item in (target, *target.parents):
         _check_plain(item)
-    if os.path.lexists(target):
-        raise ValueError('That client folder already exists. Choose a new folder for the copy.')
+    from .lu_destination import empty_folder, publish_name
+    from .lu_installation import _publish_new, _stage_identity, _StagingChanged
+    empty = empty_folder(target)
 
-    linux_setup = None
+    if IS_LINUX:
+        from .linux_client import settings_directory_name
+        settings_directory_name(target / "tq")
+    linux_setup = raw_setup
     cache_root = client.parent
+    if raw_setup is not None and (not IS_LINUX or source.setup_root
+                                  or raw_setup.client != client):
+        raise ValueError("The source client changed. Select the extracted EVE folder again.")
     if IS_LINUX and source.setup_root:
         from .linux_installation import LinuxInstallation
 
         linux_setup = LinuxInstallation.load(source.setup_root)
         if linux_setup.client != client:
-            raise ValueError('The selected Linux Setup refers to a different EVE client.')
+            raise ValueError('The saved Linux paths refer to a different EVE client.')
         cache_root = linux_setup.cache
     if IS_LINUX and for_lu and linux_setup is None:
-        raise ValueError('Choose an existing EVE client prepared with Linux Setup.')
+        raise ValueError('Select a prepared client folder or choose to make a separate copy.')
     resfiles = (cache_root / 'ResFiles').resolve(strict=True)
     if target.resolve().is_relative_to(resfiles):
         raise ValueError('Choose a new client folder outside the shared game assets.')
@@ -385,6 +405,12 @@ def create_client_copy(source, target, *, for_lu, certificate=None, progress=lam
         if name == 'start.ini':
             continue
         if modern:
+            if IS_LINUX and for_lu and name == 'bin64/blue.dll':
+                # Never hide a changed binary behind a donor's .original backup.
+                from .stock_client_3724492 import _PREPARED_FILES
+                path = client / name
+                if not _plain_file(path, client) or _digest(path) not in (digest, _PREPARED_FILES[path.name][1]):
+                    raise ValueError('Unknown blue.dll. Choose the original matching EVE client.')
             plan.extend(_modern_files(client, name, digest))
         else:
             plan.extend(_file_choices(client, name, digest, keep_local_patches=not IS_LINUX or name == 'bin64/blue.dll'))
@@ -403,12 +429,13 @@ def create_client_copy(source, target, *, for_lu, certificate=None, progress=lam
 
     total = len(plan)
     scan_progress(ClientCopyStage.FILES, 0, total)
-    target.mkdir()
+    work = Path(tempfile.mkdtemp(prefix='.lu-client-', dir=target.parent))
     stage = None
     linked = False
-    reserved = True
     try:
-        stage = Path(tempfile.mkdtemp(prefix='.lu-client-', dir=target.parent))
+        identity = _stage_identity(work)
+        stage = work / 'client'
+        stage.mkdir(mode=0o700)
         tq = stage / 'tq'
         tq.mkdir()
         for copied, (name, item, digest) in enumerate(plan, 1):
@@ -435,9 +462,9 @@ def create_client_copy(source, target, *, for_lu, certificate=None, progress=lam
         if (stage / 'ResFiles').resolve(strict=True) != resfiles:
             raise ValueError('Could not verify the shared game asset link.')
         scan_progress(ClientCopyStage.VERIFY, total, total)
-        if IS_LINUX and for_lu:
+        if IS_LINUX and linux_setup is not None:
             progress('Preparing a separate Proton profile and a local CA…')
-            _linux_setup_copy(stage, target, linux_setup)
+            _linux_setup_copy(stage, target, linux_setup, for_lu=for_lu)
         elif certificate:
             trust_copied_client(tq, Path(certificate))
         if cancel.is_set():
@@ -445,26 +472,22 @@ def create_client_copy(source, target, *, for_lu, certificate=None, progress=lam
         (stage / COPY_MARKER).touch()
         if on_created is not None:
             from .lu_install_artifact import InstallArtifact
-            artifact = InstallArtifact.capture(stage, target, shared_assets=True)
-        # The exclusive empty destination reserves the name during staging.
-        # Linux renames over it atomically. Windows needs the empty reservation
-        # removed immediately before a rename that fails if the name is taken.
-        if not IS_LINUX:
-            target.rmdir()
-            reserved = False
-        stage.rename(target)
+            artifact = InstallArtifact.capture(stage, target, shared_assets=True, restore_empty=empty is not None)
+        if _stage_identity(work) != identity or cancel.is_set():
+            raise ValueError("Client copy cancelled or staging folder changed.")
+        with publish_name(target, empty):
+            _publish_new(stage, target, identity, cancel=cancel)
         stage = None
-        reserved = False
         if on_created is not None:
             on_created(artifact)
+    except _StagingChanged:
+        work = stage = None  # The old paths are no longer ours to clean up.
+        raise
     finally:
-        if stage is not None:
+        if stage is not None and stage.exists():
             if linked:
                 remove_directory_link(stage / 'ResFiles')
             shutil.rmtree(stage)
-        if reserved:
-            try:
-                target.rmdir()
-            except OSError:
-                pass
+        if work is not None:
+            work.rmdir()
     return target if IS_LINUX and for_lu else target / 'tq'

@@ -22,7 +22,6 @@ from .linux_process import ProtonClientProcess, run_bounded
 _LOCK = threading.RLock()
 _LOCAL = threading.local()
 _CHECKED: dict[str, tuple] = {}
-_PREFLIGHT_SHA256 = "9d9d244c5fff2cdb6538224c05131ad112f4959a32a480e5abea5bff81761748"
 
 
 @contextmanager
@@ -77,12 +76,21 @@ def wine_path(path: Path) -> str:
     return "Z:" + str(path.absolute()).replace("/", "\\")
 
 
-def settings_base(installation: LinuxInstallation, host: str = "127.0.0.1") -> Path:
+def settings_directory_name(client: Path, host: str = "127.0.0.1") -> str:
     if host != "127.0.0.1":
         raise LinuxSetupError("Linux stage 1 requires the prepared IPv4 loopback endpoint.")
-    key = wine_path(installation.client).lower().replace(":", "").replace("\\", "_").replace(" ", "_")
+    key = wine_path(client).lower().replace(":", "").replace("\\", "_").replace(" ", "_") + "_" + host
+    # EVE turns the entire path into one name inside the prefix. Shortening
+    # the name ourselves would silently select a different settings profile.
+    if len(os.fsencode(key)) > 255:
+        raise LinuxSetupError("The client path is too long for EVE's Proton settings folder. "
+                              "Choose a shorter client location, such as ~/Games/LU/tq.")
+    return key
+
+
+def settings_base(installation: LinuxInstallation, host: str = "127.0.0.1") -> Path:
     return (installation.prefix / "pfx/drive_c/users/steamuser/AppData/Local/CCP/EVE"
-            / (key + "_" + host))
+            / settings_directory_name(installation.client, host))
 
 
 def _has_x_cookie(path: Path, display: bytes, *, session_wide: bool = False) -> bool:
@@ -191,19 +199,23 @@ def require_prefix(installation: LinuxInstallation) -> None:
             old, new = version(existing), version(selected)
             if len(content) <= 1024 and selected and (existing == selected or (old is not None and new is not None and old <= new)):
                 return
-            raise LinuxSetupError("This prefix was created by a newer/unknown Proton; select a compatible Proton in Linux Setup.")
+            raise LinuxSetupError("This prefix was created by a newer/unknown Proton; choose a compatible Proton version.")
         if (prefix / 'pfx/drive_c').exists():
-            raise LinuxSetupError('This existing prefix has no Proton version record. Select a verified prefix in Linux Setup; it was not rebuilt.')
+            raise LinuxSetupError('This existing prefix has no Proton version record. Use a verified prefix. No files were replaced.')
 
     check_version()
     mapping = prefix / "pfx/dosdevices/z:"
     if not mapping.exists():
         env = proton_environment(installation, os.environ.copy())
-        run_bounded([str(installation.proton), "run", "cmd.exe", "/c", "exit"],
-                    cwd=installation.client, env=env, timeout=60)
+        # GE-Proton's winepath helper may otherwise require the 32-bit
+        # loader even when both the game and host are x86-64.
+        if not Path("/lib/ld-linux.so.2").exists():
+            env.setdefault("PROTON_USE_WOW64", "1")
+        run_bounded([str(installation.proton), "getcompatpath", str(installation.client)],
+                    cwd=installation.client, env=env, timeout=120)
         check_version()
     if not mapping.is_symlink() or mapping.resolve() != Path("/"):
-        raise LinuxSetupError("The selected Proton prefix has no normal Z: drive mapping. Repair it with Linux Setup.")
+        raise LinuxSetupError("The selected Proton prefix has no normal Z: drive mapping. Check the selected Proton prefix.")
 
 
 def require_client_trust(installation: LinuxInstallation) -> None:
@@ -222,7 +234,7 @@ def require_client_trust(installation: LinuxInstallation) -> None:
             if sum(ssl.PEM_cert_to_DER_cert(block) == expected for block in blocks) != 1:
                 raise ValueError("client trust differs from the selected CA")
     except (OSError, ValueError, ssl.SSLError) as exc:
-        raise LinuxSetupError("The copied client's CA trust is not prepared for this installation. Repair certificates with Linux Setup after closing EVE.") from exc
+        raise LinuxSetupError("The copied client's CA trust is not prepared for this installation. Close EVE and prepare a fresh client copy in the launcher.") from exc
 
 
 def local_ca_context(ca: Path) -> ssl.SSLContext:
@@ -269,16 +281,9 @@ def require_backend_tls(
 
 
 def require_client_patches(installation: LinuxInstallation) -> None:
-    helper = installation.root / ".evejs-linux-tools/evejs-linux-client-preflight.py"
-    if not helper.is_file():
-        helper = installation.root / "evejs-linux-client-preflight.py"
-    if not helper.is_file() or file_sha256(helper) != _PREFLIGHT_SHA256:
-        raise LinuxSetupError("The supported Linux Setup client preflight helper is missing or unrecognized. Prepare runtime compatibility again.")
-    # The helper refuses checks while EVE runs. Later multibox launches may reuse
-    # a successful read-only check only while every relevant input is unchanged.
-    # Recheck the helper's semantic INI identity on every launch. Endpoint-only
-    # edits performed by the launcher do not require re-running its stopped-
-    # client check; a changed build/server/crypto identity always fails closed.
+    # Recheck the semantic identity on every launch. The expensive stopped-client
+    # check can be reused during multibox launches only while all inputs match.
+    from . import linux_client_files
     ini = installation.client / 'start.ini'
     if ini.is_symlink() or not ini.is_file():
         raise LinuxSetupError('The copied client requires an ordinary start.ini.')
@@ -299,7 +304,7 @@ def require_client_patches(installation: LinuxInstallation) -> None:
             identity[name] = value
     if identity != {'server': '127.0.0.1', 'cryptopack': 'Placebo', 'build': str(installation.build)}:
         raise LinuxSetupError('The copied client identity must use the supported build, IPv4 loopback and Placebo crypto.')
-    paths = [helper]
+    paths = []
     for name in ('exefile.exe', 'launchdarkly_stackless_client_sdk.pyd'):
         path = installation.client / 'bin64' / name
         if path.is_symlink() or not path.is_file():
@@ -321,12 +326,7 @@ def require_client_patches(installation: LinuxInstallation) -> None:
     key = str(installation.root) + ":" + str(installation.client) + ":" + str(installation.cdn_port)
     if _CHECKED.get(key) == signature:
         return
-    python = shutil.which("python3")
-    if python is None:
-        raise LinuxSetupError("Linux Setup's client preflight requires python3 on PATH.")
-    run_bounded([python, str(helper), "check", "--repo", str(installation.root), "--tq", str(installation.client),
-                 "--build", str(installation.build), "--cdn-port", str(installation.cdn_port)],
-                cwd=installation.root, timeout=60)
+    linux_client_files.verify(installation.root, installation.client, installation.build, installation.cdn_port)
     _CHECKED[key] = signature
 
 
@@ -369,12 +369,12 @@ def perform_linux_client_launch(request):
         raise LinuxSetupError('The Linux account settings mode is invalid.')
     installation = LinuxInstallation.load(setup_root)
     if Path(request.client_path).resolve() != installation.client:
-        raise LinuxSetupError("Select the copied client recorded by this installation's Linux Setup.")
+        raise LinuxSetupError("Select the copied client saved for this Linux installation.")
     if not docker:
         port, proxy = installation.client_endpoints()
         if (request.launch_context.game_host != "127.0.0.1" or request.launch_context.game_port != port
                 or request.launch_context.proxy_url != proxy):
-            raise LinuxSetupError("The launch endpoints differ from Linux Setup. Import this installation again in Settings.")
+            raise LinuxSetupError("The launch endpoints differ from the saved Linux settings. Import this installation again in Settings.")
         installation.require_supported_mods()
         installation.verified_market_binary()
 

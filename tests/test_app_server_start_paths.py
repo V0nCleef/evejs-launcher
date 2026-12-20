@@ -15,6 +15,9 @@ from PyQt6.QtWidgets import QApplication, QMainWindow
 from src import app as app_module
 from src import config
 from src.app import MainWindow
+
+if config.IS_LINUX:
+    from test_linux_installation import linux_installation
 from src.audio.events import VoiceEvent
 from src.core.db import Account, Character
 from src.core.service_status import ServiceState
@@ -125,7 +128,7 @@ def _write_valid_market_seed(root: Path) -> Path:
 
 
 @pytest.fixture
-def bare_window(qapp: QApplication) -> MainWindow:
+def bare_window(qapp: QApplication, monkeypatch) -> MainWindow:
     """Create a MainWindow wrapper without constructing unrelated pages/timers."""
     class FakeHero:
         @staticmethod
@@ -153,6 +156,13 @@ def bare_window(qapp: QApplication) -> MainWindow:
     window = MainWindow.__new__(MainWindow)
     QMainWindow.__init__(window)
     window._cfg = _minimal_window_config()
+    window._settings_generation = 0
+    window._monitor_generation = 0
+    window._client_gate = None
+    window._launch_queue = None
+    window._client_launch_thread = None
+    window._data_load_error = None
+    monkeypatch.setattr("src.core.client_gate.require_client_endpoints_ready", lambda context: None)
     window._server_proc = None
     window._market_proc = None
     window._market_intent = None
@@ -166,10 +176,20 @@ def bare_window(qapp: QApplication) -> MainWindow:
     window._close_in_progress = False
     window._home_page = FakeHomePage()
     window._tools_page = FakeToolsPage()
+    window._refresh_character_views = lambda: None
     yield window
     window._release_mod_lifecycle_lease()
     window.deleteLater()
     qapp.sendPostedEvents(window, QEvent.Type.DeferredDelete)
+
+
+def _wait_for_gate(window):
+    """The service callback now queues a worker and a GUI-thread delivery."""
+    until = time.monotonic() + 5
+    while window._client_gate is not None and time.monotonic() < until:
+        QApplication.processEvents()
+        time.sleep(0.005)
+    assert window._client_gate is None
 
 
 def test_main_window_constructs_without_legacy_settings_prompt(
@@ -187,6 +207,20 @@ def test_main_window_constructs_without_legacy_settings_prompt(
         assert callable(window._settings_page._save_validator)
     finally:
         close_main_window(window)
+
+
+def _prepare_native_worker_fixture(monkeypatch, root):
+    # These workers own a synthetic server and process. Provide only its
+    # Linux installation metadata and TLS boundary, never the user's setup.
+    if not config.IS_LINUX:
+        return
+    from src.core.linux_installation import LinuxInstallation
+    def load(selected):
+        assert Path(selected) == root
+        return SimpleNamespace(require_supported_mods=lambda: None,
+                               verified_market_binary=lambda: None, cdn_port=443)
+    monkeypatch.setattr(LinuxInstallation, "load", load)
+    monkeypatch.setattr("src.core.linux_client.require_backend_tls", lambda *args, **kwargs: None)
 
 
 def _defer_native_start_worker(window):
@@ -355,6 +389,7 @@ def test_home_cancels_pending_owned_start_and_accepts_only_fresh_retry(
 ):
     """Use the real Qt lifecycles, Home action and Native ready/stop handoff."""
     home = HomePage(bare_window)
+    _prepare_native_worker_fixture(monkeypatch, tmp_path)
     home.cancel_startup_clicked.connect(bare_window._cancel_service_startup)
     bare_window._home_page = home
     bare_window._cfg["evejs_root"] = str(tmp_path)
@@ -1098,6 +1133,7 @@ def test_manual_market_start_skips_unavailable_seed_and_clears_stale_error(
         "src.app.QMessageBox.information",
         lambda _parent, title, message: messages.append((title, message)),
     )
+    _prepare_native_worker_fixture(monkeypatch, tmp_path)
     complete = _defer_native_start_worker(bare_window)
 
     bare_window._start_market()
@@ -1263,6 +1299,7 @@ def test_start_all_skips_unavailable_market_when_game_is_already_active(
         "src.app.QMessageBox.information",
         lambda _parent, title, message: messages.append((title, message)),
     )
+    _prepare_native_worker_fixture(monkeypatch, tmp_path)
     complete = _defer_native_start_worker(bare_window)
 
     bare_window._start_all_servers()
@@ -1462,6 +1499,7 @@ def test_auto_start_probes_the_configured_native_game_port(
 
     assert bare_window._ensure_server_if_needed(lambda: ready.append("ready")) is True
     assert probed_ports == [27555]
+    _wait_for_gate(bare_window)
     assert ready == ["ready"]
 
 
@@ -1811,6 +1849,7 @@ def test_native_game_port_change_restarts_the_service_monitor(
     bare_window._stop_service_monitor = lambda: events.append("stop") or True
     bare_window._schedule_service_monitor_start = lambda: events.append("start")
     bare_window._apply_runtime_settings = lambda: None
+    bare_window._refresh_character_views = lambda: None
     bare_window._refresh_characters = lambda: None
     bare_window._server_process_alive = lambda: False
     monkeypatch.setattr("src.app.is_server_running", lambda **_kwargs: False)
@@ -1859,6 +1898,7 @@ def test_auto_start_defers_the_ready_callback_until_the_sequence_finishes(
     callback = sequence_calls[0]["on_ready"]
     assert callable(callback)
     callback()
+    _wait_for_gate(bare_window)
     assert events == ["resolve", "ready"]
 
 
@@ -1906,6 +1946,7 @@ def test_auto_start_continues_game_without_unavailable_optional_market(
     callback = sequence_calls[0]["on_ready"]
     assert callable(callback)
     callback()
+    _wait_for_gate(bare_window)
     assert events == ["resolve", "ready"]
     # The GUI only captures the request; preflight/state publication is owned by
     # the service worker and covered separately with real missing/busy fixtures.
@@ -1934,12 +1975,14 @@ def test_auto_start_continues_client_when_only_unavailable_market_was_requested(
         "src.app.QMessageBox.information",
         lambda *_args: pytest.fail("client continuation must not wait on optional Market"),
     )
+    _prepare_native_worker_fixture(monkeypatch, tmp_path)
     complete = _defer_native_start_worker(bare_window)
 
     assert bare_window._ensure_server_if_needed(lambda: events.append("ready")) is True
 
     assert events == []
     complete()
+    _wait_for_gate(bare_window)
     assert events == ["ready"]
     assert bare_window._market_intent is None
     assert bare_window._market_error is None
@@ -2003,6 +2046,9 @@ def test_single_client_launch_waits_for_the_auto_start_continuation(
     bare_window._refresh_characters = lambda: None
     bare_window._update_status_bar = lambda: None
 
+    bare_window._picker_accounts = lambda: [
+        SimpleNamespace(username="account", characters=[SimpleNamespace(name="character", char_id=101)])
+    ]
     bare_window._on_character_launch("account", "character", 101)
 
     assert launches == []
@@ -2014,6 +2060,7 @@ def test_single_client_launch_waits_for_the_auto_start_continuation(
 
 
 def test_native_client_launch_preserves_configured_endpoint_context(
+    request: pytest.FixtureRequest,
     bare_window: MainWindow,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2039,8 +2086,9 @@ def test_native_client_launch_preserves_configured_endpoint_context(
         def is_account_running(_username: str) -> bool:
             return False
 
-        def add(self, username, character, process) -> None:
+        def add(self, username, character, process):
             events.append(("track", username, character, process.pid))
+            return SimpleNamespace(watch_first_window=False, character_id=None)
 
     class Process:
         pid = 4242
@@ -2092,6 +2140,30 @@ def test_native_client_launch_preserves_configured_endpoint_context(
     bare_window._refresh_character_views = lambda: None
     bare_window._update_status_bar = lambda: None
     bare_window._announce_shipboard = lambda *args, **kwargs: None
+    # The Linux worker reads its own installation, checks its fixed proxy and
+    # dispatches Proton instead of passing through the Windows spawn helpers.
+    expected_client = profile_root / "tq"
+    expected_proxy = "http://127.0.0.1:27557"
+    if config.IS_LINUX:
+        from src.core import launcher, profiles
+        from test_linux_client_launch import prepare_linux_launch
+        installation = request.getfixturevalue("linux_installation")
+        _, spawns = prepare_linux_launch(installation, monkeypatch, tmp_path, 3724492)
+        (installation.root / "config/server.json").write_text('{"network":{"serverPort":27555}}')
+        expected_client = installation.client
+        expected_proxy = "http://127.0.0.1:26002"
+        bare_window._cfg.update(evejs_root=str(installation.root), client_path=str(expected_client),
+                                proxy_url=expected_proxy)
+        monkeypatch.setattr(app_module, "PROFILES_ROOT", tmp_path / "linux-profiles")
+        monkeypatch.setattr(launcher, "wait_for_client_endpoints",
+                            lambda context: events.append(("launch", context)))
+        original = profiles.configure_profile_game_endpoint
+
+        def record_endpoint(name, client, **kwargs):
+            events.append(("configure", name, client, kwargs["host"], kwargs["port"]))
+            return original(name, client, **kwargs)
+
+        monkeypatch.setattr(profiles, "configure_profile_game_endpoint", record_endpoint)
     assert bare_window._start_client_launch("fixture-account", "Fixture Character") is True
     deadline = time.monotonic() + 5
     while bare_window._client_launch_thread is not None and time.monotonic() < deadline:
@@ -2104,12 +2176,16 @@ def test_native_client_launch_preserves_configured_endpoint_context(
 
     context = next(event[1] for event in events if event[0] == "launch")
     assert (context.game_host, context.game_port) == ("127.0.0.1", 27555)
-    assert context.proxy_url == "http://127.0.0.1:27557"
+    assert context.proxy_url == expected_proxy
+    if config.IS_LINUX:
+        (command, options), = spawns
+        assert "/port:27555" in command
+        assert options["env"]["HTTP_PROXY"] == expected_proxy
     configured = next(event for event in events if event[0] == "configure")
     assert configured == (
         "configure",
         "fixture-account",
-        profile_root / "tq",
+        expected_client,
         context.game_host,
         context.game_port,
     )

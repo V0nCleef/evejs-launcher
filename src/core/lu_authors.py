@@ -52,15 +52,19 @@ def validate_existing_lu(root_value: str, client_value: str) -> ExistingLU:
     root = Path(root_value)
     if not root_value or not root.is_absolute():
         raise ValueError('Choose an absolute Living Universe installation folder.')
-    valid, reason = validate_evejs_root(str(root))
-    if not valid:
-        raise ValueError('This LU installation is not ready: ' + reason)
-    for relative in CURRENT_MARKERS:
-        inspect_path(root, relative)
     from .host import IS_LINUX
     if IS_LINUX:
+        # Discovery wraps this same call in a string. Keep the specific
+        # validation error and avoid inspecting a large installation twice.
         from .linux_installation import LinuxInstallation
-        installation=LinuxInstallation.load(root)
+        installation = LinuxInstallation.load(root)
+    else:
+        valid, reason = validate_evejs_root(str(root))
+        if not valid:
+            raise ValueError('This LU installation is not ready: ' + reason)
+    for relative in CURRENT_MARKERS:
+        inspect_path(root, relative)
+    if IS_LINUX:
         client=resolve_client_tq_path(client_value) if client_value else installation.client
         if client is None or client.resolve()!=installation.client:
             raise ValueError('Select the client recorded in this Linux installation’s .evejs-linux.conf.')
@@ -74,6 +78,15 @@ def validate_existing_lu(root_value: str, client_value: str) -> ExistingLU:
     if client is None:
         raise ValueError('Choose the EVE client already configured for this LU installation.')
     return ExistingLU(str(root), str(client))
+
+
+def verify_existing_lu_contents(root_value: str) -> None:
+    """Hash files from direct LU deployments on the registration worker only."""
+    from .lu_linux_native import binding_kind
+    from .lu_direct_record import verify_files
+    root = Path(root_value).resolve(strict=True)
+    if binding_kind(root) == "lu-update":
+        verify_files(root, hashes=True)
 
 
 # Runtime observation is independent of cached Home labels. Only inexpensive
@@ -102,8 +115,9 @@ def native_selection(root_value):
                 raise ValueError
             return entry.st_dev, entry.st_ino, entry.st_size, entry.st_mtime_ns
         receipt = '.evejs-lu-prototype-install.json'
+        from . import lu_direct_record
         unique = (receipt, 'config/lu-version.json', '_local/lu-launcher-setup/linux-native.json',
-                  '_local/lu-install/install.json',
+                  '_local/lu-install/install.json', lu_direct_record.INSTALL, lu_direct_record.MANAGED,
                   'server/src/_secondary/factionMarkets/starterSeedRemoval.js')
         signs = tuple(map(stamp, unique))
         markers = tuple(map(stamp, CURRENT_MARKERS))

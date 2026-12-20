@@ -51,8 +51,10 @@ def test_tools_navigation_sits_between_mods_and_settings(
         assert [
             panel.nav_group.button(int(page)).text()
             for page in Page
-        ] == ["Home", "Characters", "Mods", "Tools", "Settings", "Save Migration"]
-        assert panel.layout().indexOf(panel.btn_save_migration) == panel.layout().indexOf(panel.btn_characters) + 1
+        ] == ["Home", "Characters", "Mods", "Tools", "Settings"]
+        # The combined window adds the Saves and Living Universe pages after construction.
+        assert panel.layout().indexOf(panel.btn_tools) == panel.layout().indexOf(panel.btn_mods) + 1
+        assert panel.layout().indexOf(panel.btn_settings) == panel.layout().indexOf(panel.btn_tools) + 1
         assert panel.nav_group.id(panel.btn_tools) == int(Page.TOOLS)
         assert panel.nav_group.id(panel.btn_settings) == int(Page.SETTINGS)
     finally:

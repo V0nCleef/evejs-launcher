@@ -7,7 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from src.core.host import IS_WINDOWS
 from src.core.runtime.docker_compose import ComposeTarget
+from src.core.runtime.docker_mod_images import DockerModImageError
 from src.core.runtime.docker_mods import (
     DockerModBridgeError,
     apply_docker_mod_override,
@@ -210,18 +212,24 @@ def test_mod_names_cannot_escape_the_single_mods_bind(tmp_path: Path, mod_name: 
         build_docker_mod_override(tmp_path, (mod_name,))
 
 
-def test_fixture_proves_expected_node_options_and_writable_mod_bind() -> None:
+def test_fixture_proves_expected_node_options_and_writable_mod_bind(tmp_path: Path) -> None:
     expected = json.loads(
         (FIXTURES / "compose-config-mod-bridge.json").read_text(encoding="utf-8")
     )
-    bridge = build_docker_mod_override(
-        Path("C:/Fixture Space/EveJS"),
-        ("alpha", "Zeta Mod"),
-    )
-
     server = expected["services"]["server"]
+    bind, = server["volumes"]
+    assert bind == {
+        "type": "bind", "source": "C:/Fixture Space/EveJS/mods",
+        "target": "/app/mods", "read_only": False,
+    }
+    # Compose captured a Windows host path. Only the bind source is host-specific.
+    root = Path("C:/Fixture Space/EveJS") if IS_WINDOWS else tmp_path.resolve() / "Fixture Space" / "EveJS"
+    expected_source = bind["source"] if IS_WINDOWS else (root / "mods").as_posix()
+    bridge = build_docker_mod_override(root, ("alpha", "Zeta Mod"))
+
     assert _json_scalar(bridge.content, "NODE_OPTIONS") == server["environment"]["NODE_OPTIONS"]
-    assert _json_scalar(bridge.content, "source") == server["volumes"][0]["source"]
+    assert "- type: bind" in bridge.content
+    assert _json_scalar(bridge.content, "source") == expected_source
     assert 'target: "/app/mods"' in bridge.content
     assert "read_only: false" in bridge.content
 
@@ -276,19 +284,22 @@ def test_attach_rejects_unsafe_override_parent_link(tmp_path: Path) -> None:
     base.write_text("services: {}\n", encoding="utf-8")
     outside = tmp_path / "outside"
     outside.mkdir()
-    (outside / "compose.mods.yaml").write_bytes(
-        build_docker_mod_override(tmp_path, ("alpha",)).content.encode("utf-8")
-    )
+    material = build_docker_mod_override(tmp_path, ("alpha",)).content.encode("utf-8")
+    (outside / "compose.mods.yaml").write_bytes(material)
     parent = tmp_path / ".evejs-launcher"
     try:
         parent.symlink_to(outside, target_is_directory=True)
     except OSError as exc:
         pytest.skip(f"directory symlinks unavailable: {exc}")
 
+    target = ComposeTarget(base, tmp_path.resolve(), "fixture")
+    # Default attachment checks image state first. The bridge must also fail independently.
+    with pytest.raises(DockerModImageError, match="redirected paths"):
+        attach_docker_mod_override(target)
     with pytest.raises(DockerModBridgeError, match="directory.*unsafe"):
-        attach_docker_mod_override(
-            ComposeTarget(base, tmp_path.resolve(), "fixture")
-        )
+        attach_docker_mod_override(target, include_images=False)
+    assert list(outside.iterdir()) == [outside / "compose.mods.yaml"]
+    assert (outside / "compose.mods.yaml").read_bytes() == material
 
 
 def test_disabled_loader_blocks_attach_but_apply_can_commit_empty_selection(

@@ -19,6 +19,7 @@ from src.widgets.ui_translation import register_translatable_widget_tree, set_tr
 from src.i18n import translate_ui_phrase
 
 from src.core.host import IS_LINUX
+from src.core.lu_destination import empty_folder, suggested_folder
 from src.core.lu_setup_hold import HELD, notice, refuse_setup
 from src.core.lu_docker import COMPOSE_NAME, check_docker_inputs, setup_docker_world
 
@@ -69,6 +70,7 @@ class _DownloadThread(QThread):
         self.inputs = parent.inputs
         self.backend = parent.backend
         self.artifact = parent._created_artifacts.get(target)
+        self.client_artifact = None
         self.package = parent.package
         self.trusted_digest = parent.trusted_digest
         self.sandbox = parent.sandbox_review
@@ -77,6 +79,14 @@ class _DownloadThread(QThread):
     def _remember_artifact(self, artifact):
         self.artifact = artifact
 
+    def _prepare_client(self, release):
+        from src.core.lu_linux_client import prepare
+        self.inputs = prepare(self.inputs, self.backend, self.target, release,
+                              self.progress.emit, self.cancel, self._remember_client)
+
+    def _remember_client(self, artifact):
+        self.client_artifact = artifact
+
     def run(self):
         try:
             if HELD:
@@ -84,8 +94,15 @@ class _DownloadThread(QThread):
             if self.backend == "native":
                 require_install_inputs(self.inputs)
             options = {"cancel": self.cancel, "progress": self.progress.emit}
-            if self.resuming != os.path.lexists(self.target) or self.resuming != (self.sandbox is None):
+            if self.resuming != (self.sandbox is None):
                 raise ValueError(line("changed"))
+            if self.resuming:
+                if not os.path.lexists(self.target):
+                    raise ValueError(line("changed"))
+            else:
+                self.sandbox.check_destination()
+                if self.inputs.extracted is not None:
+                    options["prepare_client"] = self._prepare_client
             if self.package is not None:
                 archive, sha256_file = self.package
                 result = install_from_package(self.target, archive, sha256_file=sha256_file,
@@ -103,7 +120,14 @@ class _DownloadThread(QThread):
                         self.artifact = self.artifact.with_prepared_files((NATIVE_CLIENT_CONFIG, STATIC_RECEIPT))
             self.result_ready.emit((result, ''))
         except Exception as error:
-            self.result_ready.emit((None, str(error)[:500]))
+            detail = str(error)[:500]
+            if self.client_artifact is not None and self.artifact is None:
+                try:
+                    self.client_artifact.remove()
+                    self.client_artifact = None
+                except (OSError, ValueError, RuntimeError) as cleanup:
+                    detail += f" Kept the new client at {self.client_artifact.path}. {cleanup}"
+            self.result_ready.emit((None, detail))
 
 
 class _SetupActionThread(QThread):
@@ -153,13 +177,28 @@ class _PrerequisiteThread(QThread):
         super().__init__(parent)
         self.existing = existing
         self.backend = backend
+        self.server = parent.destination_page.path_edit.text().strip()
 
     def run(self):
         try:
+            if not self.server:
+                raise ValueError("Choose a new folder for the Living Universe server.")
+            if self.existing.extracted is not None and not self.existing.extracted.destination.strip():
+                raise ValueError("Choose a new folder for the Living Universe client.")
             check = check_docker_inputs if self.backend == "docker" else check_install_inputs
             if self.backend == "linux_native":
                 from src.core.lu_linux_native import check_inputs as check
-            result = check(self.existing)
+            if self.existing.extracted is not None:
+                from src.core.lu_linux_client import plan
+                from src.core.lu_docker import DockerCommandRunner, _require_local_docker
+                plan(self.existing, self.backend, Path(self.server).expanduser())
+                if self.backend == "docker":
+                    _require_local_docker(DockerCommandRunner(), Path.home())
+                result = SetupCheck(True, "EVE files and Proton checked. Client copy is ready to prepare.")
+            else:
+                result = check(self.existing)
+        except (ValueError, OSError, RuntimeError) as error:
+            result = SetupCheck(False, str(error)[:500])
         except Exception:
             result = SetupCheck(False, 'Could not check the selected release and client files.')
         self.result_ready.emit(result)
@@ -224,7 +263,9 @@ class DestinationPage(QWizardPage):
             self.client_picker.addItem(f"Reuse LU client  ·  {choice.title}", choice)
         self.backend_help = label("")
         layout.addWidget(self.backend_help)
-        self.path_edit=self.path_row(layout,'New Living Universe server folder',str(Path.home()/'Documents/EveJS-LU'),self.browse)
+        self.path_edit = self.path_row(layout, "New Living Universe server folder", "", self.browse)
+        self.path_edit.setPlaceholderText("Choose where to install the new server")
+        layout.addWidget(label("Choose an empty folder for the server, or a parent folder to create EveJS-LU inside it."))
         layout.addWidget(label("You supply the EVE client. Classic and Living Universe need separate TQ folders."))
         from PyQt6.QtWidgets import QRadioButton
         self.use_existing = QRadioButton("Use an existing Living Universe TQ")
@@ -239,13 +280,15 @@ class DestinationPage(QWizardPage):
         self.copy_panel, self.reuse = client_copy_panel(for_lu=True, available=bool(owner.copy_sources))
         self.reuse.clicked.connect(self._copy_client)
         layout.addWidget(self.copy_panel)
-        prompt = "Your LU client · Linux Setup folder" if IS_LINUX else "Your LU client · select its TQ folder"
+        prompt = "EVE game files or prepared Linux client" if IS_LINUX else "Your LU client · select its TQ folder"
         self.client_edit=self.path_row(layout,prompt,owner.inputs.client_path,
                                        lambda:self.browse_input(self.client_edit,prompt))
         if not IS_LINUX:
             self.client_edit.setPlaceholderText(r"Example: D:\EVE-LU-Client\tq")
         self.client_help = label("")
         layout.addWidget(self.client_help)
+        if IS_LINUX:
+            self._linux_fields(layout)
         self.check_button = QPushButton("Check files")
         self.check_button.clicked.connect(owner.start_input_check)
         layout.addWidget(self.check_button)
@@ -263,9 +306,47 @@ class DestinationPage(QWizardPage):
         layout.addWidget(self.feedback)
         layout.addStretch()
         self.client_edit.textChanged.connect(owner.inputs_changed)
+        self.path_edit.textChanged.connect(owner.inputs_changed)
         self.client_picker.currentIndexChanged.connect(self._select_client)
         self.use_existing.toggled.connect(self._mode_changed)
         self._client_consent()
+
+    def _linux_fields(self, layout):
+        from src.core.lu_linux_client import find_proton, steam_paths
+        steam, proton = steam_paths()
+        self.extracted_panel = QFrame()
+        self.extracted_panel.setObjectName("luAdvice")
+        box = QVBoxLayout(self.extracted_panel)
+        box.addWidget(label("First install? We’ll make a separate LU client and Proton profile. "
+                            "Only the large ResFiles folder is shared. Keep the original game files in place."))
+        self.copy_edit = self.path_row(box, "New LU client folder", "", self._browse_copy)
+        self.steam_edit = self.path_row(box, "Steam folder", steam,
+                                      lambda: self.browse_input(self.steam_edit, "Choose Steam folder"))
+        self.proton_edit = self.path_row(box, "Proton executable", proton, self._browse_proton)
+        self.proton_edit.setPlaceholderText("Select the proton file in a Steam Proton or GE-Proton folder")
+        self.steam_edit.editingFinished.connect(
+            lambda: self.proton_edit.setText(find_proton(self.steam_edit.text())) if not self.proton_edit.text() else None)
+        self.copy_edit.setPlaceholderText("Choose a separate folder for the new client")
+        for field in (self.copy_edit, self.steam_edit, self.proton_edit):
+            field.textChanged.connect(self.owner.inputs_changed)
+        self.client_edit.textChanged.connect(self._show_copy_fields)
+        layout.addWidget(self.extracted_panel)
+
+    def _browse_copy(self):
+        path = QFileDialog.getExistingDirectory(self, "Choose an empty folder or parent for the LU client")
+        if path:
+            self.copy_edit.setText(str(suggested_folder(path, "EveJS-LU-Client")))
+
+    def _browse_proton(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Choose the proton executable", self.steam_edit.text(), "Proton (proton)")
+        if path:
+            self.proton_edit.setText(path)
+
+    def _show_copy_fields(self):
+        selected = self.client_edit.text().strip()
+        from ..core.lu_linux_client import prepared_folder
+        prepared = bool(prepared_folder(selected))
+        self.extracted_panel.setVisible(self.use_separate.isChecked() and not prepared)
 
     def _mode_changed(self):
         self.client_picker.setCurrentIndex(0)
@@ -294,24 +375,29 @@ class DestinationPage(QWizardPage):
     def _show_backend_help(self):
         existing = self.use_existing.isChecked()
         if existing:
-            help_text = ("Browse to the Linux Setup folder for your existing LU Proton client." if IS_LINUX else
+            help_text = ("Choose the existing LU server folder, its parent or its prepared client folder. "
+                         "To play that world instead of creating another, choose Use existing LU setup above." if IS_LINUX else
                          "Browse to your existing LU tq folder, including one used with a dev build.")
             help_text += " Compatible LU worlds can reuse it. Saves and markets stay separate."
         elif IS_LINUX:
-            help_text = "Choose a separate Linux Setup folder with its own Proton client for LU."
+            help_text = ("Choose the extracted EVE folder with tq, ResFiles and index_tranquility.txt, "
+                         "or choose tq itself. No previous server or separate installer is required. "
+                         "A prepared Linux client folder also works.")
         else:
             help_text = "Use the button above or browse to your own separate copy. Never select the live game or Classic TQ."
         set_translatable_text(self.client_help, help_text)
         if hasattr(self, "reuse"):
-            self.copy_panel.setVisible(not existing)
+            self.copy_panel.setVisible(not existing and (not IS_LINUX or self.reuse.isEnabled()))
+        if IS_LINUX:
+            self._show_copy_fields()
         if self.backend_combo.currentData() == "linux_native":
-            set_translatable_text(self.backend_help, "Use a dedicated Linux Setup v1.23 folder with a separate Proton client (3724492), Node 26.13.1+, npm, Rust and a C compiler. Your saves stay separate.")
+            set_translatable_text(self.backend_help, "Setup runs here. Use EVE build 3724492, Steam with Proton, Node.js 26.13.1+ (26.x), npm, Rust, a C/C++ compiler, make, Python 3 and OpenSSL. Server dependencies and game data may download.")
             set_translatable_text(self.acknowledged, "Copy the dedicated client’s local CA certificate and private key into this new LU world.")
         elif self.backend_combo.currentData() == "docker":
             set_translatable_text(
                 self.backend_help,
-                "Start Docker with Compose. Select the Linux Setup folder for your Proton client. "
-                "Setup reuses matching client records or exports them through Proton."
+                "Start Docker with Compose. Use EVE build 3724492, Steam with Proton, Node.js 26.13.1+ (26.x), "
+                "and OpenSSL. The launcher prepares the client. Docker builds the server image."
                 if IS_LINUX else
                 "Start Docker in Linux container mode with Compose. Use a separate, prepared EVE client. "
                 "Setup needs Node.js 26.13.1+ (26.x) and 64-bit Python 3.10+ to export the client records.",
@@ -341,7 +427,7 @@ class DestinationPage(QWizardPage):
     def browse(self):
         parent=QFileDialog.getExistingDirectory(self,"Choose where to put the Living Universe folder")
         if parent:
-            self.path_edit.setText(str(Path(parent)/'EveJS-LU'))
+            self.path_edit.setText(str(suggested_folder(parent, 'EveJS-LU')))
 
     def _source_changed(self):
         local = self.source_combo.currentData() == PACKAGE_SOURCE
@@ -382,6 +468,9 @@ class DestinationPage(QWizardPage):
         path=QFileDialog.getExistingDirectory(self,title)
         if path:
             self.client_picker.setCurrentIndex(0)
+            if IS_LINUX and edit is self.client_edit and self.use_existing.isChecked():
+                from src.core.lu_linux_client import prepared_folder
+                path = prepared_folder(path) or path
             edit.setText(path)
 
     def _copy_client(self):
@@ -389,10 +478,7 @@ class DestinationPage(QWizardPage):
             return
         from src.widgets.client_copy_dialog import ClientCopyDialog
 
-        folder = Path(self.path_edit.text().strip()).expanduser()
-        destination = folder.with_name(folder.name + '-Client') if folder.name and folder.is_absolute() else (
-            Path.home() / 'EveJS-LU-Client')
-        dialog = ClientCopyDialog(self.owner.copy_sources, destination, for_lu=True, parent=self)
+        dialog = ClientCopyDialog(self.owner.copy_sources, None, for_lu=True, parent=self)
         if dialog.exec() and dialog.result_path is not None:
             artifact = dialog.result_artifact
             if artifact is not None:
@@ -406,9 +492,17 @@ class DestinationPage(QWizardPage):
         from src.core.edition_clients import SuppliedLUClient
         client = self.client_edit.text().strip()
         choice = None
+        if IS_LINUX and client and (self.use_existing.isChecked() or self.extracted_panel.isHidden()):
+            from src.core.lu_linux_client import prepared_folder
+            client = prepared_folder(client) or client
         if self.use_existing.isChecked() and client:
             choice = self.client_picker.currentData() or SuppliedLUClient(client)
-        return replace(self.owner.inputs, client_path=client, reuse=choice)
+        extracted = None
+        if IS_LINUX and self.use_separate.isChecked() and not self.extracted_panel.isHidden():
+            from src.core.lu_linux_client import ExtractedClient
+            extracted = ExtractedClient(self.copy_edit.text().strip(), self.steam_edit.text().strip(),
+                                        self.proton_edit.text().strip())
+        return replace(self.owner.inputs, client_path=client, reuse=choice, extracted=extracted)
 
     def isComplete(self):
         return not HELD and self.acknowledged.isChecked() and self.copied_confirmed.isChecked() and self.owner.prerequisites_ok
@@ -433,6 +527,8 @@ class DestinationPage(QWizardPage):
                     return False
             elif source != GITHUB_SOURCE:
                 raise ValueError("Choose a download source.")
+            if not self.path_edit.text().strip():
+                raise ValueError("Choose a new folder for the Living Universe server.")
             target = resolve_linux_parent(Path(self.path_edit.text().strip()).expanduser())
             resume = False
             from src.core.public_context import check_location
@@ -443,13 +539,15 @@ class DestinationPage(QWizardPage):
             check_location(client)
             if target.is_relative_to(client) or client.is_relative_to(target):
                 raise ValueError("Choose separate server and client folders.")
-            validate_destination(target)
-        except (OSError,ValueError,KeyError,TypeError) as error:
+            empty = empty_folder(target)
+            validate_destination(target, empty=empty)
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError) as error:
             self._show_feedback(str(error))
             return False
         self.owner.resuming = resume
         self.owner.sandbox_review = None
         self.owner.target = target
+        self.owner.empty = empty
         self.owner.package = package
         self.owner.trusted_digest = trusted_digest
         self.owner.source = source
@@ -570,6 +668,7 @@ class LUInstallWizard(QWizard):
         self.setButtonLayout([QWizard.WizardButton.Stretch, QWizard.WizardButton.BackButton, QWizard.WizardButton.NextButton,
                               QWizard.WizardButton.FinishButton, QWizard.WizardButton.CancelButton])
         self.target = None
+        self.empty = None
         self.source = GITHUB_SOURCE
         self.package = None
         self.trusted_digest = None
@@ -767,12 +866,15 @@ class LUInstallWizard(QWizard):
         thread.deleteLater()
         self.destination_page.check_button.setEnabled(True)
         current = (thread.existing == self.destination_page.current_inputs()
+                   and thread.server == self.destination_page.path_edit.text().strip()
                    and thread.backend == self.destination_page.backend_combo.currentData())
         self.prerequisites_ok = self._prerequisite_result.ok and current
         if not current:
             message = "Your selection changed. Click Check files again."
         elif self._prerequisite_result.ok:
             message = "Files checked. Tick both boxes to continue."
+            if thread.existing.extracted is not None:
+                message = "Files checked. Your separate client will be created after you review the setup."
             if not IS_LINUX:
                 from src.core.discovery import resolve_client_tq_path
                 client = resolve_client_tq_path(thread.existing.client_path)
@@ -861,6 +963,10 @@ class LUInstallWizard(QWizard):
         thread, self.download_thread = self.download_thread, None
         if thread.artifact is not None:
             self._created_artifacts[thread.artifact.path] = thread.artifact
+        if thread.client_artifact is not None:
+            self._created_artifacts[thread.client_artifact.path] = thread.client_artifact
+        if self._download_result[0] and thread.client_artifact is not None:
+            self.inputs = thread.inputs
         thread.deleteLater()
         self.download, error = self._download_result
         self.download_page.progress.setRange(0, 1)

@@ -380,6 +380,7 @@ def owner_and_coordinator(page, world):
 
 def test_docker_remove_button_archives_a_disabled_native_only_loader(qapp, world, tmp_path, monkeypatch):
     import time
+    from src.app import MainWindow
     from src.core.service_status import DockerControlPolicy, RuntimeBackend
     from src.ui import mod_coordinator as module
 
@@ -395,11 +396,17 @@ def test_docker_remove_button_archives_a_disabled_native_only_loader(qapp, world
     page.set_runtime_context(RuntimeBackend.DOCKER_COMPOSE, DockerControlPolicy.MANAGED)
     page.show_inventory(load_mod_inventory(str(world)))
     owner, coordinator = owner_and_coordinator(page, world)
-    owner._docker_mode = lambda: True
-    owner._docker_setup_draft = lambda: object()
+    owner._cfg.update(runtime_backend=RuntimeBackend.DOCKER_COMPOSE.value,
+                      docker_control_policy=DockerControlPolicy.MANAGED.value)
+    owner._docker_mode = lambda: MainWindow._docker_mode(owner)
+    owner._docker_managed = lambda: MainWindow._docker_managed(owner)
+    owner._docker_setup_draft = lambda: MainWindow._docker_setup_draft(owner)
+    owner._lifecycle_active = lambda: False
     owner._docker_log_target_factory = lambda: lambda: pytest.fail("Removal contacted Docker")
     owner._current_observed_docker_target_identity = lambda: None
     owner._native_game_running = lambda **_kwargs: False
+    coordinator._updates.poll_timer.stop()
+    monkeypatch.setattr(coordinator._updates, "check", lambda **_kwargs: None)
     page.remove_mod_requested.connect(coordinator.remove)
     warnings = []
     monkeypatch.setattr(module.QMessageBox, 'question', lambda *_args: module.QMessageBox.StandardButton.Yes)

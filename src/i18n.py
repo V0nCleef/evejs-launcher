@@ -347,6 +347,20 @@ SOURCE_PHRASES = (*SOURCE_PHRASES, *(_row[0] for _row in _OLD_RESTORE))
 for _row in _OLD_RESTORE:
     for _locale, _label in zip(("de", "nl", "fr", "ru", "zh_CN", "ja", "ko"), _row[1:]):
         UI_PHRASES_BY_LANGUAGE[_locale][_row[0]] = _label
+_LINUX_FIRST_RUN = ("This tool manages your local EveJS services and EVE clients.\n\n"
+                    "Choose a prepared Linux installation or an existing Docker Compose project. "
+                    "Set up Classic directly in this launcher on the next page.")
+SOURCE_PHRASES = (*SOURCE_PHRASES, _LINUX_FIRST_RUN)
+for _locale, _intro in {
+    "de": "Hier verwaltest du lokale EveJS-Dienste und EVE-Clients.\n\nWähle eine eingerichtete Linux-Installation oder ein vorhandenes Docker-Compose-Projekt. Auf der nächsten Seite kannst du Classic direkt im Launcher einrichten.",
+    "nl": "Hier beheer je je lokale EveJS-services en EVE-clients.\n\nKies een bestaande Linux-installatie of een Docker Compose-project. Op de volgende pagina kun je Classic rechtstreeks in deze launcher instellen.",
+    "fr": "Gérez vos services EveJS locaux et vos clients EVE.\n\nChoisissez une installation Linux configurée ou un projet Docker Compose existant. Vous pouvez installer Classic directement dans le lanceur à la page suivante.",
+    "ru": "Здесь можно управлять локальными службами EveJS и клиентами EVE.\n\nВыберите готовую установку Linux или существующий проект Docker Compose. На следующей странице можно настроить Classic прямо в лаунчере.",
+    "zh_CN": "在这里管理本地 EveJS 服务和 EVE 客户端。\n\n请选择已配置的 Linux 安装或现有的 Docker Compose 项目。你也可以在下一页直接通过启动器设置 Classic。",
+    "ja": "ローカルの EveJS サービスと EVE クライアントを管理します。\n\n設定済みの Linux 環境または既存の Docker Compose プロジェクトを選択してください。次のページでランチャーから Classic を直接セットアップすることもできます。",
+    "ko": "로컬 EveJS 서비스와 EVE 클라이언트를 관리합니다.\n\n설정된 Linux 설치 폴더 또는 기존 Docker Compose 프로젝트를 선택하세요. 다음 페이지에서 런처로 Classic을 직접 설치할 수도 있습니다.",
+}.items():
+    UI_PHRASES_BY_LANGUAGE[_locale][_LINUX_FIRST_RUN] = _intro
 SOURCE_PHRASE_SET = frozenset(SOURCE_PHRASES)
 
 

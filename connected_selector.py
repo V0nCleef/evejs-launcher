@@ -14,7 +14,7 @@ from selector_scene import CAST, STUDIO, SelectorScene, hull
 
 
 from installation_routes import SetupRoutes, menu_for
-from pathlib import Path
+from src.core.discovery import installation_folder_present
 
 
 class ConnectedSelector(SetupRoutes, SelectorScene):
@@ -156,7 +156,7 @@ class ConnectedSelector(SetupRoutes, SelectorScene):
         w = self.shell
         if self.phase != "closed" or w._close_in_progress or getattr(w, "tour_active", False):
             return
-        if w.editions and not w._requires_chooser() and not w.editions.allow():
+        if w.editions and not w._requires_chooser() and not w.editions.allow(navigate=True):
             return
         if w._stack.currentIndex() != 0:
             w.go_page(0)
@@ -255,13 +255,12 @@ class ConnectedSelector(SetupRoutes, SelectorScene):
             self.phase = "idle"
             self.sync()
             return
-        if not Path(row[2]).is_dir():
+        if not installation_folder_present(row[2]):
             if side == 1 and w._open_missing_lu_review(row[0], row[2]):
                 self.finish()
                 return
             self.phase = "idle"
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.information(w, tr("Choose installation"), tr("This folder is unavailable. Reconnect the drive or add an installation."))
+            self.missing_installation(row, side)
             return
         identity = row[0]
         # This is the exact stock chooser action. It owns Settings draft,
@@ -285,6 +284,38 @@ class ConnectedSelector(SetupRoutes, SelectorScene):
         self.phase = "expand"
         self.started = monotonic()
         self.clock.start()
+
+    def missing_installation(self, row, side, *, anchor=None):
+        """Keep the original registration intact and offer the normal checked setup."""
+        from PyQt6.QtWidgets import QMessageBox
+        w = self.shell
+        previous = w._cfg.get("active_installation_profile")
+        notice = QMessageBox(w)
+        notice.setWindowTitle(tr("Choose installation"))
+        notice.setIcon(QMessageBox.Icon.Information)
+        notice.setTextFormat(Qt.TextFormat.PlainText)
+        notice.setText(tr("Playthrough folder unavailable") + "\n\n" + row[1] + "\n" + row[2])
+        notice.setInformativeText(tr(
+            "Reconnect the drive and try again, or choose another folder. "
+            "Your saved entry stays in the list. No game files will be moved or deleted."))
+        choose = notice.addButton(tr("Use existing LU setup" if side else "Choose EveJS folder"),
+                                  QMessageBox.ButtonRole.ActionRole)
+        add = notice.addButton(tr("Add installation"), QMessageBox.ButtonRole.ActionRole)
+        cancel = notice.addButton(QMessageBox.StandardButton.Cancel)
+        notice.setDefaultButton(cancel)
+        notice.exec()
+        clicked = notice.clickedButton()
+        notice.deleteLater()
+        if (self.phase != ("closed" if anchor is not None else "idle") or w._close_in_progress
+                or w._cfg.get("active_installation_profile") != previous
+                or row not in self.registry()[side]):
+            return
+        route = {"anchor": anchor} if anchor is not None else {}
+        if clicked is choose:
+            # Registration still runs all normal runtime, version and folder checks.
+            self.management(side=side, existing=True, **route)
+        elif clicked is add:
+            self.management(**route)
 
     def finish(self):
         self.clock.stop()

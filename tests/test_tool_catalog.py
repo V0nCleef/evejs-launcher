@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path, PurePath
 
+import pytest
+
 from src.core.tool_catalog import (
     TOOL_CATEGORIES,
     ToolDispatchKind,
@@ -43,6 +45,13 @@ EXPECTED_ENTRYPOINTS = {
     ),
     "rust-msvc-market-setup": Path("InstallRustForMarket.bat"),
 }
+
+
+@pytest.fixture(autouse=True)
+def windows_wrapper_catalog(monkeypatch):
+    # Verify the exact Windows catalog even when collected by a Linux builder.
+    from src.core import host
+    monkeypatch.setattr(host, "IS_LINUX", False)
 
 
 def _install_wrappers(root: Path, tool_ids: tuple[str, ...] = EXPECTED_TOOL_IDS) -> None:
@@ -194,8 +203,11 @@ def test_reset_and_system_setup_actions_encode_guardrails() -> None:
     assert reset_actions[0].confirmation_title == ""
     assert reset_actions[1].arguments == ()
     assert reset_actions[1].risk_level == "destructive"
-    assert reset_actions[1].confirmation_title
-    assert reset_actions[1].confirmation_body
+    assert reset_actions[1].label == "Reset unavailable"
+    assert not reset_actions[1].confirmation_title and not reset_actions[1].confirmation_body
+    warning = definitions["reset-local-databases"].description
+    assert "Back up Game and Market together" in warning
+    assert "Reset is unavailable" in warning
 
     system_action = definitions["rust-msvc-market-setup"].actions[0]
     assert system_action.risk_level == "system"
@@ -213,6 +225,7 @@ def test_filtering_is_case_insensitive_and_matches_all_presented_metadata(
         "client-setup-wizard",
     )
     assert tuple(tool.definition.id for tool in filter_tools(tools, "MARKET", None)) == (
+        "reset-local-databases",
         "market-seed-builder",
         "market-seed-builder-gui",
         "tq-market-snapshot-seeder-v2",
@@ -236,7 +249,7 @@ def test_filtering_is_case_insensitive_and_matches_all_presented_metadata(
     assert filter_tools(tools, "does-not-exist", None) == ()
 
 
-def test_native_capabilities_preserve_every_existing_wrapper_action(
+def test_native_capabilities_exclude_destructive_reset_even_with_wrapper_present(
     tmp_path: Path,
 ) -> None:
     _install_wrappers(tmp_path)
@@ -250,10 +263,13 @@ def test_native_capabilities_preserve_every_existing_wrapper_action(
     assert all(tool.available for tool in resolved)
     for tool in resolved:
         assert tuple(action.action for action in tool.actions) == tool.definition.actions
-        assert all(
-            action.dispatch_kind is ToolDispatchKind.NATIVE_WRAPPER
-            for action in tool.actions
-        )
+        for action in tool.actions:
+            if tool.definition.id == "reset-local-databases" and action.id == "reset":
+                assert not action.available and action.dispatch_kind is ToolDispatchKind.UNAVAILABLE
+                assert action.docker_action is None
+                assert action.unavailable_reason == tool.definition.description
+            else:
+                assert action.available and action.dispatch_kind is ToolDispatchKind.NATIVE_WRAPPER
 
 
 def test_managed_docker_maps_container_operations_and_disables_unsupported_items(

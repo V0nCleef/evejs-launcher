@@ -40,16 +40,24 @@ You supply the EVE game files. Each edition uses its own `tq` folder. If both ed
 
 - **Classic → LU** · Choose **Set up a separate TQ for Living Universe**, then **Create Living Universe TQ from EveJS Classic**.
 - **LU → Classic** · In Classic setup, use the matching LU client as your copy source.
-- **Already have an LU client?** Choose **Use an existing Living Universe TQ**. On Linux, select its prepared Linux Setup folder. You’ll need Proton to run the client.
+- **Already have an LU client?** Choose **Use an existing Living Universe TQ**. On Linux, choose its server folder or the prepared client folder. The launcher reads the saved paths. You’ll need Steam and Proton to run the client.
 
 <details>
 <summary>Living Universe setup and Sandbox options</summary>
 
-**New Windows installation** · Install Node.js 26.13.1 or later in the 26.x series. For Docker, start Docker Desktop with Linux containers and Compose v2. Install 64-bit Python 3.10 or later so the launcher can export the client records. Pick a new local server folder that doesn’t exist yet. Allow at least 4 GiB for the download stage, plus space for setup and world data.
+**New Windows installation** · Install Node.js 26.13.1 or later in the 26.x series. For Docker, start Docker Desktop with Linux containers and Compose v2. Install 64-bit Python 3.10 or later so the launcher can export the client records. Pick a new or empty local server folder. Allow at least 4 GiB for the download stage, plus space for setup and world data.
 
-**First Docker start** · Setup prepares about 500 MB of client records in the new world folder. Linux can reuse records from Linux Setup or export them through Proton. Docker reads these files to build the game database. Your TQ and shared graphics cache stay outside the containers.
+**New Linux installation** · Start in the launcher. Choose **Living Universe** → **Set up a separate TQ for Living Universe**. Select the extracted EVE folder containing `tq`, `ResFiles` and `index_tranquility.txt`, or select `tq` itself. Choose separate new or empty server and client folders, then confirm Steam and Proton. You can start with just the game files. For Classic, choose **Set up EveJS Classic** and select the original EveJS release ZIP or the extracted server.
 
-**Existing Native installation** · On Windows, select the server folder and its configured LU `tq` folder. On Linux, select the server folder containing `.evejs-linux.conf`. The launcher can read the client location from that file when the path is valid.
+Use EVE build **3724492**, Node.js 26.13.1 or later in the 26.x series and OpenSSL. Native setup also needs npm, Python 3, Rust with Cargo, make and a C/C++ compiler. Managed Docker needs a local engine and Compose. The Linux package includes the Python runtime for reading EVE records through Proton. Server dependencies, game data and Docker images may still require an internet connection.
+
+**First Docker start** · Setup prepares about 500 MB of client records in the new world folder. On Linux the launcher checks for matching records and can export them directly through Proton. Docker reads these files to build the game database. Your TQ and shared graphics cache stay outside the containers.
+
+**If Game or Market won't start** · Stop both services and close any database viewer. Keep the whole world together and back it up before trying again. Never delete `-wal`, `-shm` or journal files. A transaction log can still hold recent orders. If startup stays blocked, share the launcher log entry for the failed check, your operating system and your selected backend. Keep your save private.
+
+**Existing Native installation** · On Windows, select the server folder and its configured LU `tq` folder. On Linux, select the server folder containing `.evejs-linux.conf`. The launcher can read the client location from that file when the path is valid. An existing Linux world also needs a matching installation record from the launcher, the LU installer or LU’s own updater. The launcher verifies recorded files when linking a world deployed by the updater.
+
+**Restarting after a failed start** · Stop both services and close any database viewers. Use **Start Stack** on your existing world. The launcher closes its LU Monitor before stopping Market and checks committed transactions before restarting. If it still refuses, keep the full world and its backup, including all SQLite companion files. Deleting a transaction log can lose recent orders.
 
 ![Living Universe setup with the public release, Native runtime and client copy options](screenshots/lu-setup.png)
 
@@ -75,6 +83,10 @@ If you’ve played a development build, keep that world separate and choose a ne
 2. Choose **Start Stack** if the launcher manages your services. For a connect-only setup, start them externally.
 3. Wait for Game and Market to come online. A new LU world can take several minutes to prepare, even after Market is ready.
 4. Choose **Quick Launch** on Home or open **Characters**. A pilot who still needs an appearance must finish creation in the client.
+
+**Cancelling during startup** · If you see **Waiting for LU…**, leave the launcher open. Game needs to finish opening the world before it can save and stop. That can take a few minutes. The launcher waits for Game to stop before closing Market. If Game can’t confirm a clean stop, check both consoles before trying again.
+
+**After an interrupted shutdown** · Stop both services and close any database viewers. Keep the entire world together, including any SQLite `-wal`, `-shm` and `-journal` files. Choose **Start Stack**. The launcher checks recent transactions before allowing startup. If verification fails, preserve the files and check the Game and Market logs before retrying.
 
 ![Home with Game and Market online, Quick Launch cards and recent activity](screenshots/home.png)
 
@@ -154,7 +166,7 @@ For **Classic**, use **Saves → Back Up Save** before an upgrade. For **Living 
 
 ![Restore from File showing the destination and file picker](screenshots/restore.png)
 
-**Copy or Move** works between compatible Classic installations. Keep LU worlds separate. Check both versions and the save format. Review the destination backup, Market choice and optional client settings before confirming. Copy keeps the source save. Treat Move as destructive. Resolve open orders and escrow before starting with a fresh market.
+**Copy or Move** works between compatible Classic installations. Keep LU worlds separate. Check both versions and the save format. Review the destination backup and Market choice. To bring over compatible client preferences as well, tick the client settings box. It starts unchecked. Copy keeps the source save. Treat Move as destructive. Resolve open orders and escrow before starting with a fresh market.
 
 ![Copy or Move with source, destination and Market choices](screenshots/copy-move.png)
 
@@ -232,7 +244,7 @@ Choose **Make a mod** to search the illustrated guide, export examples or hand t
 
 ![Maintenance with automatic checks and manual launcher update controls](screenshots/maintenance.png)
 
-For a Classic server upgrade, stop services and close clients. Use the original release ZIP and create or verify a backup. On Windows, review the target folder and backend in the official updater. On Linux Native, use **Update an existing installation** in [Linux Setup](https://github.com/Daghie/evejs-linux-setup/releases). Linux Docker and connect-only installations follow their deployment's update procedure.
+For a Classic server upgrade, stop services and close clients. Use the original release ZIP and create or verify a backup. On Windows, review the target folder and backend in the official updater. On Linux Native, choose **Update EveJS from ZIP** in this launcher. Review the release and confirm the backup before updating. Linux Docker and connect-only installations follow their deployment's update procedure.
 
 ![Example server ZIP review showing the backup requirement before opening the updater](screenshots/evejs-update.png)
 
@@ -266,6 +278,7 @@ Open **Settings → Maintenance → Show data locations**. Select a row to copy 
 
 - **Windows settings** live in `%APPDATA%\EveJS-Launcher`.
 - **Linux settings** use `$XDG_CONFIG_HOME/evejs-launcher` or `~/.config/evejs-launcher`. Logs use the corresponding state directory.
+- **Playthrough folder unavailable** means the saved folder is missing or inaccessible. Reconnect its drive or choose a different installation. The original entry stays in your list. If it used Docker, start the local Docker engine so the launcher can check for any running services.
 - **Client launch failed** means you should check Game and Proxy readiness first. A running process can still be loading. If the queue is active, cancel the remaining launches, wait for the services and retry.
 - **Mod helper failed** means you should inspect `launcher.log` for the failed action and its diagnostics folder. Remove private names, paths, credentials and tokens before sharing logs.
 - **Missing portrait** after moving EveJS can mean its generated Character images were left behind. Check the original installation before overwriting anything.

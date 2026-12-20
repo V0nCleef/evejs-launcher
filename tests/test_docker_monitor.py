@@ -644,11 +644,17 @@ def test_shutdown_during_preflight_does_not_emit_stale_records() -> None:
     assert emitted == []
 
 
-def _wait_for_signal(signal, timeout_ms: int = 2_000) -> bool:
+def _start_and_wait(thread, timeout_ms: int = 2_000) -> bool:
+    # A worker with a shutdown request can finish before start() returns.
+    # Subscribe first to avoid losing the completion signal.
     loop = QEventLoop()
     timed_out = [True]
-    signal.connect(lambda: (timed_out.__setitem__(0, False), loop.quit()))
-    QTimer.singleShot(timeout_ms, loop.quit)
+    thread.finished.connect(lambda: (timed_out.__setitem__(0, False), loop.quit()))
+    timeout = QTimer(loop)
+    timeout.setSingleShot(True)
+    timeout.timeout.connect(loop.quit)
+    timeout.start(timeout_ms)
+    thread.start()
     loop.exec()
     return not timed_out[0]
 
@@ -671,11 +677,10 @@ def test_real_qthread_runs_target_and_inspector_factories_off_gui_thread(qapp) -
     monitor.moveToThread(thread)
     monitor.observation_changed.connect(lambda _observation: (monitor.request_shutdown(), thread.quit()))
     thread.started.connect(monitor.start)
-    thread.start()
-    assert _wait_for_signal(thread.finished)
+    thread.finished.connect(monitor.deleteLater)
+    assert _start_and_wait(thread)
     assert thread.wait(2_000)
     assert calls and all(worker_thread is not gui_thread for worker_thread in calls)
-    monitor.moveToThread(gui_thread)
 
 
 def test_real_qthread_runs_endpoint_fallback_off_gui_thread(qapp) -> None:
@@ -724,14 +729,12 @@ def test_real_qthread_runs_endpoint_fallback_off_gui_thread(qapp) -> None:
         lambda _observation: (monitor.request_shutdown(), thread.quit())
     )
     thread.started.connect(monitor.start)
-    thread.start()
-
-    assert _wait_for_signal(thread.finished)
+    thread.finished.connect(monitor.deleteLater)
+    assert _start_and_wait(thread)
     assert thread.wait(2_000)
     assert probe_threads and all(
         worker_thread is not gui_thread for worker_thread in probe_threads
     )
-    monitor.moveToThread(gui_thread)
 
 
 def test_shutdown_before_real_qthread_start_skips_factory_without_sleep(qapp) -> None:
@@ -741,8 +744,7 @@ def test_shutdown_before_real_qthread_start_skips_factory_without_sleep(qapp) ->
     monitor.request_shutdown()
     monitor.moveToThread(thread)
     thread.started.connect(monitor.start)
-    thread.start()
-    assert _wait_for_signal(thread.finished)
+    thread.finished.connect(monitor.deleteLater)
+    assert _start_and_wait(thread)
     assert thread.wait(2_000)
     assert not called.is_set()
-    monitor.moveToThread(QThread.currentThread())

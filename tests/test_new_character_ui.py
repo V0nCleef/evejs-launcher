@@ -95,7 +95,7 @@ def test_character_overflow_exposes_character_and_account_deletion(
             if action.text() == "Delete Account..."
         ).trigger()
 
-    monkeypatch.setattr(QMenu, "exec", fake_exec)
+    monkeypatch.setattr(QMenu, "popup", fake_exec)
     card._on_overflow_clicked()
 
     assert "Delete Character..." in action_texts

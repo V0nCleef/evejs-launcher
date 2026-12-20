@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from src.core import launcher
+from src.core import launcher, stock_client_3724492
 from src.core.client_autologin import AutoLoginLaunch, build_auto_login_arguments
 from src.core.launcher import ClientLaunchContext
 from src.core.runtime.endpoints import Endpoint, RuntimeEndpoints
@@ -459,11 +459,10 @@ def test_docker_context_fails_closed_without_complete_identity(
         ClientLaunchContext.from_docker(_docker_endpoints(), **identity_args)
 
 
-def test_2611253_accepts_only_a_prepared_copy_before_profile_work(tmp_path, monkeypatch):
-    root = tmp_path / "evejs"
+def _prepared_copy(root: Path, client: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root.mkdir()
     (root / "package.json").write_text('{"version":"261125.3"}', encoding="utf-8")
-    client = tmp_path / "tq"
+    _create_client_cache(client)
     (client / "bin64").mkdir(parents=True)
     (client / "start.ini").write_text(
         "[main]\nbuild=3724492\nserver=127.0.0.1\ncryptoPack=Placebo\n", encoding="utf-8",
@@ -471,18 +470,32 @@ def test_2611253_accepts_only_a_prepared_copy_before_profile_work(tmp_path, monk
     binary = client / "bin64/exefile.exe"
     original = b"fixture-patched-binary"
     binary.write_bytes(original)
-    monkeypatch.setattr(launcher, "_OFFLINE_CLIENT_BINARIES", {
+    monkeypatch.setattr(stock_client_3724492, "_PREPARED_FILES", {
         binary.name: (len(original), hashlib.sha256(original).hexdigest()),
     })
-    context = _docker_context(_docker_endpoints())
+    return binary
 
-    assert launcher.prepare_offline_client_launch(str(root), str(client), context) == (
-        "http://evejs@127.0.0.1:32602/1"
-    )
-    binary.write_bytes(b"x" * len(original))
-    with pytest.raises(ValueError, match="does not match the prepared client"):
-        launcher.prepare_offline_client_launch(str(root), str(client), context)
-    assert binary.read_bytes() == b"x" * len(original)
+
+def test_2611253_accepts_only_a_prepared_copy_before_profile_work(tmp_path, monkeypatch):
+    _accept_fixture_cache(monkeypatch)
+    root = tmp_path / "evejs"
+    client = tmp_path / "tq"
+    binary = _prepared_copy(root, client, monkeypatch)
+    assert launcher.verify_stock_client_pair(root, client)
+    launcher.validate_stock_client_files(client)
+    changed = b"x" * binary.stat().st_size
+    binary.write_bytes(changed)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("A changed binary reached host checks, profile writes or spawn")
+
+    for name in ("check_stock_firewall", "check_stock_certificate", "check_stock_offline_backend",
+                 "prepare_stock_profile_preferences", "launch_eve_client"):
+        monkeypatch.setattr(launcher, name, forbidden)
+    with pytest.raises(RuntimeError, match="differs from the prepared EveJS 3724492 client"):
+        launcher.launch_client(str(root), client, client_path=str(client),
+                               launch_context=_docker_context(_docker_endpoints()))
+    assert binary.read_bytes() == changed
 
 
 @pytest.mark.parametrize("offline", [False, True])
@@ -492,14 +505,26 @@ def test_launch_client_uses_context_proxy_without_native_default_fallback(
     offline: bool,
 ) -> None:
     _accept_fixture_cache(monkeypatch)
-    profile_tq = tmp_path / "profile" / "tq"
-    exe = profile_tq / "bin64" / "ExeFile.exe"
-    exe.parent.mkdir(parents=True)
-    exe.write_bytes(b"")
     captured: dict[str, object] = {}
+    root = tmp_path / "evejs"
     configured_tq = tmp_path / "client" / "tq"
-    _create_client_cache(configured_tq)
+    settings = tmp_path / "settings"
+    if offline:
+        profile_tq = configured_tq
+        exe = _prepared_copy(root, configured_tq, monkeypatch)
+    else:
+        profile_tq = tmp_path / "profile" / "tq"
+        exe = profile_tq / "bin64" / "ExeFile.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"")
+        _create_client_cache(configured_tq)
 
+    monkeypatch.setattr(launcher, "check_stock_firewall", lambda *_: None)
+    monkeypatch.setattr(launcher, "check_stock_certificate", lambda *_: None)
+    monkeypatch.setattr(launcher, "check_stock_offline_backend",
+                        lambda folder, port: captured.update(backend=(folder, port)))
+    monkeypatch.setattr(launcher, "get_eve_settings_path", lambda _: settings)
+    monkeypatch.setattr(launcher, "prepare_evejs_client_certificate_trust", lambda *_: False)
     monkeypatch.setattr(launcher, "get_client_exe_path", lambda _path: exe)
     monkeypatch.setattr(
         launcher,
@@ -514,21 +539,26 @@ def test_launch_client_uses_context_proxy_without_native_default_fallback(
     )
 
     result = launcher.launch_client(
-        evejs_root=str(tmp_path / "evejs"),
+        evejs_root=str(root),
         profile_tq_path=profile_tq,
         client_path=str(configured_tq),
         launch_context=_docker_context(_docker_endpoints()),
-        offline_client_sentry_dsn="http://evejs@127.0.0.1:32602/1" if offline else None,
     )
 
     assert result is not None
     assert captured["env"]["HTTPS_PROXY"] == "http://127.0.0.1:32602"  # type: ignore[index]
     if offline:
+        assert captured["backend"] == (root.resolve(), 32602)
         assert captured["env"]["EVE_CLIENT_SENTRY_DSN"] == "http://evejs@127.0.0.1:32602/1"
+        assert captured["env"]["EVEJS_RESOURCE_SERVER"] == "http://127.0.0.1:32602/resfiles/"
+        assert (settings / "prefs.ini").read_text().splitlines() == [
+            "sentry_io_dsn=http://evejs@127.0.0.1:32602/1", "breakpadUpload=0",
+        ]
         assert captured["arguments"] == (
             "/port:32600", "/noCrashReportUpload", "/resfileserver=http://127.0.0.1:32602/resfiles/",
         )
     else:
+        assert "backend" not in captured and not settings.exists()
         assert captured["arguments"] == ("/port:32600",)
 
 

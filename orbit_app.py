@@ -48,6 +48,10 @@ def make_window(**kwargs):
         def _refresh_character_views(self):
             super()._refresh_character_views()
             if self._mounted:
+                # A roster can finish between Deck timer ticks. Publish the new
+                # target before the next press, keeping any in-flight press pinned.
+                if not self.deck.same_target():
+                    self.deck.refresh()
                 self.lyra.briefings.validate()
 
         def _apply_runtime_snapshot(self, snapshot):

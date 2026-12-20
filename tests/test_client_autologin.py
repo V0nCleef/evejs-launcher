@@ -4,12 +4,12 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import sys
 import zipfile
 
 import pytest
 
 from src.core import client_autologin
-from src.core import platform_win
 from src.core.client_autologin import (
     AutoLoginLaunch,
     AutoLoginUnavailableError,
@@ -218,10 +218,13 @@ def test_docker_attestation_skips_host_password_config_but_keeps_client_gates(
     )
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process launch contract")
 def test_windows_launch_uses_an_argument_list_without_shell_or_redirection(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from src.core import platform_win
+
     captured: dict[str, object] = {}
 
     def fake_popen(command, **kwargs):

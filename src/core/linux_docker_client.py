@@ -34,7 +34,7 @@ def require_docker_runtime(request, installation, *, inspector=None):
     cdn = [endpoint for endpoint in actual if endpoint.host == '127.0.0.1'
            and endpoint.port == installation.cdn_port and endpoint.target in (443, 8443)]
     if len(cdn) != 1:
-        raise LinuxSetupError(f'Publish the selected Docker server CDN on 127.0.0.1:{installation.cdn_port}, matching the client prepared by Linux Setup.')
+        raise LinuxSetupError(f'Publish the selected Docker server CDN on 127.0.0.1:{installation.cdn_port}, matching the selected EVE client.')
     if not probe_http_health(endpoints.market) or not probe_http_health(endpoints.proxy):
         raise LinuxSetupError('The selected Docker Market/proxy health endpoint is unavailable.')
     if not probe_endpoint(endpoints.image):

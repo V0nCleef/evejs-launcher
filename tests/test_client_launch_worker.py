@@ -17,8 +17,10 @@ from src import app as app_module
 from src import config
 from src.app import MainWindow
 from src.core.client_launch_queue import AsyncClientLaunchQueue
+from src.core.host import IS_WINDOWS
 from src.core.launcher import ClientLaunchContext
 from src.core.overview_state import OverviewBridgeLaunch
+from src.core.process_tracker import ProcessTracker
 from src.core.runtime.docker_autologin import DockerAutoLoginProbe
 from src.core.runtime.docker_compose import ComposeTarget
 from src.workers.client_launch_worker import (
@@ -27,6 +29,10 @@ from src.workers.client_launch_worker import (
     ClientLaunchResult,
     ClientLaunchWorker,
 )
+
+if not IS_WINDOWS:
+    from test_linux_client_launch import prepare_linux_launch
+    from test_linux_installation import linux_installation
 
 
 class _FakeProcess:
@@ -205,22 +211,6 @@ def test_worker_keeps_qt_event_loop_responsive_during_blocking_launch(
     thread.deleteLater()
 
 
-class _Tracker:
-    def __init__(self) -> None:
-        self.running: dict[str, tuple[str, _FakeProcess]] = {}
-
-    def is_account_running(self, username: str) -> bool:
-        return username in self.running
-
-    def add(
-        self,
-        username: str,
-        character_name: str,
-        process: _FakeProcess,
-    ) -> None:
-        self.running[username] = (character_name, process)
-
-
 class _CharactersPage:
     def __init__(self) -> None:
         self.states: list[tuple[str, str, bool]] = []
@@ -260,7 +250,7 @@ def _bare_launch_window(qapp: QApplication, tmp_path: Path) -> MainWindow:
         }
     )
     window._cfg = cfg
-    window._tracker = _Tracker()
+    window._tracker = ProcessTracker()
     window._characters_page = _CharactersPage()
     window._pending_client_launches = set()
     window._client_launch_thread = None
@@ -284,10 +274,35 @@ def _bare_launch_window(qapp: QApplication, tmp_path: Path) -> MainWindow:
     return window
 
 
+def _queued_process(monkeypatch, tmp_path, probe, *, exit_code=None):
+    raw = SimpleNamespace(pid=4242, poll=lambda: exit_code)
+    if IS_WINDOWS:
+        monkeypatch.setattr(app_module, "has_visible_window_for_pid", probe)
+        return raw
+
+    from src.core import linux_process
+
+    # Exercise the actual Proton gate with a synthetic owned Wine child,
+    # bypassing only /proc access and the 20-second startup grace period.
+    class Process(linux_process.ProtonClientProcess):
+        def _observe_locked(self):
+            pass
+
+        def launch_ready(self, pid):
+            self._clients = {4243: "tick"} if probe(pid) else {}
+            return super().launch_ready(pid, grace_seconds=0)
+
+    monkeypatch.setattr(app_module, "has_visible_window_for_pid",
+                        lambda _: pytest.fail("A Proton launch must not use a Windows probe"))
+    monkeypatch.setattr(linux_process, "os", SimpleNamespace(readlink=lambda _: "/fixture/wine64"))
+    monkeypatch.setattr(linux_process, "start_ticks", lambda pid: "tick" if pid == 4243 else None)
+    return Process(raw, "/settingsprofile=fixture", tmp_path / "exefile.exe")
+
+
 def _arm_completed_queued_launch(
     window: MainWindow,
     tmp_path: Path,
-    process: _FakeProcess,
+    process,
     queue: _LaunchQueueProbe,
 ) -> None:
     window._launch_queue = queue
@@ -364,21 +379,23 @@ def test_launch_all_waits_for_exact_process_window_before_releasing_queue(
 ) -> None:
     window = _bare_launch_window(qapp, tmp_path)
     queue = _LaunchQueueProbe()
-    process = _FakeProcess()
     observed_pids: list[int] = []
+    first_probe = threading.Event()
     visible = False
 
     def window_probe(pid: int) -> bool:
         observed_pids.append(pid)
+        first_probe.set()
         return visible
 
-    monkeypatch.setattr(app_module, "has_visible_window_for_pid", window_probe)
+    process = _queued_process(monkeypatch, tmp_path, window_probe)
     monkeypatch.setattr(app_module, "_CLIENT_WINDOW_READY_POLL_MS", 5)
     _arm_completed_queued_launch(window, tmp_path, process, queue)
 
     try:
         window._finish_client_launch_if_complete()
 
+        assert first_probe.wait(1.0)
         assert queue.completions == []
         assert observed_pids == [4242]
         assert window._client_window_readiness_gate is not None
@@ -414,15 +431,11 @@ def test_real_launch_queue_does_not_start_item_two_before_item_one_window(
         stagger_ms=0,
         parent=window,
     )
-    monkeypatch.setattr(
-        app_module,
-        "has_visible_window_for_pid",
-        lambda _pid: visible,
-    )
+    process = _queued_process(monkeypatch, tmp_path, lambda _pid: visible)
     monkeypatch.setattr(app_module, "_CLIENT_WINDOW_READY_POLL_MS", 5)
     window._launch_queue = queue
     queue.start()
-    _arm_completed_queued_launch(window, tmp_path, _FakeProcess(), queue)
+    _arm_completed_queued_launch(window, tmp_path, process, queue)
 
     try:
         window._finish_client_launch_if_complete()
@@ -459,9 +472,15 @@ def test_successful_launch_restores_only_its_exact_process_window(
     try:
         window._finalize_client_launch(result)
 
+        client, = window._tracker.running
+        assert client.process is result.process
+        assert client.watch_first_window is IS_WINDOWS
+        args = (result.process,)
+        if IS_WINDOWS:
+            args = (result.process, 60, client, window._client_window_detected)
         assert captured == {
             "target": app_module._restore_eve_window,
-            "args": (result.process,),
+            "args": args,
             "daemon": True,
             "started": True,
         }
@@ -488,12 +507,11 @@ def test_launch_all_stops_remaining_queue_when_process_exits_before_window(
 ) -> None:
     window = _bare_launch_window(qapp, tmp_path)
     queue = _LaunchQueueProbe()
-    process = SimpleNamespace(pid=4242, poll=lambda: 17)
     window._launch_queue_failure_messages = []
-    monkeypatch.setattr(
-        app_module,
-        "has_visible_window_for_pid",
+    process = _queued_process(
+        monkeypatch, tmp_path,
         lambda _pid: pytest.fail("dead process must be detected before window probing"),
+        exit_code=17,
     )
     _arm_completed_queued_launch(window, tmp_path, process, queue)
 
@@ -518,10 +536,10 @@ def test_launch_all_timeout_stops_future_launches_but_counts_live_process(
     window = _bare_launch_window(qapp, tmp_path)
     queue = _LaunchQueueProbe()
     window._launch_queue_failure_messages = []
-    monkeypatch.setattr(app_module, "has_visible_window_for_pid", lambda _pid: False)
+    process = _queued_process(monkeypatch, tmp_path, lambda _pid: False)
     monkeypatch.setattr(app_module, "_CLIENT_WINDOW_READY_TIMEOUT_MS", 20)
     monkeypatch.setattr(app_module, "_CLIENT_WINDOW_READY_POLL_MS", 5)
-    _arm_completed_queued_launch(window, tmp_path, _FakeProcess(), queue)
+    _arm_completed_queued_launch(window, tmp_path, process, queue)
 
     try:
         window._finish_client_launch_if_complete()
@@ -546,8 +564,8 @@ def test_cancelling_launch_all_releases_window_gate_without_killing_process(
 ) -> None:
     window = _bare_launch_window(qapp, tmp_path)
     queue = _LaunchQueueProbe()
-    monkeypatch.setattr(app_module, "has_visible_window_for_pid", lambda _pid: False)
-    _arm_completed_queued_launch(window, tmp_path, _FakeProcess(), queue)
+    process = _queued_process(monkeypatch, tmp_path, lambda _pid: False)
+    _arm_completed_queued_launch(window, tmp_path, process, queue)
 
     try:
         window._finish_client_launch_if_complete()
@@ -821,11 +839,119 @@ def test_stale_queue_completion_cannot_clear_current_launch_queue(
         window.deleteLater()
 
 
+@pytest.fixture
+def check_proton_launch(request, tmp_path, monkeypatch):
+    """Use the prepared Linux fixture and observe the actual adapter at spawn."""
+    if IS_WINDOWS:
+        return None
+    from src.core import client_autologin, launcher, linux_client, linux_docker_client, linux_process
+    from src.core.runtime import docker_autologin
+
+    installation = request.getfixturevalue("linux_installation")
+    require_arguments = client_autologin.require_auto_login_arguments
+    template, calls = prepare_linux_launch(installation, monkeypatch, tmp_path, 3724492)
+    prepare_settings = linux_client.prepare_account_settings
+    spawn_fixture = linux_client.subprocess.Popen
+    # The shared setup normally supplies simplified login and process stubs.
+    # Restore the real argument validator and Proton wrapper for these tests.
+    monkeypatch.setattr(linux_client, "ProtonClientProcess", linux_process.ProtonClientProcess)
+
+    def check(launch, *, login=False, offline=False):
+        context = launch.launch_context
+        docker = context.target_identity is not None
+        if docker:
+            Path(launch.evejs_root).mkdir()
+        launch = replace(launch, client_path=template.client_path,
+                         evejs_root=launch.evejs_root if docker else template.evejs_root,
+                         linux_setup_root=template.evejs_root if docker else "")
+        stages, intents, bypass_checks = [], [], []
+
+        def endpoints(actual):
+            assert actual == context
+            stages.append("endpoints")
+            if offline:
+                raise RuntimeError("proxy not ready")
+
+        def check_native(actual, port):
+            assert not docker and actual.root == installation.root and port == context.game_port
+            stages.append("backend")
+
+        def check_docker(actual, setup):
+            assert docker and actual == launch and setup.root == installation.root
+            stages.append("backend")
+
+        def settings(actual, username, scope):
+            profile = launch.profiles_root / username / "tq"
+            assert profile.samefile(installation.client) and username == launch.username
+            assert scope == (context.target_identity or "")
+            folder, option = prepare_settings(actual, username, scope)
+            assert (folder / "prefs.ini").is_file()
+            stages.append("settings")
+            return folder, option
+
+        def spawn(*args, **kwargs):
+            stages.append("spawn")
+            return spawn_fixture(*args, **kwargs)
+
+        def bypass(probe, selected):
+            bypass_checks.append((probe, selected))
+            return SimpleNamespace(enabled=login)
+
+        def arguments(intent, **kwargs):
+            intents.append((intent, kwargs["server_password_bypass_verified"]))
+            return require_arguments(intent, **kwargs)
+
+        def supported(*_args):
+            assert launch.auto_login_enabled and (not launch.character_name or launch.character_id)
+            return SimpleNamespace(supported=True)
+
+        monkeypatch.setattr(launcher, "wait_for_client_endpoints", endpoints)
+        monkeypatch.setattr(linux_client, "prepare_account_settings", settings)
+        monkeypatch.setattr(linux_client.subprocess, "Popen", spawn)
+        monkeypatch.setattr(linux_client, "require_backend_tls", check_native)
+        monkeypatch.setattr(linux_docker_client, "require_docker_runtime", check_docker)
+        monkeypatch.setattr(docker_autologin, "inspect_docker_auto_login_capability", bypass)
+        monkeypatch.setattr(client_autologin, "inspect_client_auto_login_capability", supported)
+        monkeypatch.setattr(client_autologin, "inspect_auto_login_capability", supported)
+        monkeypatch.setattr(client_autologin, "require_auto_login_arguments", arguments)
+        if offline:
+            with pytest.raises(RuntimeError, match="proxy not ready"):
+                app_module._perform_client_launch(launch)
+            assert stages == ["endpoints"] and not calls and not launch.profiles_root.exists()
+            return
+
+        process = app_module._perform_client_launch(launch)
+        try:
+            assert isinstance(process, linux_process.ProtonClientProcess)
+            assert stages == ["endpoints", "backend", "settings", "endpoints", "backend", "spawn"]
+            assert bypass_checks == ([(launch.docker_auto_login_probe, context)]
+                                     if docker and launch.auto_login_enabled else [])
+            intent = client_autologin.AutoLoginLaunch(launch.username, launch.character_id)
+            assert intents == ([(intent, docker)] if login else [])
+            (command, options), = calls
+            expected = client_autologin.build_auto_login_arguments(intent) if login else ()
+            assert command == [
+                str(installation.proton), "run", str(installation.client / "bin64/exefile.exe"),
+                process.marker.decode(), f"/server:{context.game_host}", f"/port:{context.game_port}",
+                *expected, "/fixtureMod=ready",
+            ]
+            assert process.marker.startswith(b"/settingsprofile=EveJSLauncher_run_")
+            assert options["start_new_session"] and options["env"]["HTTPS_PROXY"] == context.proxy_url
+            if launch.overview_bridge:
+                assert options["env"]["EVEJS_OVERVIEW_BRIDGE"] == launch.overview_bridge.command
+                assert options["env"]["EVEJS_OVERVIEW_ACK_PATH"] == linux_client.wine_path(launch.overview_bridge.ack_path)
+        finally:
+            linux_process.retire_settings_alias(process.settings_alias)
+
+    return check
+
+
 @pytest.mark.parametrize("character_id", [None, 90000001])
 def test_perform_launch_forwards_account_and_optional_character_as_auto_login_intent(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     character_id: int | None,
+    check_proton_launch,
 ) -> None:
     request = ClientLaunchRequest(
         username="fixture-account",
@@ -837,6 +963,8 @@ def test_perform_launch_forwards_account_and_optional_character_as_auto_login_in
         character_id=character_id,
         auto_login_enabled=True,
     )
+    if check_proton_launch:
+        return check_proton_launch(request, login=True)
     (request.profiles_root / request.username / "tq").mkdir(parents=True)
     captured: dict[str, object] = {}
     endpoint_checks: list[ClientLaunchContext] = []
@@ -901,6 +1029,7 @@ def test_docker_launch_uses_only_verified_bypass_and_rechecks_before_spawn(
     bypass_enabled: bool,
     overview_enabled: bool,
     character_id: int | None,
+    check_proton_launch,
 ) -> None:
     target = ComposeTarget(tmp_path / "compose.yaml", tmp_path, "fixture")
     context = ClientLaunchContext(
@@ -924,6 +1053,8 @@ def test_docker_launch_uses_only_verified_bypass_and_rechecks_before_spawn(
         docker_auto_login_probe=DockerAutoLoginProbe(target, "b" * 64),
         overview_bridge=OverviewBridgeLaunch("capture|90000001", tmp_path / "capture.ack") if overview_enabled else None,
     )
+    if check_proton_launch:
+        return check_proton_launch(request, login=bypass_enabled)
     (request.profiles_root / request.username / "tq").mkdir(parents=True)
     captured: dict[str, object] = {}
     identity_checks: list[tuple[DockerAutoLoginProbe, ClientLaunchContext]] = []
@@ -992,8 +1123,11 @@ def test_named_character_without_id_keeps_manual_mode_argument_free(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     auto_login_requested: bool,
+    check_proton_launch,
 ) -> None:
     request = replace(_request(tmp_path), auto_login_enabled=auto_login_requested)
+    if check_proton_launch:
+        return check_proton_launch(request)
     (request.profiles_root / request.username / "tq").mkdir(parents=True)
     captured: dict[str, object] = {}
 
@@ -1026,11 +1160,14 @@ def test_named_character_without_id_keeps_manual_mode_argument_free(
     assert captured["auto_login"] is None
 
 
-def test_perform_launch_logs_bounded_preparation_stages(
+def test_perform_launch_observes_bounded_preparation_stages(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    check_proton_launch,
 ) -> None:
     request = _request(tmp_path)
+    if check_proton_launch:
+        return check_proton_launch(request)
     (request.profiles_root / request.username / "tq").mkdir(parents=True)
     messages: list[str] = []
     monkeypatch.setattr(app_module, "wait_for_client_endpoints", lambda _context: None)
@@ -1075,8 +1212,11 @@ def test_perform_launch_logs_bounded_preparation_stages(
 def test_perform_launch_does_not_mutate_profile_when_runtime_is_not_ready(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    check_proton_launch,
 ) -> None:
     request = _request(tmp_path)
+    if check_proton_launch:
+        return check_proton_launch(request, offline=True)
     monkeypatch.setattr(
         app_module,
         "wait_for_client_endpoints",

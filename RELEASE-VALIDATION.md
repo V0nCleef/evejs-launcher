@@ -1,3 +1,31 @@
+# EveJS Launcher 2.1.1 validation
+
+We tested the 2.1.1 fixes in disposable worlds with Living Universe 261219.2, EveJS 261130.2 and EVE build 3724492. No player saves were used.
+
+Windows and Linux packaged launchers completed local updates from 2.1.0, including rollback after interruption and a successful retry. Both packages opened Classic, switched to Living Universe and returned to Classic in Native and managed Docker modes. The packages use the same tested source. Only release documentation and the source manifest changed afterward.
+
+On Windows Native and both Docker hosts we started and restarted worlds with 10,000 pilots. Linux Native used 5,000 pilots to leave memory for GE-Proton. A completed pilot signed in automatically and reached a station. The client stayed connected for over three minutes. The test stopped before undocking. Docker checks covered service readiness and launch parameters without starting the EVE client.
+
+Two Linux Docker trials missed the first Home click. A traced repeat passed. Separate tests reproduced a brief delay after roster loading. The final Home fix passed focused checks on all four setups, including switching targets mid-click. Full service runs and the broad regression suite preceded this UI adjustment. We repeated package startup, navigation and update checks on the final builds.
+
+The edition chooser and playthrough selector preserve unavailable entries. Choosing another folder requires a recent service check. For a missing Docker project the launcher checks the local Linux engine and its containers without loading the missing Compose file. This check only permits navigation. It cannot authorize changes to saves. A busy or unverifiable engine still blocks the switch.
+
+We reproduced the startup refusal after a read-only query on Windows and Linux. We also interrupted a test writer with a 121,232,056-byte Market transaction log. Game and Market restarted on Native and managed Docker on both systems. The last synthetic transaction survived. The tests cannot establish the contents of another player’s save. A busy database, damaged log or inconsistent world remains a reason to block startup.
+
+The Docker Monitor checks requested a real price before and after restart. Each test checked the response and confirmed that the Monitor process and relay stopped before Market closed. The early tests used a private network. The desktop checks use loopback ports on disposable installations.
+
+Testing on Windows reproduced WinError 6 after the setup console closed. The wizard handled stale standard handles and still refused a failed setup step. These checks used harmless PowerShell steps and left certificate trust and firewall settings alone. A real Windows directory lock cleared after two failed rename attempts. Cancellation, replacement and permanent denial preserved the original files.
+
+Linux tests used isolated Ubuntu WSL environments with existing dependencies and shared read-only game assets. The launcher prepared a fresh client from extracted EVE files. The client reader exported 56 files using GE-Proton. Separate checks used cached records to prepare fresh worlds. The link wizard checked a real LU installer record and the 6,707-file deployment record created by LU’s updater.
+
+Further testing exposed two startup races. Cancelling while LU was opening its store could interrupt the last initial save. A Docker character refresh could also overlap the stopped-world check. The launcher waits for initial service readiness before cancelling Game and pauses offline character exports during startup. The Docker check accepts a timestamp change on the Game index only across a verified initialization with matching contents.
+
+A busy Living Economy simulation can still report a five-second timeout on an in-flight update. LU requests a durable checkpoint. Clean exits and database checks cannot establish whether the final simulation tick finished.
+
+These checks do not cover the original users’ machines, enforcing SELinux, Podman, changes to Windows certificate trust or arbitrary custom market seeds. The Standard Market remains the fresh LU default.
+
+---
+
 # EveJS Launcher 2.1.0 validation
 
 ## Downloads

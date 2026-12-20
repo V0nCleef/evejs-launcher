@@ -201,10 +201,10 @@ def local_release(archive, sha256_file=None, *, trusted_digest=None, offer=None)
 
 
 def install(target, *, progress, cancel=None, sandbox=None, on_created=None, archive=None, sha256_file=None,
-            trusted_digest=None, offer=None):
+            trusted_digest=None, offer=None, prepare_client=None):
     cancel = cancel or threading.Event()
     target = base.resolve_linux_parent(target)
-    base.validate_destination(target)
+    base.validate_destination(target, empty=getattr(sandbox, 'empty', None))
     if archive is None:
         progress("Checking the latest public Living Universe release…")
         release = feed.latest()
@@ -222,8 +222,13 @@ def install(target, *, progress, cancel=None, sandbox=None, on_created=None, arc
             feed.download(release, archive, progress, cancel)
         require(archive.name == release.name)
         return base._publish_archive(stage, archive, release.commit, release.digest, target, cancel,
-            progress, on_created, identity=identity, sandbox=sandbox, public_release=release,
+            progress, on_created, identity=identity, sandbox=sandbox, public_release=release, prepare_client=prepare_client,
             extra=dict(source=base.GITHUB_SOURCE if release.url else base.PACKAGE_SOURCE,
                        package_name=release.name, package_sha256_verified=True))
+    except base._StagingChanged:
+        # A replaced folder may belong to somebody else.
+        stage = None
+        raise
     finally:
-        base._remove_stage(stage, target.parent, identity)
+        if stage is not None:
+            base._remove_stage(stage, target.parent, identity)

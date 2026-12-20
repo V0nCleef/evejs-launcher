@@ -230,7 +230,7 @@ class SettingsPage(QWidget):
             self.linux_maintenance_button.clicked.connect(self.linux_maintenance_requested)
             general_form.addRow('', self.linux_maintenance_button)
             self.linux_setup_root_edit = QLineEdit()
-            self.linux_setup_root_edit.setPlaceholderText('Optional for Docker: installation prepared by Linux Setup')
+            self.linux_setup_root_edit.setPlaceholderText('For Docker, choose the folder with the saved Linux client and Proton paths')
             self.linux_setup_root_edit.setToolTip('Proton, prefix, client cache and CA are read from this installation. Blank uses EveJS Root.')
             general_form.addRow('Linux client setup:', self._with_browse(self.linux_setup_root_edit, directory=True))
 

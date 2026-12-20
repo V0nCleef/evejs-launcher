@@ -79,6 +79,13 @@ class _FakeWindowUser32:
     def IsWindowVisible(self, hwnd: object) -> bool:  # noqa: N802
         return bool(self._windows[_dword_value(hwnd)]["visible"])
 
+    def GetWindowTextLengthW(self, hwnd: object) -> int:  # noqa: N802
+        return len(str(self._windows[_dword_value(hwnd)].get("title", "EVE")))
+
+    def GetWindowTextW(self, hwnd: object, buffer, size: int) -> int:  # noqa: N802
+        buffer.value = str(self._windows[_dword_value(hwnd)].get("title", "EVE"))[:size - 1]
+        return len(buffer.value)
+
     def GetWindowThreadProcessId(  # noqa: N802
         self,
         hwnd: object,
@@ -153,6 +160,7 @@ def test_pid_scoped_window_focus_restores_only_exact_eligible_owner(
             {
                 "hwnd": 104,
                 "pid": 4242,
+                "title": "EVE Online - Fixture Pilot",
                 "visible": True,
                 "rect": (10, 20, 810, 620),
                 "iconic": True,
@@ -194,6 +202,14 @@ def test_pid_scoped_window_focus_returns_false_without_eligible_window(
                 "pid": 4242,
                 "visible": True,
                 "rect": (0, 0, 200, 201),
+                "iconic": True,
+            },
+            {
+                "hwnd": 203,
+                "pid": 4242,
+                "title": "EVE Startup Console",
+                "visible": True,
+                "rect": (0, 0, 1200, 900),
                 "iconic": True,
             },
         ]

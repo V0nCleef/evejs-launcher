@@ -88,7 +88,10 @@ def test_shared_reference_expansion_and_cycle_rejection():
 
 
 @pytest.fixture
-def world(tmp_path, monkeypatch):
+def world(tmp_path_factory, monkeypatch):
+    # EVE flattens the profile path into one directory name. Do not spend
+    # the 255-character component limit on pytest's long scenario name.
+    tmp_path = tmp_path_factory.mktemp("d")
     current = tmp_path / 'launcher/Profiles/anna/tq'
     current.mkdir(parents=True)
     local = tmp_path / 'local'

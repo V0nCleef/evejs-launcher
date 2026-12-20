@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 from pathlib import Path
@@ -103,13 +104,54 @@ def test_bundled_lyra_catalog_records_balanced_lift_provenance() -> None:
         )
 
 
-def test_lyra_build_packages_only_release_wavs_and_manifest() -> None:
-    build_text = (PROJECT_ROOT / "build.spec").read_text(encoding="utf-8")
+@pytest.mark.parametrize("spec", ["build.spec", "build_linux.spec"])
+def test_lyra_build_packages_only_released_orbit_recordings(spec: str) -> None:
+    import lyra
+    import orbit_assets
 
-    assert "assets/audio/voice/lyra/*.wav" in build_text
-    assert "assets/audio/voice/lyra/manifest.json" in build_text
-    assert "scripts/voice_reference" not in build_text
-    assert "lyra_balanced_lift_approved.mp3" not in build_text
+    languages = ("en", "de", "nl", "fr", "ru", "zh_CN", "ja", "ko")
+    lines = (
+        "backup", "checkIn", "fleetCancel", "fleetStart", "handoff",
+        "launch_sequence_complete", "preview", "server_stack_offline",
+        "server_stack_online", "unmute", "updateDone", "updateFail", "updateStart",
+    )
+    expected = sorted(f"voices/Lyra/D/{code}/{line}.mp3" for code in languages for line in lines)
+    # The runtime also checks that every recording exists, is nonempty and
+    # isn't redirected. Compare lists so duplicated release entries fail.
+    assert sorted(path.relative_to(PROJECT_ROOT).as_posix() for path in lyra.voice_assets()) == expected
+
+    def voice_path(path: str) -> bool:
+        parts = Path(path.replace("\\", "/").casefold()).parts
+        return any(part in {"voices", "voice", "voice_reference", RAW_ROOT.name, REFERENCE_PATH.name}
+                   for part in parts)
+
+    packaged = sorted(
+        (source, Path(destination).as_posix())
+        for source, destination in orbit_assets.DATA
+        if voice_path(source) or voice_path(destination)
+    )
+    assert packaged == [(source, Path(source).parent.as_posix()) for source in expected]
+    assert "lyra" in orbit_assets.MODULES
+
+    # Check the data actually passed to Analysis without running a build.
+    tree = ast.parse((PROJECT_ROOT / spec).read_text(encoding="utf-8"))
+    analysis, = (node for node in ast.walk(tree)
+                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                 and node.func.id == "Analysis")
+    options = {kw.arg: ast.unparse(kw.value) for kw in analysis.keywords}
+    if spec == "build.spec":
+        assert "*orbit_assets.DATA" in options["datas"]
+        assert "*orbit_assets.MODULES" in options["hiddenimports"]
+    else:
+        assert options["datas"] == "datas" and options["hiddenimports"] == "hidden"
+        additions = [ast.unparse(node) for node in tree.body
+                     if isinstance(node, ast.AugAssign) and node.lineno < analysis.lineno]
+        assert "datas += orbit_assets.DATA" in additions
+        assert "hidden += orbit_assets.MODULES" in additions
+    # No separate glob or direct source can bypass the shared voice list.
+    assert not [node.value for node in ast.walk(tree)
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and voice_path(node.value)]
 
 
 def test_processor_rejects_a_changed_approved_reference(

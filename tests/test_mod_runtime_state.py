@@ -692,8 +692,9 @@ def test_loader_contract_rejects_symlink_payload_if_supported(tmp_path: Path) ->
         outside.unlink(missing_ok=True)
         pytest.skip("This Windows account cannot create symbolic links.")
     try:
-        with pytest.raises(ModRuntimeStateError, match="unsafe"):
+        with pytest.raises(ModRuntimeStateError, match=r"^Mod loader path escapes its EveJS root\.$"):
             mod_contract_sha256(loader)
+        assert outside.read_text(encoding="utf-8") == "module.exports = { outside: true };\n"
     finally:
         active_path.unlink(missing_ok=True)
         outside.unlink(missing_ok=True)

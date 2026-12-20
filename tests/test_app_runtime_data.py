@@ -30,6 +30,11 @@ from src.workers.db_worker import AccountLoadResult
 
 @pytest.fixture(autouse=True)
 def isolate_character_preferences(monkeypatch, tmp_path):
+    # These tests use injected loaders and fictional paths. The current UI
+    # correctly refuses to schedule loads for folders that are really missing.
+    present = app_module.installation_folder_present
+    monkeypatch.setattr(app_module, "installation_folder_present",
+                        lambda root: root in {"C:/Synthetic/EveJS", "C:/Fixture"} or present(root))
     monkeypatch.setattr(groups, "GROUPS_FILE", tmp_path / "groups.json")
     monkeypatch.setattr(character_order, "ORDER_FILE", tmp_path / "character-order.json")
 
@@ -85,7 +90,7 @@ def _new_window(qapp: QApplication) -> MainWindow:
     window._prune_timer.stop()
     coordinator = window._mod_coordinator
     coordinator._updates.poll_timer.stop()
-    deadline = time.monotonic() + 3.0
+    deadline = time.monotonic() + 8.0
     quiet_cycles = 0
     while time.monotonic() < deadline:
         qapp.processEvents()

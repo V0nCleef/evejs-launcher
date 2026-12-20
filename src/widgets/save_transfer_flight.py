@@ -4,7 +4,7 @@ from __future__ import annotations
 from math import sin
 from random import Random
 
-from PyQt6.QtCore import QPointF, QRectF, QTimer, Qt
+from PyQt6.QtCore import QEvent, QPointF, QRectF, QTimer, Qt
 from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPen, QPolygonF, QRadialGradient
 from PyQt6.QtWidgets import QWidget
 
@@ -34,11 +34,30 @@ class SaveTransferFlight(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if window_motion_enabled(self.window().parent()):
+        owner = self.window().parentWidget()
+        if owner is not None:
+            owner.window().installEventFilter(self)
+        self._sync_motion()
+
+    def _sync_motion(self):
+        if window_motion_enabled(self.window().parentWidget()):
             self._timer.start()
+        else:
+            self._timer.stop()
+            self._position = self._target
+            self.update()
+
+    def eventFilter(self, watched, event):
+        if (event.type() == QEvent.Type.DynamicPropertyChange
+                and bytes(event.propertyName()) == b"animationsEnabled" and self.isVisible()):
+            self._sync_motion()
+        return super().eventFilter(watched, event)
 
     def hideEvent(self, event):
         self._timer.stop()
+        owner = self.window().parentWidget()
+        if owner is not None:
+            owner.window().removeEventFilter(self)
         super().hideEvent(event)
 
     def _advance(self):

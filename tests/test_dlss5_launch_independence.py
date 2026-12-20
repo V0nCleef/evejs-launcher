@@ -1,5 +1,6 @@
 """Installed renderer use must survive server/package/journal replacement."""
 import configparser
+import os
 from pathlib import Path
 
 import pytest
@@ -19,7 +20,7 @@ def renderer(tmp_path):
         (binary / name).write_bytes(b"installed renderer fixture")
     (binary / "ReShade.ini").write_text(
         "[ADDON]\nLoadFromDllMain=another.addon64\n"
-        "[GENERAL]\nEffectSearchPaths=.\\shaders\nPresetPath=.\\preset.ini\n"
+        f"[GENERAL]\nEffectSearchPaths=.{os.sep}shaders\nPresetPath=.{os.sep}preset.ini\n"
         "[RenoDX.DLSS5]\nNeuralUplift=0\nNRIntensity=0.75\n")
     profile = tmp_path / "profiles" / "pilot" / "tq"
     profile.mkdir(parents=True)
@@ -62,11 +63,145 @@ def test_newer_public_preferences_win_over_an_old_legacy_profile(renderer):
     old = profile.parent / "mods" / ("b" * 24) / "ReShade.ini"
     old.parent.mkdir(parents=True)
     old.write_text("[RenoDX.DLSS5]\nNeuralUplift=1\nNRIntensity=0.31\n")
-    import os
     os.utime(legacy, (1, 1))
     prepare_installed_dlss5(profile, client)
     assert "NeuralUplift=1" in legacy.read_text()
     assert "NRIntensity=0.31" in legacy.read_text()
+
+
+def _windows_error(code):
+    error = PermissionError("fixture")
+    error.winerror = code
+    return error
+
+
+@pytest.mark.parametrize("code", [5, 32, 33] + (["reader"] if os.name == "nt" else []))
+def test_busy_preference_replace_retries_the_same_flushed_file(tmp_path, monkeypatch, code):
+    target = tmp_path / "ReShade.ini"
+    target.write_bytes(b"old")
+    replace = os.replace
+    attempts = []
+
+    def busy_once(source, destination):
+        assert destination == target and target.read_bytes() == b"old"
+        assert source.read_bytes() == b"new"
+        attempts.append(source)
+        if len(attempts) == 1:
+            if code == "reader":
+                # Windows' regular file reader denies FILE_SHARE_DELETE.
+                with target.open("rb"):
+                    return replace(source, destination)
+            raise _windows_error(code)
+        return replace(source, destination)
+
+    monkeypatch.setattr(dlss5.os, "replace", busy_once)
+    dlss5._write_text_atomic(target, "new")
+    assert 2 <= len(attempts) <= 5 and len(set(attempts)) == 1
+    assert target.read_bytes() == b"new"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.parametrize("change", ["edited", "replaced", "created", "removed", "staging", "temp-edit", "folder"])
+def test_busy_preference_retry_refuses_changed_files(tmp_path, monkeypatch, change):
+    folder = tmp_path / "DLSS5"
+    folder.mkdir()
+    target = folder / "ReShade.ini"
+    if change != "created":
+        target.write_bytes(b"old")
+    replace = os.replace
+    attempts = []
+
+    def busy(source, destination):
+        attempts.append(source)
+        raise _windows_error(5)
+
+    def intervene(_duration):
+        staged, = attempts
+        if change == "removed":
+            target.unlink()
+        elif change == "created":
+            target.write_bytes(b"new")
+        elif change == "folder":
+            folder.rename(tmp_path / "moved")
+            folder.mkdir()
+            target.write_bytes(b"old")
+            staged.write_bytes(b"foreign")
+        elif change == "staging":
+            other = tmp_path / "foreign"
+            other.write_bytes(b"foreign")
+            replace(other, staged)
+        elif change == "temp-edit":
+            staged.write_bytes(b"tampered")
+        else:
+            stamp = target.stat().st_mtime_ns
+            if change == "replaced":
+                other = tmp_path / "other"
+                other.write_bytes(b"old")
+                replace(other, target)
+            else:
+                target.write_bytes(b"new")
+            os.utime(target, ns=(stamp, stamp))
+
+    monkeypatch.setattr(dlss5.os, "replace", busy)
+    monkeypatch.setattr(dlss5, "sleep", intervene)
+    with pytest.raises(OSError, match="changed"):
+        dlss5._write_text_atomic(target, "launcher")
+    staged, = attempts
+    if change == "removed":
+        assert not target.exists()
+    else:
+        assert target.read_bytes() == (b"new" if change in {"created", "edited"} else b"old")
+    if change in {"staging", "folder"}:
+        assert staged.read_bytes() == b"foreign"
+    else:
+        assert not staged.exists()
+
+
+@pytest.mark.parametrize("error,expected_attempts", [(_windows_error(32), 5), (OSError(5, "I/O"), 1)])
+def test_permanent_preference_failure_is_bounded_and_cleans_up(tmp_path, monkeypatch, error, expected_attempts):
+    target = tmp_path / "ReShade.ini"
+    target.write_bytes(b"old")
+    attempts = []
+    delays = []
+
+    def fail(source, destination):
+        attempts.append(source)
+        raise error
+
+    monkeypatch.setattr(dlss5.os, "replace", fail)
+    monkeypatch.setattr(dlss5, "sleep", delays.append)
+    with pytest.raises(OSError) as exc:
+        dlss5._write_text_atomic(target, "new")
+    assert exc.value is error
+    assert len(attempts) == expected_attempts and len(delays) == expected_attempts - 1
+    assert sum(delays) < 0.5
+    assert target.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_failed_preference_flush_retries_cleanup_only(tmp_path, monkeypatch):
+    target = tmp_path / "ReShade.ini"
+    target.write_bytes(b"original")
+    unlink = Path.unlink
+    removals = []
+
+    def full(_fd):
+        raise OSError("disk full")
+
+    def busy_once(path):
+        assert path.parent == tmp_path and path.name.startswith(".ReShade.ini.")
+        removals.append(path)
+        if len(removals) == 1:
+            raise _windows_error(32)
+        unlink(path)
+
+    monkeypatch.setattr(dlss5.os, "fsync", full)
+    monkeypatch.setattr(Path, "unlink", busy_once)
+    with pytest.raises(OSError, match="disk full"):
+        dlss5._write_text_atomic(target, "new")
+    assert len(removals) == 2 and removals[0] == removals[1]
+    assert target.read_bytes() == b"original"
+    assert list(tmp_path.iterdir()) == [target]
 
 
 def test_partial_settings_form_draft_overrides_imported_preferences(renderer):

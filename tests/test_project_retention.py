@@ -122,7 +122,8 @@ def fake_builder(project, platform, value=b"first"):
             exe = "evejs-launcher"
             data = b"\x7fELF"
         else:
-            exe = "EveJS-Launcher-LU-Authors.exe" if (project / "PROTOTYPE_VERSION").exists() else "EveJS-Launcher-V1.exe"
+            # A stale Authors marker cannot change this edition's executable.
+            exe = "EveJS-Launcher-V1.exe"
             data = b"MZ00"
         (stage / exe).write_bytes(data + value)
         (stage / "asset.txt").write_bytes(value)
@@ -139,6 +140,8 @@ def test_three_builds_keep_current_and_one_verified_rollback(tmp_path, platform,
         assert build(tmp_path, platform, minimum_free=0, invoke=fake_builder(tmp_path, platform, value)) == 0
     catalog = json.loads((tmp_path / "dist" / (".managed-" + platform + ".json")).read_text())
     current = catalog["current"]
+    if platform == "windows":
+        assert current["bundle"] == "EveJS-Launcher-V1"
     previous = catalog["previous"]
     assert digest(tmp_path / "dist" / current["archive"]) == current["sha256"]
     assert digest(tmp_path / "dist/.previous" / platform / previous["archive"]) == previous["sha256"]

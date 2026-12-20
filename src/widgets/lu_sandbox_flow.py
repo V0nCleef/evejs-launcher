@@ -34,20 +34,30 @@ class Selection:
     package: object
     changes: tuple
     trusted_digest: str | None = None
+    empty: tuple | None = None
 
     @classmethod
     def capture(cls, wizard):
         changes = validate(wizard.sandbox_page.changes())
         return cls(wizard.target, wizard.source, wizard.backend, wizard.package,
-                   tuple(sorted(changes.items())), wizard.trusted_digest)
+                   tuple(sorted(changes.items())), wizard.trusted_digest, getattr(wizard, "empty", None))
 
     def verify(self, wizard):
-        if self != Selection.capture(wizard) or self.destination is None or os.path.lexists(self.destination):
+        if self != Selection.capture(wizard) or self.destination is None:
             raise ValueError(line("changed"))
+        self.check_destination()
         return self
 
+    def check_destination(self):
+        from src.core.lu_destination import check_folder
+        try:
+            check_folder(self.destination, self.empty)
+        except (ValueError, OSError) as exc:
+            raise ValueError(line("changed")) from exc
+
     def apply(self, source, target, commit):
-        if target != self.destination or os.path.lexists(target) or source.name != 'source' or (
+        self.check_destination()
+        if target != self.destination or source.name != 'source' or (
                 source.parent.parent != target.parent or not source.parent.name.startswith('.evejs-lu-download-')):
             raise ValueError(line("changed"))
         if self.backend not in ("docker", "native", "linux_native"):

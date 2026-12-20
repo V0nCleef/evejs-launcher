@@ -12,7 +12,7 @@ from src.core.mod_management import ModNotManagedError
 from src.core.service_status import DockerControlPolicy, RuntimeBackend
 from src.i18n import LANGUAGES, current_language, set_language, translate_ui_phrase
 from src.pages import mods_page as mods_page_module
-from src.core import mod_inventory, mod_management
+from src.core import mod_host, mod_inventory, mod_management
 from src.pages.mods_page import MOD_AUTHORING_GUIDE_URL, ModsPage
 from src.widgets.ui_translation import retranslate_widget_tree
 
@@ -92,11 +92,14 @@ def _placeholder_names(template: str) -> set[str]:
     }
 
 
+@pytest.mark.parametrize("linux", [False, True], ids=["windows", "linux"])
 def test_automatic_client_package_is_enabled_without_server_apply(
     qapp,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    linux: bool,
 ) -> None:
+    monkeypatch.setattr(mod_host, "IS_LINUX", linux)
     root = tmp_path / "EveJS"
     package = root / "mods" / "DLSS5"
     package.mkdir(parents=True)
@@ -127,7 +130,12 @@ def test_automatic_client_package_is_enabled_without_server_apply(
     assert len(page._rows) == 1
     row = page._rows[0]
     assert row.kind_badge.text() == "GPU"
-    assert row.state_label.text() == "ENABLED · AUTO"
+    if linux:
+        assert row.state_label.text() == "LINUX UNSUPPORTED"
+        assert "Windows installer" in row.toggle.toolTip()
+    else:
+        assert row.state_label.text() == "ENABLED · AUTO"
+        assert "verified before each client launch" in row.toggle.toolTip()
     assert row.toggle.isChecked()
     assert not row.toggle.isEnabled()
     assert not page.apply_btn.isEnabled()

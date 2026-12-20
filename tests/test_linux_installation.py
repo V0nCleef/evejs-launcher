@@ -14,6 +14,12 @@ from src.core.linux_installation import (LinuxInstallation, LinuxSetupError, _as
 from src.core.linux_client import prepare_account_settings, proton_environment, settings_base, wine_path
 
 
+def test_overlong_wine_settings_path_explains_whose_folder_to_shorten():
+    from src.core.linux_client import settings_directory_name
+    with pytest.raises(LinuxSetupError, match="shorter client location"):
+        settings_directory_name(Path("/") / ("日" * 100) / "tq")
+
+
 @pytest.fixture
 def linux_installation(tmp_path):
     root = tmp_path / "prepared world"

@@ -35,11 +35,13 @@ def docker_client(inputs) -> DockerClient:
     if IS_LINUX:
         from .linux_installation import LinuxInstallation
         from .linux_client import require_client_patches, require_client_trust
+        from .linux_client_files import require_lu_blue
         installation = LinuxInstallation.load(inputs.client_path)
         require_separate_client(installation.client, inputs)
         from .lu_client_guard import check_client
         from .lu_setup_pair import BUILD
         check_client(installation.client, BUILD, installation.cache)
+        require_lu_blue(installation.client)
         require_client_patches(installation)
         require_client_trust(installation)
         return DockerClient(installation.client, installation.root, installation.cdn_port)
@@ -379,7 +381,7 @@ if (!tls.certificateAuthorityPemPairIsValid(read('cert'),read('key'))) process.e
                     project + ":local", "-e", script), cwd=root, timeout=60)
     except RuntimeError as error:
         raise ValueError("LU could not verify the Proton client's local certificate. "
-                         "Use a fresh dedicated client copy or repair it with Linux Setup. "
+                         "Create a fresh, separate client copy in the launcher. "
                          "No Docker world was created.") from error
 
 

@@ -1,6 +1,4 @@
-"""Private LU Native setup. Use Linux Setup for the independent Proton client
-and data tools. Only LU builds the server, Market and a new world's databases.
-"""
+"""Launcher-owned Linux Native setup using the selected LU server and EVE files."""
 from dataclasses import replace
 import json
 import os
@@ -20,8 +18,6 @@ VERSION = "261130.2"
 BUILD = 3724492
 RECEIPT = "_local/lu-launcher-setup/linux-native.json"
 FULL_INSTALL = "_local/lu-install/install.json"
-PREFLIGHT = "evejs-linux-client-preflight.py"
-STATIC = "evejs-linux-static-data.py"
 MARKET = "externalservices/market-server/target/release/market-server"
 STORE = "_local/gameStore"
 BOOK = "externalservices/market-server/data/generated/market.sqlite"
@@ -66,16 +62,18 @@ def _check_data_paths(root):
                  "Market must use this LU world's local data.")
 
 
-def _helper(root, name):
-    from .linux_maintenance import SETUP_TOOL_HASHES
-    path = inspect_path(root, ".evejs-linux-tools/" + name)
-    _require(file_sha256(path) == SETUP_TOOL_HASHES[name], "Recheck the original Linux Setup v1.23 tools.")
-    return path
+def binding_kind(root):
+    """The first present record must validate. Never fall back after failure."""
+    from . import lu_direct_record
+    for name, kind in ((RECEIPT, "launcher"), (FULL_INSTALL, "lu-installer"),
+                       (lu_direct_record.INSTALL, "lu-update"), (lu_direct_record.MANAGED, "lu-update")):
+        if os.path.lexists(root / name):
+            return kind
+    return None
 
 
 def has_binding(root):
-    """Route both kinds of installation to LU validation, even if a record is broken."""
-    return os.path.lexists(root / RECEIPT) or os.path.lexists(root / FULL_INSTALL)
+    return binding_kind(root) is not None
 
 
 def _validate_full_install(root):
@@ -104,7 +102,8 @@ def validate_binding(root):
     """A stock .conf, an incomplete wizard or a stray LU file never qualifies."""
     try:
         _source(root)
-        if os.path.lexists(root / RECEIPT):
+        kind = binding_kind(root)
+        if kind == "launcher":
             # A damaged launcher-managed receipt must never fall back to another record.
             stamp = read_json(inspect_path(root, RECEIPT), limit=16384)
             _require(stamp.get("schema") == "orbit.lu-native.v1" and stamp.get("root") == str(root)
@@ -112,10 +111,15 @@ def validate_binding(root):
                      and stamp.get("config") == file_sha256(inspect_path(root, ".evejs-linux.conf"))
                      and stamp.get("ca") == file_sha256(inspect_path(root, "_local/certs/xmpp-ca-cert.pem")),
                      "The Linux Native setup no longer matches this world.")
-        else:
+        elif kind == "lu-installer":
             _validate_full_install(root)
             inspect_path(root, "_local/certs/xmpp-ca-cert.pem")
-        _helper(root, PREFLIGHT)
+        else:
+            from .lu_direct_record import verify_files
+            _require(kind == "lu-update", "This release needs a verified Living Universe Linux setup.")
+            verify_files(root)
+            inspect_path(root, ".evejs-linux.conf")
+            inspect_path(root, "_local/certs/xmpp-ca-cert.pem")
         _require(read_json(inspect_path(root, STORE + "/manifest.json"), limit=8*1024**2).get("clientBuild") == BUILD,
                  "The LU static data is for another client build.")
         inspect_path(root, STORE + "/data", directory=True)
@@ -124,15 +128,20 @@ def validate_binding(root):
             _require(inspect_path(root, path).stat().st_size > 0, "The LU world needs recovery.")
     except (OSError, ValueError, AttributeError) as error:
         raise LinuxSetupError("Living Universe requires a completed LU Native setup. "
-                              "A stock Linux Setup alone cannot prepare this world. " + str(error)) from error
+                              "Check this world’s client and server paths. " + str(error)) from error
 
 
 def market_binary(installation):
     """Accept only LU's own source- and binary-bound Linux build record."""
     from src.updater.linux_package import validate_executable
     root = installation.root
-    binary = inspect_path(root, MARKET)
-    record = read_json(inspect_path(root, MARKET + ".lu-build.json"))
+    try:
+        binary = inspect_path(root, MARKET)
+        record_path = inspect_path(root, MARKET + ".lu-build.json")
+    except FileNotFoundError as error:
+        raise LinuxSetupError("The verified LU Market build is missing. In the launcher, open Linux maintenance "
+                              "and choose Build Market, then try again.") from error
+    record = read_json(record_path)
     _, digest, _ = installation.market_source_identity()
     _require(record.get("schema") == "lu.market-build.v1" and record.get("platform") == "linux"
              and record.get("repo") == str(root) and record.get("evejsVersion") == installation.version
@@ -146,7 +155,7 @@ def market_binary(installation):
 def _node(installation, env):
     node = installation.node
     selected = shutil.which("node", path=env["PATH"])
-    _require(selected and Path(selected).resolve() == node, "Linux Setup selected a different Node executable.")
+    _require(selected and Path(selected).resolve() == node, "The selected Node executable differs from this installation.")
     version = run_bounded([str(node), "--version"], cwd=installation.root, env=env, timeout=10)
     match = re.fullmatch(r"v26\.(\d+)\.(\d+)", version.strip())
     _require(match and tuple(map(int, match.groups())) >= (13, 1), "LU needs Node.js 26.13.1 or later in the 26.x series.")
@@ -155,27 +164,28 @@ def _node(installation, env):
 
 def _donor(inputs):
     from .linux_client import require_client_trust, require_client_patches
+    from .linux_client_files import require_lu_blue
     from .lu_inputs import require_separate_client
     from .evejs_compatibility import require_completed_evejs_setup
     _require(sys.platform == "linux" and Path(inputs.client_path).is_absolute(),
-             "Choose a separate client prepared by Linux Setup v1.23.")
+             "Select a separate prepared EVE client or create a copy from extracted files.")
     donor = LinuxInstallation.load(inputs.client_path)
     _require(donor.version == VERSION and donor.build == BUILD and
              (inspect_installation(str(donor.root)).kind == "stock" or
               (inputs.reuse and donor.root == Path(inputs.reuse.root) and has_binding(donor.root))),
-             "Use a separate stock 261130.2 Linux Setup with client 3724492.")
+             "Choose a separate client for EveJS 261130.2 with EVE build 3724492.")
     require_completed_evejs_setup(donor.root)
     require_separate_client(donor.client, inputs)
     from .lu_client_guard import check_client
     check_client(donor.client, str(BUILD), donor.cache)
+    require_lu_blue(donor.client)
     require_client_trust(donor)
     require_client_patches(donor)
-    _helper(donor.root, PREFLIGHT)
     for name in ("xmpp-ca-cert.pem", "xmpp-ca-key.pem"):
         inspect_path(donor.root, "_local/certs/" + name)
     env = donor.server_environment()
     _node(donor, env)
-    for name in ("python3", "npm", "cargo", "cc"):
+    for name in ("python3", "npm", "cargo", "cc", "make"):
         _require(shutil.which(name, path=env["PATH"]), f"Install {name} before preparing LU Native.")
     return donor
 
@@ -188,7 +198,7 @@ def _check_ca(i, donor, env):
               "--ca-key", certs/"xmpp-ca-key.pem"], i.root, env, 25)
     except RuntimeError as error:
         raise LinuxSetupError("The dedicated client's local CA failed EveJS validation. "
-                              "Repair the dedicated client with Linux Setup first.") from error
+                              "Prepare a fresh client copy in the launcher first.") from error
 
 
 def check_inputs(inputs):
@@ -222,45 +232,8 @@ def _run(args, directory, env, timeout=1800):
 
 
 def _fresh_data(i, donor, env, progress):
-    from .linux_maintenance import download_setup_bundle
-    root = i.root
-    node = str(i.node)
-    progress("Preparing static data with EveJS Linux Setup…")
-    static = donor.root / ".evejs-linux-tools" / STATIC
-    runner = static.parent / "winpy-runner.py"
-    if static.exists() and runner.is_file():
-        static = _helper(donor.root, STATIC)
-        from .linux_maintenance import SETUP_TOOL_HASHES
-        _require(not runner.is_symlink() and file_sha256(runner) == SETUP_TOOL_HASHES["tools/winpy-runner.py"],
-                 "Repair the Linux Setup data tools first.")
-    else:
-        static = download_setup_bundle() / STATIC
-    records = donor.root / "_local/client-records" / str(BUILD)
-    args = ["python3", static, "prepare", "--repo", root, "--node", node,
-            "--supported-build", BUILD, "--proton", i.proton, "--prefix", i.prefix,
-            "--steam-root", i.steam, "--cache-root", i.cache, "--shell"]
-    if records.is_dir():
-        args.extend(["--client-records", records])
-    output = _run(args, root, env)
-    # Parse the official helper's assignments as data. Never evaluate shell text.
-    from .linux_installation import _assignment_value
-    values = {}
-    for line in output.splitlines():
-        key, sep, value = line.partition("=")
-        if sep and key in ("SDE_DIR","SDE_BUILD","SDE_URL","CLIENT_RECORDS_BUILD","CLIENT_RECORDS_DIR"):
-            _require(key not in values, "Ambiguous Linux Setup data.")
-            values[key] = _assignment_value(value)
-    _require(values.get("SDE_BUILD") == values.get("CLIENT_RECORDS_BUILD") == str(BUILD)
-             and all(Path(values.get(k,"")).is_absolute() and Path(values[k]).is_dir()
-                     for k in ("SDE_DIR","CLIENT_RECORDS_DIR")) and values.get("SDE_URL"),
-             "The Linux Setup static data does not match the LU client build.")
-    store = root / STORE
-    _run([node, "--max-old-space-size=8192", "tools/DatabaseCreator/database-creator.js",
-          "--sde-dir", values["SDE_DIR"], "--out", store/"data", "--build", BUILD,
-          "--sde-url", values["SDE_URL"], "--client-build", BUILD,
-          "--client-records", values["CLIENT_RECORDS_DIR"]], root, env)
-    _require(read_json(store/"manifest.json", limit=8*1024**2).get("clientBuild") == BUILD,
-             "LU static data validation failed.")
+    from .linux_static_data import prepare_world_data
+    prepare_world_data(i, donor, env, progress)
 
 
 def build_lu_market(i, env):
@@ -330,11 +303,10 @@ def _prepare(root, donor, progress):
     for key in ("RUSTC_WRAPPER","RUSTC_WORKSPACE_WRAPPER","RUSTFLAGS","CARGO_ENCODED_RUSTFLAGS","CARGO_TARGET_DIR"):
         env.pop(key, None)
     node = _node(i, env)
-    (root/".evejs-linux-tools").mkdir(mode=0o700)
-    _write(root/".evejs-linux-tools"/PREFLIGHT, _helper(donor.root, PREFLIGHT).read_bytes())
     require_client_patches(i)
     progress("Installing LU server dependencies…")
-    _run(["npm", "ci", "--omit=dev", "--no-audit", "--no-fund"], root/"server", env)
+    from .linux_static_data import install_node_dependencies
+    install_node_dependencies(i, env)
     _check_ca(i, donor, env)
     checked = validate_native_server_config(root, env=env)
     _require(checked.supported and checked.valid is True, checked.message)

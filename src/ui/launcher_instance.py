@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import os
-from pathlib import Path
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
 
 from PyQt6.QtCore import QLockFile, QStandardPaths, QTimer
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
@@ -13,6 +14,27 @@ from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 
 _ACK = b"restore"
 _STARTUP_TIMEOUT = 5.0
+
+
+@contextmanager
+def _socket_path(address: str) -> Iterator[str]:
+    """Keep long Linux paths inside the same private XDG runtime directory."""
+    # The kernel limits AF_UNIX addresses in bytes. Qt also needs room for
+    # a temporary socket when applying the per-user access restriction.
+    if os.name == "nt" or len(os.fsencode(address)) <= 90:
+        yield address
+        return
+    path = Path(address)
+    fd = os.open(path.parent, os.O_DIRECTORY | os.O_CLOEXEC | os.O_RDONLY)
+    try:
+        # Primary and secondary processes each open their own descriptor.
+        # Both refer to the same socket inode regardless of their fd numbers.
+        alias = Path("/proc/self/fd") / str(fd)
+        if not alias.samefile(path.parent):
+            raise RuntimeError("The launcher runtime directory changed.")
+        yield str(alias / path.name)
+    finally:
+        os.close(fd)
 
 
 class LauncherInstance:
@@ -33,6 +55,7 @@ class LauncherInstance:
         lock_dir.mkdir(parents=True, exist_ok=True)
         self._lock = QLockFile(str(lock_dir / (name + ".lock")))
         self._lock.setStaleLockTime(0)
+        self._resources = ExitStack()
         self._server = QLocalServer()
         self._server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
         self._server.newConnection.connect(self._receive_activation)
@@ -52,21 +75,25 @@ class LauncherInstance:
                 raise RuntimeError("The running launcher did not respond to the restore request.")
             time.sleep(0.05)
 
+        # Unwind in reverse order. Qt unlinks the socket through the alias
+        # on close, and another instance may take over only after that.
+        self._resources.callback(self._lock.unlock)
         try:
             # Only the lock owner can clean up the previous process's socket.
-            QLocalServer.removeServer(self._address)
-            if not self._server.listen(self._address):
+            address = self._resources.enter_context(_socket_path(self._address))
+            QLocalServer.removeServer(address)
+            if not self._server.listen(address):
                 raise RuntimeError(f"Could not listen for launcher activation: {self._server.errorString()}")
+            self._resources.callback(self._server.close)
         except BaseException:
-            self._lock.unlock()
+            self._resources.close()
             raise
         self.primary = True
         return self
 
     def __exit__(self, *_exc_info: object) -> None:
         if self.primary:
-            self._server.close()
-            self._lock.unlock()
+            self._resources.close()
 
     def set_restore(self, restore: Callable[[], None] | None) -> None:
         self._restore = restore
@@ -84,9 +111,10 @@ class LauncherInstance:
                 ctypes.windll.user32.AllowSetForegroundWindow(pid)
 
         client = QLocalSocket()
-        client.connectToServer(self._address)
-        if not client.waitForConnected(100):
-            return False
+        with _socket_path(self._address) as address:
+            client.connectToServer(address)
+            if not client.waitForConnected(100):
+                return False
         while client.bytesAvailable() < len(_ACK):
             remaining_ms = int((deadline - time.monotonic()) * 1000)
             if remaining_ms <= 0 or not client.waitForReadyRead(remaining_ms):

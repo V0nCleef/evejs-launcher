@@ -47,11 +47,12 @@ class InstallArtifact:
     path: Path
     entries: dict
     shared_assets: bool = False
+    restore_empty: bool = False
 
     @classmethod
-    def capture(cls, staged, destination, *, shared_assets=False):
+    def capture(cls, staged, destination, *, shared_assets=False, restore_empty=False):
         """Capture ownership before the producer publishes the staged folder."""
-        return cls(destination, _tree(staged, shared_assets), shared_assets)
+        return cls(destination, _tree(staged, shared_assets), shared_assets, restore_empty)
 
     def with_prepared_files(self, relative_paths):
         """Record only files written by native preparation, never an entire new tree."""
@@ -66,7 +67,7 @@ class InstallArtifact:
                 _check_plain(parent)
             if path.is_file():
                 entries[relative] = _fingerprint(path.lstat())
-        return InstallArtifact(self.path, entries, self.shared_assets)
+        return InstallArtifact(self.path, entries, self.shared_assets, self.restore_empty)
 
     def remove(self):
         if not os.path.lexists(self.path):
@@ -81,4 +82,12 @@ class InstallArtifact:
                 link.unlink()
             else:
                 raise ValueError('The shared asset link changed.')
-        shutil.rmtree(self.path)
+        if self.restore_empty:
+            # Keep the user's selected directory for another attempt.
+            for entry in self.path.iterdir():
+                if entry.is_dir():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+        else:
+            shutil.rmtree(self.path)

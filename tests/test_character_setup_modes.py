@@ -7,9 +7,10 @@ from types import SimpleNamespace
 import pytest
 from PyQt6.QtCore import QCoreApplication, QEvent, Qt
 from PyQt6.QtTest import QSignalSpy, QTest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMainWindow
 
 from src.app import MainWindow
+from src.core import character_intent, client_gate
 from src.core.character_creation import normalize_account_name
 from src.core.launcher import ClientLaunchContext
 from src.core.overview_patch import OverviewPatchState, OverviewPatchStatus
@@ -95,59 +96,67 @@ def test_account_name_validation_also_protects_non_widget_callers(username: obje
     assert normalize_account_name(username) is None
 
 
+@pytest.fixture
+def online_window(qapp: QApplication, tmp_path: Path):
+    window = MainWindow.__new__(MainWindow)
+    QMainWindow.__init__(window)
+    window._cfg = {"evejs_root": str(tmp_path), "auto_start_server": True,
+                   "auto_start_market": True, "runtime_backend": "native"}
+    window._accounts = []
+    window._close_in_progress = False
+    window._data_load_error = None
+    window._settings_generation = window._monitor_generation = 1
+    window._lifecycle_active = lambda: False
+    window._mod_removal_conflict_active = lambda: False
+    window._pending_client_launches = set()
+    window._launch_queue = window._client_launch_thread = None
+    window._tracker = SimpleNamespace(running_count=2, is_account_running=lambda _username: False)
+    dialog = window._new_character_dialog = _dialog()
+    character_intent.bind(window, dialog)
+    dialog.account_login_requested.connect(window._on_new_account_login)
+    try:
+        yield window, dialog
+    finally:
+        dialog.deleteLater()
+        window.deleteLater()
+
+
 @pytest.mark.parametrize("game_owned", [True, False])
 def test_online_login_keeps_running_services_and_other_clients(
-    qapp: QApplication, game_owned: bool
+    online_window, game_owned: bool, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    window, dialog = online_window
     calls = []
+    context = ClientLaunchContext.native()
+    window._resolve_client_launch_context = lambda: (context, "")
+    monkeypatch.setattr(client_gate, "require_client_endpoints_ready", calls.append)
+    window._server_process_alive = lambda: game_owned
+    window._native_game_running = lambda: True
+    window._is_market_running = lambda: True
+    window._run_stop_sequence = lambda *a, **kw: calls.append("stopped services")
+    window._begin_character_creation_worker = lambda *a, **kw: calls.append("offline creation")
+    window._start_service_sequence = lambda *a, **kw: calls.append("started services")
+    window._start_client_launch = lambda *args, **kwargs: calls.append((args, kwargs))
+    dialog.accepted.connect(lambda: calls.append("accepted"))
 
-    def unexpected(*_args, **_kwargs):
-        pytest.fail("Online setup entered offline maintenance or stopped a service")
+    dialog.account_login_requested.emit("fixture-account")
+    for _ in range(100):
+        if getattr(window, "_client_gate", None) is None:
+            break
+        QTest.qWait(10)
 
-    dialog = SimpleNamespace(accept=lambda: calls.append("accepted"))
-    window = SimpleNamespace(
-        _new_character_dialog=dialog,
-        _close_in_progress=False,
-        _cfg={"evejs_root": "C:/Games/EveJS", "auto_start_server": True,
-              "auto_start_market": True},
-        _server_process_alive=lambda: game_owned,
-        _native_game_running=lambda: True,
-        _is_market_running=lambda: True,
-        _lifecycle_active=lambda: False,
-        _mod_removal_conflict_active=lambda: False,
-        _docker_mode=lambda: False,
-        _pending_client_launches=set(),
-        _launch_queue=None,
-        _client_launch_thread=None,
-        _tracker=SimpleNamespace(
-            running_count=2,
-            is_account_running=lambda _username: False,
-        ),
-        _run_stop_sequence=unexpected,
-        _begin_character_creation_worker=unexpected,
-        _start_service_sequence=unexpected,
-        _start_client_launch=lambda *args, **kwargs: calls.append((args, kwargs)),
-    )
-    window._ensure_server_if_needed = lambda callback: MainWindow._ensure_server_if_needed(window, callback)
-    window._launch_character_after_services = lambda *args: MainWindow._launch_character_after_services(window, *args)
-    window._on_character_launch = lambda *args: MainWindow._on_character_launch(window, *args)
-
-    MainWindow._on_new_account_login(window, "fixture-account")
-
-    assert calls == ["accepted", (("fixture-account", ""), {"show_errors": True})]
+    assert calls == ["accepted", context, (("fixture-account", ""), {"show_errors": True})]
+    assert window._tracker.running_count == 2
 
 
-def test_online_setup_waits_for_maintenance(qapp: QApplication) -> None:
+def test_online_setup_waits_for_maintenance(online_window) -> None:
+    window, dialog = online_window
     errors = []
-    window = SimpleNamespace(
-        _new_character_dialog=SimpleNamespace(show_error=errors.append),
-        _close_in_progress=False,
-        _lifecycle_active=lambda: False,
-        _mod_removal_conflict_active=lambda: True,
-    )
-
-    MainWindow._on_new_account_login(window, "fixture-account")
-
+    window._mod_removal_conflict_active = lambda: True
+    dialog.show_error = errors.append
+    accepted = QSignalSpy(dialog.accepted)
+    dialog.account_login_requested.emit("fixture-account")
+    assert not accepted
     assert errors == ["Wait for the current launcher operation to finish."]
 
 

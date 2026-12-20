@@ -8,7 +8,7 @@ import sys
 IS_LINUX = sys.platform.startswith("linux")
 IS_WINDOWS = sys.platform == "win32"
 LINUX_PREVIEW_NOTICE = (
-    'Linux uses the Node, native Market, Proton and prefix paths recorded by Linux Setup. '
+    'Linux uses the Node, native Market, Proton and prefix paths saved for this installation. '
     'Portable loader mods and Node/native helper packages are supported; Windows installers '
     'and PowerShell helpers require a compatible package from the mod author.'
 )

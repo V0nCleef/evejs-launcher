@@ -67,14 +67,14 @@ def resolve_linux_parent(path: Path) -> Path:
     return path
 
 
-def validate_destination(target: Path):
+def validate_destination(target: Path, *, empty=None):
     if (not target.is_absolute() or target.drive.startswith('\\\\') or '..' in target.parts
             or any(c in str(target) for c in '\r\n\x00"')):
         raise ValueError('Choose an absolute new installation folder.')
     for path in (target, *target.parents):
         _check_plain(path)
-    if target.exists():
-        raise ValueError('The installation folder already exists. Choose a new folder; existing worlds are never overwritten.')
+    from .lu_destination import check_folder
+    check_folder(target, empty)
     if not target.parent.is_dir():
         raise ValueError('Choose a new folder inside an existing parent directory.')
     if shutil.disk_usage(target.parent).free < MAX_EXPANDED_BYTES * 2:
@@ -291,10 +291,58 @@ def _check_publication(stage, identity):
         raise ValueError(_UNSUPPORTED_PUBLICATION) from error
 
 
-def _publish_new(source, target, identity):
+class _StagingChanged(ValueError):
+    """Leave a replaced staging directory alone, including during cleanup."""
+
+
+def _publication_identity(source, target):
+    """Do not retry a busy Windows rename on a replacement folder."""
+    stamps = []
+    for path in (source, source.parent, target.parent):
+        info = path.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or not info.st_ino
+                or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise _StagingChanged("The install folders changed. Check the paths and try again.")
+        stamps.append((info.st_dev, info.st_ino, getattr(info, 'st_birthtime_ns', None)))
+    return tuple(stamps)
+
+
+def _windows_publish(source, target, cancel):
+    # Releasing an empty destination or scanning a new client can leave a
+    # brief sharing violation. Path.rename on Windows never replaces a target.
+    before = _publication_identity(source, target)
+    for delay in (.05, .1, .2, .4, None):
+        if cancel is not None:
+            _cancelled(cancel)
+        if os.path.lexists(target):
+            raise ValueError(_TAKEN)
+        try:
+            current = _publication_identity(source, target)
+        except OSError as error:
+            raise _StagingChanged("The install folders changed. Check the paths and try again.") from error
+        if before != current:
+            raise _StagingChanged("The install folders changed. Check the paths and try again.")
+        try:
+            source.rename(target)
+            return
+        except FileExistsError as error:
+            raise ValueError(_TAKEN) from error
+        except OSError as error:
+            if delay is None or getattr(error, "winerror", None) not in {5, 32, 33}:
+                raise
+            time.sleep(delay)
+
+
+def _publish_new(source, target, identity, *, cancel=None):
+    if cancel is not None:
+        _cancelled(cancel)
+    if os.path.lexists(target):
+        raise ValueError(_TAKEN)
     if identity is None:
         if sys.platform.startswith("linux"):
             raise ValueError(_UNSUPPORTED_PUBLICATION)
+        if os.name == 'nt':
+            return _windows_publish(source, target, cancel)
         source.rename(target)
         return
     from .lu_import_stage import _move_new
@@ -319,7 +367,8 @@ def _remove_stage(stage, parent, identity):
     shutil.rmtree(stage)
 
 
-def _publish_archive(stage, archive, commit, archive_sha256, target, cancel, progress, on_created, *, identity, extra=None, sandbox=None, public_release=None):
+def _publish_archive(stage, archive, commit, archive_sha256, target, cancel, progress, on_created, *,
+                     identity, extra=None, sandbox=None, public_release=None, prepare_client=None):
     """Extract a verified source archive in stage, write the receipt and rename it to target."""
     source = stage / 'source'
     source.mkdir()
@@ -342,35 +391,34 @@ def _publish_archive(stage, archive, commit, archive_sha256, target, cancel, pro
     if public_release and sandbox and sandbox.backend != 'docker':
         from .public_install import seed_native
         seed_native(source)
+    if prepare_client is not None:
+        _cancelled(cancel)
+        if not public_release or _stage_identity(stage) != identity:
+            raise ValueError("Check the verified Living Universe release before preparing the client.")
+        prepare_client(source)
+        _cancelled(cancel)
     receipt = DevelopmentDownload(str(target), commit, archive_sha256,
                                   hashlib.sha256((source / SETUP_SCRIPT).read_bytes()).hexdigest(),
                                   **(extra or {}))
     (source / RECEIPT_FILE).write_text(json.dumps(asdict(receipt), indent=2) + '\n', encoding='utf-8')
+    from .lu_destination import publish_name
+    empty = getattr(sandbox, "empty", None)
     if on_created is not None:
         from .lu_install_artifact import InstallArtifact
-        artifact = InstallArtifact.capture(source, target)
+        artifact = InstallArtifact.capture(source, target, restore_empty=empty is not None)
     _cancelled(cancel)
-    if target.exists():
-        raise ValueError('The target folder appeared during download. Nothing was overwritten.')
-    for attempt in range(4):
-        _cancelled(cancel)
-        if target.exists():
-            raise ValueError('The target folder appeared during download. Nothing was overwritten.')
-        try:
-            _publish_new(source, target, identity)
-            break
-        except PermissionError as error:
-            if getattr(error,'winerror',None) not in {5,32} or attempt==3:
-                raise
-            time.sleep(.05*(attempt+1))
+    with publish_name(target, empty):
+        _publish_new(source, target, identity, cancel=cancel)
     if on_created is not None:
         on_created(artifact)
     return receipt
 
 
-def download_development(target, *, cancel=None, progress=lambda message: None, on_created=None, sandbox=None):
+def download_development(target, *, cancel=None, progress=lambda message: None, on_created=None, sandbox=None,
+                         prepare_client=None):
     from .public_install import install
-    return install(target, cancel=cancel, progress=progress, on_created=on_created, sandbox=sandbox)
+    return install(target, cancel=cancel, progress=progress, on_created=on_created, sandbox=sandbox,
+                   prepare_client=prepare_client)
 
 
 def package_sha256_path(archive: Path):
@@ -418,10 +466,12 @@ def package_commit(archive: Path):
 
 
 def install_from_package(target, archive, *, sha256_file=None, cancel=None,
-                         progress=lambda message:None, on_created=None, sandbox=None, trusted_digest=None, offer=None):
+                         progress=lambda message:None, on_created=None, sandbox=None, trusted_digest=None, offer=None,
+                         prepare_client=None):
     from .public_install import install
     return install(target, archive=archive, sha256_file=sha256_file, cancel=cancel, progress=progress,
-                   on_created=on_created, sandbox=sandbox, trusted_digest=trusted_digest, offer=offer)
+                   on_created=on_created, sandbox=sandbox, trusted_digest=trusted_digest, offer=offer,
+                   prepare_client=prepare_client)
 
 
 def resume_package(target: Path):
@@ -469,7 +519,8 @@ def resume_development(target: Path, *, cancel=None, progress=lambda _message: N
 
 
 def setup_environment(target: Path, inherited=None):
-    environment = dict(os.environ if inherited is None else inherited)
+    from .host import external_process_environment
+    environment = external_process_environment(inherited)
     for key in tuple(environment):
         upper = key.upper()
         if upper.startswith(('EVEJS_', '_PYI_', '_MEI')) or upper in {'NODE_OPTIONS', 'NODE_PATH', 'PYTHONPATH', 'PYTHONHOME'}:

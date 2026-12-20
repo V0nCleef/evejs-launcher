@@ -32,7 +32,7 @@ def test_profile_runtime_isolates_mutable_reshade_state(tmp_path: Path) -> None:
     assert environment == {"RESHADE_BASE_PATH_OVERRIDE": str(profile_base)}
     profile_config = profile_base / "ReShade.ini"
     text = profile_config.read_text(encoding="utf-8")
-    assert "AddonPath=..\\tq\\bin64" in text
+    assert f"AddonPath={Path('..') / 'tq' / 'bin64'}" in text
     assert "LoadFromDllMain=renodx-dlss5.addon64" in text
     assert "EnableHooks=2" in text
     assert "NeuralUplift=0" in text
@@ -71,7 +71,7 @@ def test_profile_runtime_creates_safe_minimal_config(tmp_path: Path) -> None:
     text = (profile_tq.parent / "DLSS5" / "ReShade.ini").read_text(
         encoding="utf-8"
     )
-    assert "AddonPath=..\\tq\\bin64" in text
+    assert f"AddonPath={Path('..') / 'tq' / 'bin64'}" in text
     assert "LoadFromDllMain=renodx-dlss5.addon64" in text
     assert "EnableHooks=2" in text
     assert "NeuralUplift=1" in text

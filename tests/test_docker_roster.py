@@ -1,12 +1,90 @@
 import json
 import sqlite3
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from src.core.runtime.data import DataSourceError, _map_roster_accounts
+from src.core import lu_docker, lu_docker_records, lu_docker_sandbox, lu_offline_settings
+from src.core.runtime.character_display import DISPLAY_SCRIPT
+from src.core.runtime.data import DataSourceError, DockerExportDataSource, _map_roster_accounts
 from src.core.runtime.character_roster import ROSTER_IDENTITIES_SCRIPT, ROSTER_SCRIPT
+from src.core.runtime.docker_compose import ComposeTarget
+from src.core.service_status import DockerControlPolicy
+from test_docker_data_source import FakeRunner, _record
+
+
+def _lu_export(root, layout, state="exited"):
+    (root / "config").mkdir()
+    (root / "_local/certs").mkdir(parents=True)
+    (root / "package.json").write_text('{"version":"261130.2"}')
+    identity = None
+    if layout in {"sandbox", "override"}:
+        identity = "a" * 32
+        (root / lu_docker_sandbox.PROFILE).write_text("{}")
+        (root / "config" / lu_docker_sandbox.RECORD).write_bytes(
+            lu_docker_sandbox._encode(identity, None, None))
+        (root / lu_docker_records.RECORDS / lu_docker_records.BUILD).mkdir(parents=True)
+    ports = dict(game=43101, image=43102, proxy=43103, market=43104, monitor=43105)
+    doc = lu_docker.compose_document(root, ports, cdn_port=8443, trading=True, sandbox_id=identity,
+                                     client_records=bool(identity), legacy=layout == "legacy")
+    if layout == "override":
+        lu_offline_settings.apply_compose(doc, {lu_offline_settings.KEYS[0]: 15000}, identity)
+    target = ComposeTarget(root / lu_docker.COMPOSE_NAME, root, doc["name"])
+    target.compose_file.write_text(json.dumps(doc))
+    account = dict(accountId=1, accountName="fixture", banned=False, isGM=False)
+    player = dict(characterId="10", characterName="Pilot", **account)
+    roster = json.dumps(dict(accounts=[account], players=[player]))
+    runner = FakeRunner([roster, roster], display_payload='{"players":[{"characterId":"10","balance":42}]}')
+    return DockerExportDataSource(target, _record(state), runner, "fixture",
+                                  control_policy=DockerControlPolicy.MANAGED)
+
+
+@pytest.mark.parametrize("layout,state", [
+    ("legacy", "exited"), ("ordinary", "exited"), ("sandbox", "running"),
+    ("sandbox", "exited"), ("sandbox", "created"), ("override", "exited"),
+])
+def test_offline_lu_queries_keep_the_image_guards_without_starting_sandbox(tmp_path, layout, state):
+    source = _lu_export(tmp_path.resolve(), layout, state)
+    target, runner = source.target, source.runner
+    before = target.compose_file.read_bytes()
+    prefix = ("exec", "-T") if state == "running" else ("run", "--rm", "--no-deps", "-T")
+    if state != "running" and layout in {"sandbox", "override"}:
+        prefix += ("--pull", "never", "--entrypoint", "/app/docker/entrypoint.sh")
+    query = target.compose_args(runner.executable, *prefix, "-e", "NODE_OPTIONS=", "server", "node", "-e")
+    assert source.load_accounts()[0].characters[0].isk == 42
+    published = []
+    source.load_accounts_progressively(lambda accounts: published.extend(accounts) or True)
+    assert published[0].characters[0].name == "Pilot"
+    assert source.get_character_detail(10) == {"balance": 42}
+    assert [args for args, _, _ in runner.calls] == [
+        (*query, ROSTER_SCRIPT), (*query, DISPLAY_SCRIPT),
+        (*query, ROSTER_IDENTITIES_SCRIPT), (*query, DISPLAY_SCRIPT), (*query, DISPLAY_SCRIPT, "10"),
+    ]
+    assert target.compose_file.read_bytes() == before
+    assert not (tmp_path / "config" / lu_docker_sandbox.RUNNING).exists()
+
+
+@pytest.mark.parametrize("fault", ["connect-only", "pending", "entrypoint", "project", "override"])
+def test_offline_lu_queries_refuse_unknown_or_busy_projects(tmp_path, fault):
+    source = _lu_export(tmp_path.resolve(), "sandbox")
+    if fault == "connect-only":
+        source.control_policy = DockerControlPolicy.CONNECT_ONLY
+    elif fault == "pending":
+        (tmp_path / "config" / lu_docker_sandbox.RUNNING).write_text("a" * 32 + "\n", newline="")
+    elif fault == "entrypoint":
+        doc = json.loads(source.target.compose_file.read_bytes())
+        doc["services"]["server"]["entrypoint"] = ["/bin/sh"]
+        source.target.compose_file.write_text(json.dumps(doc))
+    elif fault == "project":
+        source.target = replace(source.target, project_name="other")
+    else:
+        source.target = replace(source.target, override_files=(tmp_path / "other.yaml",))
+    with pytest.raises(DataSourceError) as error:
+        source.load_accounts()
+    assert error.value.code == ("connect_only_stopped" if fault == "connect-only" else "unsupported_layout")
+    assert not source.runner.calls
 
 
 def test_roster_requires_real_accounts_and_ignores_order_of_unmatched_rows():

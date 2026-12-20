@@ -229,6 +229,29 @@ class InstallationWelcome(QWidget):
 
 
 class PrototypeInstallationBar(InstallationBar):
+    def select(self, index):
+        from src.core.discovery import installation_folder_present
+        from src.widgets.localized_dialogs import LocalizedMessageBox as Message
+        identity = self.selector.itemData(index)
+        cfg = self._launcher._cfg
+        if identity and identity != cfg.get("active_installation_profile"):
+            entry = next((p for p in cfg.get("installation_profiles", []) if p["id"] == identity), None)
+            if entry is None or not installation_folder_present(entry["settings"].get("evejs_root")):
+                # The footer and Playthrough Manager share this combo. Never
+                # replace a valid current profile with a disconnected target.
+                self.refresh()
+                picker = getattr(self._launcher, "connected_selector", None)
+                if picker is not None and picker.phase == "closed":
+                    for side, rows in enumerate(picker.registry()):
+                        row = next((r for r in rows if r[0] == identity), None)
+                        if row is not None:
+                            picker.missing_installation(row, side, anchor=self.selector)
+                            return
+                Message.information(self._launcher, "Choose installation",
+                                    "This folder is unavailable. Reconnect the drive or add an installation.")
+                return
+        super().select(index)
+
     def refresh(self):
         # The base bar caches every registry entry; this bar hides empty inactive
         # entries. Rebuild if the active entry makes that filtered set change.

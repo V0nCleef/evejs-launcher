@@ -23,7 +23,7 @@ def guard(key,args):
         raise OSError("Network disabled")
 sys.addaudithook(guard)
 def run():
-    from PyQt6.QtCore import QSettings,QTimer
+    from PyQt6.QtCore import QSettings,QThread,QTimer
     from src import config
     from src.core.installation_profiles import ensure_profiles,select_profile
     from main import main
@@ -131,8 +131,19 @@ def run():
                         img.copy(0,0,min(400,img.width()),img.height()).save(str(root/".qa"/(faction+str(choice is page.use_existing)+".png")))
             print(mode, "chooser and fresh LU installer, both choices in all four themes OK",flush=True)
             d.reject()
+            # Docker initially ignores close while its monitor drains. Wait for
+            # the accepted close before main() destroys the window and workers.
+            def closed():
+                if (w.isVisible() or w._lu_install_dialog is not None
+                        or w._service_thread is not None
+                        or any(thread.isRunning() for thread in w.findChildren(QThread))):
+                    print(mode, "launcher closed with work outstanding", file=sys.stderr, flush=True)
+                    app.exit(4)
+                    return
+                print(mode, "launcher closed, workers stopped", flush=True)
+                app.exit(0)
+            app.lastWindowClosed.connect(closed)
             w.close()
-            QTimer.singleShot(400,lambda:app.exit(0))
         QTimer.singleShot(1100,begin)
     return main(window_factory=make_window,first_run_setup=False,window_ready=ready,single_instance=False)
 rc=1

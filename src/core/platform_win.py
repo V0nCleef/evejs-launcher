@@ -541,6 +541,21 @@ def request_graceful_server_shutdown(pid: int) -> bool:
     return _request_console_shutdown(pid)
 
 
+def request_game_console_input(process) -> bool:
+    """Let Game coordinate the shutdown of its separate persistence owners."""
+    from .process_identity_win import capture_process_identity
+    image = getattr(process, "game_console_input", None)
+    if not isinstance(image, Path) or not image.is_absolute() or image.name.lower() != "node.exe":
+        return False
+
+    def owns_target():
+        identity = capture_process_identity(process)
+        return (identity.pid == process.pid and Path(identity.image) == image
+                and process.poll() is None)
+
+    return owns_target() and _request_console_shutdown(process.pid, game_check=owns_target)
+
+
 def request_lu_market_shutdown(process) -> bool:
     """Tokio listens for Ctrl+C. Deliver it only on our dedicated EXE console."""
     from .process_identity_win import capture_process_identity
@@ -558,7 +573,8 @@ def request_lu_market_shutdown(process) -> bool:
     return owns_target() and _request_console_shutdown(process.pid, market_check=owns_target)
 
 
-def _request_console_shutdown(pid: int, *, market_check: Callable[[], bool] | None = None) -> bool:
+def _request_console_shutdown(pid: int, *, market_check: Callable[[], bool] | None = None,
+                              game_check: Callable[[], bool] | None = None) -> bool:
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         raise ValueError("Graceful server shutdown requires a positive PID.")
 
@@ -592,6 +608,9 @@ def _request_console_shutdown(pid: int, *, market_check: Callable[[], bool] | No
                 # The retained PID exited or did not own the console that was
                 # attached.  Never broadcast a control event in that case.
                 return False
+            if game_check is not None:
+                from .game_console_win import send_ctrl_c
+                return send_ctrl_c(lambda: game_check() and pid in _console_process_ids())
             if not kernel32.SetConsoleCtrlHandler(_ignore_console_control, True):
                 return False
             ignore_console_control = True

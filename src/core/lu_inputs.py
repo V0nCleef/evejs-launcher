@@ -26,6 +26,7 @@ class InstallationInputs:
     regular_evejs_clients: tuple[tuple[str, str], ...] = ()
     living_universe_clients: tuple[tuple[str, str, str], ...] = ()
     reuse: object = None
+    extracted: object = None
 
 
 @dataclass(frozen=True)
@@ -229,7 +230,11 @@ def check_install_inputs(inputs, *, require_node=True):
         node=shutil.which('node')
         if not node:
             raise ValueError('Install Node.js 24 or newer before LU setup.')
-        result=subprocess.run([node,'--version'],capture_output=True,text=True,timeout=5,creationflags=subprocess.CREATE_NO_WINDOW)
+        # A GUI launcher can be left with a stale console input handle after
+        # PowerShell exits. This probe is never interactive, even on a retry.
+        result = subprocess.run([node, '--version'], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=5,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
         match=re.match(r'v(\d+)\.',result.stdout.strip())
         if build == BUILD:
             modern = re.fullmatch(r"v26\.(\d+)\.(\d+)",result.stdout.strip())

@@ -785,14 +785,14 @@ def test_2611253_native_start_checks_format_without_running_a_conversion(tmp_pat
         return subprocess.CompletedProcess(command, 1)
 
     monkeypatch.setattr(server_launcher, "_run_game_dependency_command", run)
-    with pytest.raises(server_launcher.EveJSSetupRequired, match="Game save format"):
+    with pytest.raises(RuntimeError, match="could not open this save in its shared database format"):
         server_launcher._prepare_native_game_store_environment(
-            tmp_path, server, env, node="prepared-node",
+            tmp_path, server, env, shared_store_node="prepared-node",
         )
     assert calls == [(
         ["prepared-node", str(checker.resolve()), "--check"],
         server,
-        {"EVEJS_GAMESTORE_DATA_DIR": str((store / "data").resolve())},
+        {},  # The shared store resolves its own data. Never forward another world's override.
     )]
     assert database.read_bytes() == b"legacy save marker"
 
@@ -805,15 +805,17 @@ def test_2611253_native_start_checks_format_without_running_a_conversion(tmp_pat
     ("v27.0.0", False),
 ])
 def test_2611253_native_requires_supported_node_before_game_start(tmp_path, monkeypatch, version, supported):
+    node = str(tmp_path / "prepared-node")
+    monkeypatch.setattr(server_launcher.shutil, "which", lambda *a, **k: node)
     monkeypatch.setattr(
         server_launcher, "_run_game_dependency_command",
         lambda command, *_args, **_kwargs: subprocess.CompletedProcess(command, 0, stdout=version),
     )
     if supported:
-        server_launcher._require_release_node("261125.3", tmp_path)
+        assert server_launcher._verify_shared_store_node(tmp_path, {}) == node
     else:
         with pytest.raises(RuntimeError, match="requires Node.js 26.13.1"):
-            server_launcher._require_release_node("261125.3", tmp_path)
+            server_launcher._verify_shared_store_node(tmp_path, {})
 
 
 def test_native_store_refuses_ambiguous_legacy_and_canonical_saves(

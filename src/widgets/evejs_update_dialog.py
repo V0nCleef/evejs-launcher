@@ -1,4 +1,4 @@
-"""A manual handoff to the updater provided by EveJS or Linux Setup."""
+"""Review a Classic server update before changing any program files."""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QPushButton
 
 from src.core.evejs_compatibility import EveJSSetupRequired, require_completed_evejs_setup
 from src.core.evejs_update_handoff import (
-    LINUX_SETUP_URL, UPSTREAM_SUPPORT_URL, UpdateTarget, open_linux_setup,
+    UPSTREAM_SUPPORT_URL, UpdateTarget, apply_linux_update,
     open_windows_updater, prepare_release,
 )
 from src.core.host import IS_LINUX
@@ -53,7 +53,7 @@ class EveJSUpdateDialog(QDialog):
         info = QLabel(self)
         info.setWordWrap(True)
         info.setText(
-            "Choose “Update an existing installation” in Linux Setup, review its plan, and confirm there."
+            "The launcher backs up the stopped Classic world and verifies the replacement before switching."
             if IS_LINUX else
             "The EveJS updater opens with the selected installation and release. "
             "Check the folder and backend there, then choose Preview or Update now."
@@ -79,15 +79,11 @@ class EveJSUpdateDialog(QDialog):
         support.setToolTip("Use the EveJS support channel for updater and Setup errors. Include the updater log.")
         support.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(UPSTREAM_SUPPORT_URL)))
         buttons.addWidget(support)
-        if IS_LINUX:
-            releases = QPushButton("Linux Setup releases", self)
-            releases.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(LINUX_SETUP_URL)))
-            buttons.addWidget(releases)
         buttons.addStretch()
         self.close_button = QPushButton("Close", self)
         self.close_button.clicked.connect(self.reject)
         buttons.addWidget(self.close_button)
-        self.open_button = QPushButton("Open Linux Setup" if IS_LINUX else "Open official updater", self)
+        self.open_button = QPushButton("Back up and update" if IS_LINUX else "Open official updater", self)
         self.open_button.clicked.connect(self._open)
         buttons.addWidget(self.open_button)
         self.close_button.setDefault(True)
@@ -133,8 +129,8 @@ class EveJSUpdateDialog(QDialog):
             return
         self._open_attempted = True
         if IS_LINUX:
-            self.status.setText("Opening the verified Linux Setup wizard. Keep this launcher open while it runs.")
-            self._run("open", open_linux_setup, self.target, self.archive, Path(self._stage.name),
+            self.status.setText("Preparing a backup and applying the selected Classic release. Keep this window open.")
+            self._run("open", apply_linux_update, self.target, self.archive,
                       self._release.version)
         else:
             self.status.setText("Opening the official EveJS updater. Keep this launcher open while it runs.")

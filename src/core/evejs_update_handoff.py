@@ -22,7 +22,6 @@ from .runtime.docker_cli import DockerCommandRunner, local_docker_endpoint, pin_
 from .runtime.docker_setup import DockerSetupDraft, build_compose_target
 
 
-LINUX_SETUP_URL = "https://github.com/Daghie/evejs-linux-setup/releases"
 UPSTREAM_SUPPORT_URL = "https://discord.gg/HVTfKeqX3t"
 
 # A checksum inside a ZIP cannot establish where that ZIP came from. Verify
@@ -363,7 +362,7 @@ def _docker_environment(target: UpdateTarget, release: PreparedRelease) -> dict[
 def open_windows_updater(target: UpdateTarget, release: PreparedRelease) -> int:
     """Open the official window and wait for it to close. No update flags are passed."""
     if os.name != "nt":
-        raise UpdateHandoffError("Use Linux Setup to open an EveJS update on Linux.")
+        raise UpdateHandoffError("Use the launcher’s Linux update option.")
     if installed_evejs_version(target.root) != target.current_version:
         raise UpdateHandoffError("The selected EveJS version changed. Select the ZIP again.")
     if tuple(map(int, release.version.split("."))) < tuple(map(int, target.current_version.split("."))):
@@ -401,55 +400,16 @@ def open_windows_updater(target: UpdateTarget, release: PreparedRelease) -> int:
     ).returncode
 
 
-def open_linux_setup(target: UpdateTarget, archive: Path, stage: Path, release_version: str) -> int:
-    """Open the verified Linux Setup menu with the installation and ZIP supplied."""
-    from urllib.request import urlopen
-
-    from .host import external_process_environment
-    from .linux_maintenance import download_setup_bundle, terminal_command
-    from src.updater.tls import update_ssl_context
-
+def apply_linux_update(target: UpdateTarget, archive: Path, release_version: str) -> int:
+    """Apply only the release already approved in the launcher dialog."""
+    from .linux_maintenance import LinuxMaintenanceAction, LinuxMaintenanceRequest, run_maintenance
     if target.backend != "native":
-        raise UpdateHandoffError("This Linux Setup release supports Native installations.")
+        raise UpdateHandoffError("Select a Native Classic server for this update.")
     if installed_evejs_version(target.root) != target.current_version:
         raise UpdateHandoffError("The selected EveJS version changed. Select the ZIP again.")
     require_completed_evejs_setup(target.root)
-    if os.geteuid() == 0:
-        raise UpdateHandoffError("Open Linux Setup as your normal desktop user.")
-    if release_version == "261130.2":
-        installer = download_setup_bundle() / "install-evejs-linux.sh"
-    elif release_version in ("261125.3", "261126.2"):
-        installer = _stage_legacy_linux_setup(stage, urlopen, update_ssl_context())
-    else:
-        raise UpdateHandoffError("This EveJS release does not have a reviewed Linux Setup handoff.")
-
-    # Leaving --mode unset opens the upstream menu. The user chooses Update
-    # there and confirms its plan. No --yes or launch-after-setup behavior.
-    command = terminal_command([
-        "/bin/bash", str(installer), "--no-launch", "--existing", str(target.root),
-        "--zip", str(archive),
-    ])
-    return subprocess.run(command, cwd=installer.parent, env=external_process_environment(), check=False).returncode
-
-
-def _stage_legacy_linux_setup(stage: Path, opener, context) -> Path:
-    filename = "EveJS-261126.2-Universal-Linux-Setup-v1.22-Stock-Only.zip"
-    local_zip = stage / filename
-    digest = hashlib.sha256()
-    size = 0
-    with opener(f"{LINUX_SETUP_URL}/download/v1.22/{filename}", context=context, timeout=30) as response:
-        with local_zip.open("xb") as output:
-            while chunk := response.read(_MIB):
-                size += len(chunk)
-                if size > 17_320_057:
-                    raise UpdateHandoffError("The Linux Setup download exceeds its expected size.")
-                digest.update(chunk)
-                output.write(chunk)
-    if digest.hexdigest() != "eef187f519874c450b5387095a2f1c5e4a2e0a29206e431db076ff0f2149e84f":
-        raise UpdateHandoffError("The Linux Setup download checksum did not match the reviewed release.")
-    bundle = stage / "linux-setup"
-    with ZipFile(local_zip) as zipped:
-        # The complete archive is pinned before extraction.
-        zipped.extractall(bundle)
-    (installer,) = bundle.glob("*/install-evejs-linux.sh")
-    return installer
+    _native_idle(target)
+    run_maintenance(LinuxMaintenanceRequest(LinuxMaintenanceAction.UPDATE, target.root,
+                                           release_zip=archive, expected_release=release_version,
+                                           expected_installed=target.current_version))
+    return 0

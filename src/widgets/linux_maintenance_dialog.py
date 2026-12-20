@@ -38,6 +38,7 @@ class _MaintenanceWorker(QObject):
 class LinuxMaintenanceDialog(QDialog):
     """One installation, one immutable request, no close during mutation."""
     changed = pyqtSignal()
+    progress = pyqtSignal(str)
 
     def __init__(self, root: str, parent=None):
         super().__init__(parent)
@@ -51,12 +52,13 @@ class LinuxMaintenanceDialog(QDialog):
         self._result = None
         self._finished = False
         self._mutating = False
+        self.installed_request = self._pending_setup = None
         layout = QVBoxLayout(self)
         label = QLabel('Installation: ' + (str(self.root) if self.root else 'No installation selected'))
         label.setWordWrap(True)
         layout.addWidget(label)
         notice = QLabel('Close Game, Market and all EVE clients before changing an installation. '
-                        'Updates and restores use the selected installation’s Linux Setup backups.')
+                        'Updates and restores keep a local backup of the selected Classic installation.')
         notice.setWordWrap(True)
         layout.addWidget(notice)
         self.form = QWidget()
@@ -107,14 +109,15 @@ class LinuxMaintenanceDialog(QDialog):
         self.setup_mode.addItem('New EveJS installation', LinuxSetupMode.INSTALL)
         if self.root is not None:
             self.setup_mode.addItem('Prepare the selected installation’s runtime', LinuxSetupMode.PREPARE)
-            self.setup_mode.addItem('Select or reuse its Proton prefix', LinuxSetupMode.PREFIX)
+            self.setup_mode.addItem('Verify or initialize its Proton prefix', LinuxSetupMode.PREFIX)
         layout.addWidget(self.setup_mode)
-        self.install_button = QPushButton('Open Linux Setup…')
-        self.install_button.setToolTip('Downloads the verified Linux Setup v1.19 wizard and opens it in a terminal.')
+        self.install_button = QPushButton('Set up Classic…')
+        self.install_button.setToolTip('Prepare the server and Proton client here in the launcher.')
         self.install_button.clicked.connect(self._install)
         layout.addWidget(self.install_button)
         self.output = QPlainTextEdit()
         self.output.setReadOnly(True)
+        self.progress.connect(self.output.appendPlainText)
         self.output.document().setMaximumBlockCount(8000)
         layout.addWidget(self.output, 1)
         self.close_button = QPushButton('Close')
@@ -130,13 +133,13 @@ class LinuxMaintenanceDialog(QDialog):
         self.backup.addItem('Select a backup', '')
         if self.root is None:
             return
-        folder = self.root / '_backup'
+        from ..core.linux_classic_update import backup_paths
         try:
-            if folder.is_symlink() or not folder.is_dir():
-                return
-            for path in sorted(folder.iterdir(), key=lambda p: p.name, reverse=True):
-                if path.is_dir() and not path.is_symlink():
-                    self.backup.addItem(path.name, path.name)
+            for path in backup_paths(self.root):
+                self.backup.addItem(path.name, path.name)
+        except ValueError as exc:
+            self.output.setPlainText(str(exc))
+            return
         except OSError:
             return
         index = self.backup.findText(selected)
@@ -185,12 +188,12 @@ class LinuxMaintenanceDialog(QDialog):
         if request.mutates:
             detail = {
                 Action.BUILD_MARKET: 'Compile the selected Market sources and native source mods with Cargo? This requires an installed Linux C/Rust toolchain and may download locked Cargo dependencies. Player/Market databases are preserved.',
-                Action.UPDATE: f'Apply {request.release_zip} to this installation? Current data is backed up by Linux Setup.',
+                Action.UPDATE: f'Apply {request.release_zip} to this installation? The launcher will retain the previous installation as a local backup.',
                 Action.RESTORE: f'Replace program files and player/server data with backup {backup}?',
                 Action.RESTORE_PROGRAM: f'Replace program files with backup {backup}?',
                 Action.RESTORE_DATA: f'Replace player/server data with backup {backup}?',
-                Action.PRUNE_BACKUPS: f'Permanently remove old Linux Setup backups, retaining {request.keep}?',
-                Action.RESEED_MARKET: f'Replace the Market database using seed profile {request.market_profile}?',
+                Action.PRUNE_BACKUPS: f'Permanently remove old launcher backups, retaining {request.keep}?',
+                Action.RESEED_MARKET: f'Replace the Market, including its stock and history, using {request.market_profile}? The launcher checks for unsettled orders and retains a backup.',
                 Action.PREPARE_CDN_8443: 'Prepare the copied client and this installation for localhost HTTPS on port 8443? The exact previous client binaries and configuration are retained for recovery. Host port policy is unchanged.',
                 Action.RECOVER_CDN: 'Restore the saved client binaries and configuration from the interrupted HTTPS profile change?',
             }[action]
@@ -207,15 +210,23 @@ class LinuxMaintenanceDialog(QDialog):
         if self._thread is not None:
             return
         mode = self.setup_mode.currentData()
-        request = LinuxSetupRequest(mode, self.root if mode is not LinuxSetupMode.INSTALL else None)
-        scope = str(self.root) if request.root is not None else 'A new destination chosen in the wizard'
-        if QMessageBox.question(self, 'Open Linux Setup?',
-            self.setup_mode.currentText() + '\n' + scope + '\n\n'
-            'Download the verified Linux Setup v1.19 wizard and open it in a terminal? '
-            'It asks before installing system dependencies. Close all EveJS services and EVE clients first.',
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel) == QMessageBox.StandardButton.Yes:
-            self._start(lambda: run_installer(request), mutating=True)
+        if mode is LinuxSetupMode.INSTALL or (mode is LinuxSetupMode.PREPARE and
+                self.root is not None and not (self.root / ".evejs-linux.conf").is_file()):
+            from .linux_classic_setup import ClassicSetupDialog
+            dialog = ClassicSetupDialog(self, root=self.root if mode is LinuxSetupMode.PREPARE else None)
+            if dialog.exec():
+                self.start_setup(dialog.request)
+            dialog.deleteLater()
+        elif QMessageBox.question(self, 'Prepare Classic?', f'{self.setup_mode.currentText()}?\n{self.root}\n'
+                    'The launcher uses the saved client and Proton paths. Close all services and clients first.',
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel) == QMessageBox.StandardButton.Yes:
+            self.start_setup(LinuxSetupRequest(mode, self.root))
+
+    def start_setup(self, request):
+        self._pending_setup = request
+        report = self.progress.emit
+        self._start(lambda: run_installer(request, report), mutating=True)
 
     def _start(self, operation, *, mutating: bool):
         self._result = None
@@ -254,6 +265,10 @@ class LinuxMaintenanceDialog(QDialog):
         if self._result is None or not self._finished:
             return
         success, output = self._result
+        if success and self._pending_setup:
+            self.installed_request = self._pending_setup
+            self.root = self.installed_request.root
+        self._pending_setup = None
         thread = self._thread
         self._thread = self._worker = None
         thread.deleteLater()

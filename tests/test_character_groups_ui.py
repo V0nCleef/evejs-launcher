@@ -111,7 +111,10 @@ def test_dialog_allows_same_character_in_multiple_groups(
     dialog.deleteLater()
 
 
-def test_hidden_member_is_explained_and_retained(qapp: QApplication) -> None:
+@pytest.mark.parametrize("visibility", ["Fixture Miner", (1, 101)])
+def test_hidden_member_stays_out_of_picker_and_survives_group_edits(
+    qapp: QApplication, visibility,
+) -> None:
     member = GroupMember(1, 101)
     state = TargetGroupState(
         (CharacterGroup("miners", "Miners", members=(member,)),),
@@ -119,17 +122,24 @@ def test_hidden_member_is_explained_and_retained(qapp: QApplication) -> None:
     )
     dialog = CharacterGroupsDialog(
         _accounts(),
-        {"Fixture Miner"},
+        {visibility},
         state,
     )
 
-    item = dialog._member_items[member]
-    assert "hidden" in item.text(0).lower()
-    assert item.checkState(0) == Qt.CheckState.Checked
+    assert member not in dialog._member_items
+    assert GroupMember(1, 102) in dialog._member_items
+    support = GroupMember(2, 201)
+    dialog._member_items[support].setCheckState(0, Qt.CheckState.Checked)
+    QTest.mouseClick(dialog.save_button, Qt.MouseButton.LeftButton)
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    assert dialog.group_state.groups[0].members == (member, support)
+    reopened = CharacterGroupsDialog(_accounts(), set(), dialog.group_state)
+    assert reopened._member_items[member].checkState(0) == Qt.CheckState.Checked
+    reopened.deleteLater()
     dialog.deleteLater()
 
 
-def test_dialog_lists_launchable_accounts_before_hidden_accounts(
+def test_dialog_lists_launchable_accounts_before_banned_and_omits_hidden_accounts(
     qapp: QApplication,
 ) -> None:
     accounts = [
@@ -140,6 +150,13 @@ def test_dialog_lists_launchable_accounts_before_hidden_accounts(
             banned=False,
             hidden=True,
             characters=[Character(301, "Hidden Pilot")],
+        ),
+        Account(
+            username="aaa-banned",
+            account_id=4,
+            role="0",
+            banned=True,
+            characters=[Character(401, "Banned Pilot")],
         ),
         *_accounts(),
     ]
@@ -157,8 +174,10 @@ def test_dialog_lists_launchable_accounts_before_hidden_accounts(
     assert top_level_names == [
         "fixture-account-a",
         "fixture-account-b",
-        "aaa-hidden",
+        "aaa-banned",
     ]
+    assert GroupMember(3, 301) not in dialog._member_items
+    assert "banned" in dialog._member_items[GroupMember(4, 401)].text(0).lower()
     dialog.deleteLater()
 
 

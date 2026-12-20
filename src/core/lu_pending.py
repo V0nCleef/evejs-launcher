@@ -29,6 +29,8 @@ def require(test):
 
 def fingerprint(artifact):
     entries = sorted((str(path), info) for path, info in artifact.entries.items())
+    if artifact.restore_empty:
+        entries.append(("restore-empty", True))
     return hashlib.sha256(json.dumps(entries, ensure_ascii=True).encode()).hexdigest()
 
 
@@ -48,7 +50,7 @@ def save(w):
                   reuse='manual' if isinstance(reuse, SuppliedLUClient) else 'registered' if reuse else 'new',
                   origin=reuse.root if reuse else '', commit=w.download.commit,
                   archive=w.download.archive_sha256, skip=w.setup_page.skip_firewall.isChecked(),
-                  trading=w.setup_page.trading.isChecked(), owned=[])
+                  trading=w.setup_page.trading.isChecked(), owned=[], empty=[])
     for root, item in list(w._created_artifacts.items()):
         key = getattr(w, 'pause_keys', {}).get(root)
         if key is None:
@@ -65,6 +67,8 @@ def save(w):
             w.pause_keys = getattr(w, 'pause_keys', {})
             w.pause_keys[root] = key
         record['owned'].append([str(root), key, fingerprint(item)])
+        if item.restore_empty:
+            record['empty'].append(str(root))
     raw = json.dumps(record).encode()
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
         tmp = Path(f.name)
@@ -120,7 +124,8 @@ def restore(w):
             require((target / 'tq').is_dir())
             for row in (*w.inputs.regular_evejs_clients, *w.inputs.living_universe_clients):
                 require(not any(p and Path(p).resolve().is_relative_to(target.resolve()) for p in row[-2:]))
-        item = InstallArtifact.capture(target, target, shared_assets=target != root)
+        item = InstallArtifact.capture(target, target, shared_assets=target != root,
+                                       restore_empty=str(target) in data.get("empty", []))
         require(fingerprint(item) == digest)
         items[target], keys[target] = item, key
     require(root in items)
