@@ -286,6 +286,60 @@ def test_docker_init_only_allows_a_time_change_on_an_identical_game_index(tmp_pa
             bound(root, True, before)
 
 
+@pytest.mark.parametrize("case", [
+    "direct", "platform", "docker-list", "other-platform", "different-index", "wrong-index-type",
+    "wrong-image", "no-manifest", "truncated", "no-label", "not-manifest", "attestation",
+    "other-arch", "other-variant", "wrong-os", "missing-platform", "unrelated-label",
+])
+def test_init_accepts_only_the_image_or_its_selected_platform_manifest(case):
+    from src.core.lu_stopped_volume import _init_image_matches
+
+    parent, child, other = ("sha256:" + digit * 64 for digit in "abc")
+    index = {"mediaType": "application/vnd.oci.image.index.v1+json", "digest": parent}
+    platform = {"architecture": "amd64", "os": "linux"}
+    manifest = {"mediaType": "application/vnd.oci.image.manifest.v1+json",
+                "digest": child, "platform": platform}
+    image = {"Id": parent, "Os": "linux", "Architecture": "amd64", "Descriptor": index}
+    key = "com.docker.compose.image"
+    labels = {key: child}
+    container = {"Image": parent, "Config": {"Labels": labels}, "ImageManifestDescriptor": manifest}
+    if case == "direct":
+        labels[key] = parent
+        del image["Descriptor"], container["ImageManifestDescriptor"]
+    elif case == "docker-list":
+        index["mediaType"] = "application/vnd.docker.distribution.manifest.list.v2+json"
+        manifest["mediaType"] = "application/vnd.docker.distribution.manifest.v2+json"
+    elif case == "other-platform":
+        manifest["digest"] = other
+    elif case == "different-index":
+        index["digest"] = other
+    elif case == "wrong-index-type":
+        index["mediaType"] = manifest["mediaType"]
+    elif case == "wrong-image":
+        container["Image"] = other
+    elif case == "no-manifest":
+        del container["ImageManifestDescriptor"]
+    elif case == "truncated":
+        labels[key] = manifest["digest"] = child[:19]
+    elif case == "no-label":
+        labels.clear()
+    elif case == "not-manifest":
+        manifest["mediaType"] = index["mediaType"]
+    elif case == "attestation":
+        platform.update(architecture="unknown", os="unknown")
+    elif case == "other-arch":
+        platform["architecture"] = "arm64"
+    elif case == "other-variant":
+        platform["variant"] = "v8"
+    elif case == "wrong-os":
+        platform["os"] = "windows"
+    elif case == "missing-platform":
+        del manifest["platform"]
+    elif case == "unrelated-label":
+        labels[key] = other
+    assert _init_image_matches(image, container) is (case in {"direct", "platform", "docker-list"})
+
+
 @pytest.mark.parametrize("case", ["verified", "no-replay", "failed", "different", "replacement", "unbound", "wrong-epoch", "out-of-order"])
 def test_only_verified_init_in_this_market_start_qualifies_for_index_handoff(tmp_path, case):
     from src.core.lu_stopped_volume import Gate, Inventory, Refused

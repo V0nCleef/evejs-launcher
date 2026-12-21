@@ -1,32 +1,32 @@
 {
   "artifacts": [
     {
-      "bytes": 183961117,
-      "executableSha256": "2ae0eca728418e6d4f50612585989ee554e4e32935dc4488a9c56405ce2571a6",
+      "bytes": 183964334,
+      "executableSha256": "838d8c24ced5ebb7a6d1f45fce5f54794c45ae36494cd1efb6640346ca357e9a",
       "file": "EveJS-Launcher-V1.zip",
-      "sha256": "6838bea4dc1e9da38e33702eae21d26cf2b91e3ca0e9ed32f806960ebdb92ab1"
+      "sha256": "d69f764a76ed8e5d4088b53afda2187eb64c64c64cc9dd9aea9d6cc013998931"
     },
     {
-      "bytes": 231614152,
-      "executableSha256": "7a5b6b0dbf756b4c4a8fa5bc3063029ed915097cd0452685133a0b988d3465e5",
+      "bytes": 231614392,
+      "executableSha256": "0f80fa87840b9b41e69835c6df9a79d615bffe2a5ad3c572090d625c4c83fbb6",
       "file": "EveJS-Launcher-Linux-x86_64.tar.gz",
-      "sha256": "0475b911d970b1cd69c7755dc8e57c48de4668879dcf14ff08186ee0bcb16d23"
+      "sha256": "21d4c83ca84d26b941c70317ad348a588b696229afc86de91ff0c06d45c33d63"
     }
   ],
-  "baseline": "a01b0274315cea61bfb722ee41acd15f1be6c28a",
+  "baseline": "9e87e36def316f603ee0aa2f8214b6edf3b0368e",
   "files": {
     ".dockerignore": "803d2d2f59e2d9fa773ff80e08650e1b5eba887c2fb1a4761b61d8d62b036d34",
     ".gitattributes": "107e60d1e44b1c73ae66578d85ae0f6b04c0bff1b0408f6bc46c2494dfe8c735",
     ".gitignore": "039726bbd05819d0f7162f065dfe93d0b1e397bce4027503269804f42df9c669",
     "After the Gate.mp3": "c05cee185fad9d9dac87044ad8706c6d0feb29b195dd4f54e8e77ac2e38d0e1a",
     "BUILDING.md": "d8e29e608779f407a49a5492c49fbf8e7e129feaf9b845a6a5566e6d235760a3",
-    "CHANGELOG.md": "8bc488cad98b8f8fbc8120d1cd7d376e48ff594a05bc2c8e5783c63e61865075",
+    "CHANGELOG.md": "0cc60003097422657c621d762d409d5892693e3d98fbfa1943f34ae0f4ad4309",
     "EveJS-Launcher/config.json": "52af6b6244c877c70f02552daa01dcf7450612cbe5239c04ab9868179354a64b",
     "LICENSE": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
     "ORBIT-LOCAL.json": "22f0b0d4b07912f48a78c964e1228451ce2f7ba5a4b353c65d6ec6c1642979db",
     "Perihelion.mp3": "7ea664336fabbccdba548dfa752b8c7353a0eb049d62fdb064ad4c8da13c3499",
     "README.md": "eaef0681ecfbbfd48870aea775c2bdf5cab05f81c04a63d58cb8fce069af0dca",
-    "RELEASE-VALIDATION.md": "f7c89fb459c519772610a62ccbcc75cca3852a3c6955534eed5cf18e455a919e",
+    "RELEASE-VALIDATION.md": "fb1239e682f9ec02330065ae853b787c522c6b7f4ddfcfec53a239074cb828af",
     "Stills/frames/ab2_t1.png": "363104d2633e64141444680b72ae815e3d50630629c303bf618cfe1e761fa477",
     "Stills/frames/abc2_t1.png": "cbd9cc417aee20a32205141f47bf730a57c110e41c8730566d97f1a474400ca6",
     "Stills/frames/as6.png": "0721569e8cb86639d438be74a7b3f4152c876c2bb5b6ba81bad093a1af8360bc",
@@ -49,7 +49,7 @@
     "Stills/sky/Minmatar.png": "600b8ef6d9f484e1a0e4346d47871ace9cd04d26f757219dbaa6cf4f61d28fa6",
     "THIRD_PARTY_NOTICES.md": "9603c9094295708a0df84e730f0f8eaa8abf8e15a47ffe4a3929e47275be884a",
     "The Long Return.mp3": "d3d0c8a53f1845c6e8ab1e58794b215a4f473ad5fd2fc9c69091f8cab18207e5",
-    "VERSION": "9f6271951edca02e0c8a669a79930626717b77f0443ad8a327b93a52e4194829",
+    "VERSION": "eb01a4e8e8922406f15a22cadc3fae28d4f513afe11b4734788eb2ea73cf034e",
     "approach.py": "019ed9373d783cfaf8b921536f36fe437e43ec1649ecf23f8837897dcc8a4809",
     "arrival_banner.py": "13d0dba9cc2e0c79cad20fb1da75d27bd196f7412f2c1f8404b9d3c05ee3c1e6",
     "art/console/arrival.pcm": "5b3aeca50d72f4d7fe1da52485bb210e46ea045dc2dbea66419a98fe626cd028",
@@ -597,7 +597,7 @@
     "src/core/lu_settings_import.py": "58af973ff71b4f9ac1d7c57aec2130b61294e7f534e7c57e419431cf60931520",
     "src/core/lu_setup_hold.py": "a7b221d11e49b7e66ba6f9670836378f11902c4123e9f1d6857b1466bc1bc7f7",
     "src/core/lu_setup_pair.py": "b5e797b41bd2d2a4f978594be9b42e3868a816bdf9b75bd721810be2fdac9f35",
-    "src/core/lu_stopped_volume.py": "306ee0bc584563fd94b9e4a79ea2e41736233d74383ef157ebdb7699bc12d772",
+    "src/core/lu_stopped_volume.py": "0cd0b67bfb3fba7da5fab744e57a86abab8df069ab68338287f09920396b43d0",
     "src/core/lu_volume_reader.py": "66edc3929eeac74f812a3774a167a1546991267e33b30e43c6a36ee1975c7082",
     "src/core/lu_windows_client.py": "d1e033783116c12c48c0dd5607f07387332a2d4c2db8b331382be2bce1ae1ee1",
     "src/core/lu_world_update.py": "f84533b1b84fe479d8c476d278936ec8c23cee3a052dd0a3250cc7d338064230",
@@ -686,7 +686,7 @@
     "src/core/runtime/__init__.py": "b981d1ff4ccbf20ec8ef2a2117573c3e9ed463d680ac1c40097cfd009a25740f",
     "src/core/runtime/character_display.py": "833797785d1722c015b37ebc1a5b11f8afc39028d583377f300aafe4ee278369",
     "src/core/runtime/character_roster.py": "61c710118b57ba51dfd0ff6a2d6f5f7a979b997b52aa38a289d6d0161e88cb3b",
-    "src/core/runtime/data.py": "19480d44bf1863c06c0a3b5f4dddb57833ac29b6398ad988ccad8f70c5a2d682",
+    "src/core/runtime/data.py": "377342517a0d98f446d5e90672001a11327adb5f34fb4fac94e3cb15c9d57762",
     "src/core/runtime/data_diagnostics.py": "13a3832f5a2ffdcf749b960e522c3944d1341ee7c2b1d621b6ba0b74208b77b3",
     "src/core/runtime/docker_autologin.py": "34122b69abb6324026fb8c5d181f8dd774e9dc80182a378f824dcc2ba0eaee5f",
     "src/core/runtime/docker_character_creation.py": "fd16182dff2974800be45fbf97b94bd948e71cd7c22ba524c98a08bc93c4c457",
@@ -1011,7 +1011,7 @@
     "tests/test_docker_mods_page.py": "2f5fa12869716935cd26b37dc63cd03e0f26de419d1331519034c8a9f7cb5c57",
     "tests/test_docker_monitor.py": "92c19f190ffc97f0ed9c677d303c7df666ce4dcaee425731de2fe476ee94486c",
     "tests/test_docker_preflight_worker.py": "ca4bd04236c5d69ca6f018001ccf116d73077c2717dc8065bec469781527f8d5",
-    "tests/test_docker_roster.py": "ce2a1bcc550542ef5deb08692a02581364ba73ae78e68f9f6dafb53b460962f0",
+    "tests/test_docker_roster.py": "7402da0dccdd55f74af2dd5f54908d6d496f2b5a9ed2a9ca07c56a56e108ea22",
     "tests/test_docker_setup_wizard.py": "b8735d0f2b4dd2bd94a400be8e5fcc4eb0727edbdba9638d23bf25318a8348eb",
     "tests/test_docker_tool_worker.py": "d390d67ef7fa6b55ca2492b3c0d712c338e8eb6a75436f3b9c0819e9b2ef5537",
     "tests/test_docker_tools.py": "8afff38e7f3f4a7ef202ad4fe820133778228922cd2c4ef56757841e334ab96e",
@@ -1078,7 +1078,7 @@
     "tests/test_lu_install_recovery.py": "d07dc0ae321709f8a534c04268f372cce9033e343ebbc8b5fdc594b7d387410c",
     "tests/test_lu_location_review.py": "7b94afa490b4a27217590833824f4fdbfe4c9f5fec431dc13c89f79338193e68",
     "tests/test_lu_monitor_shutdown.py": "c933fe555a51a9114ce8ca239149f23ffcf97123dd35693a4e6518c9e8720260",
-    "tests/test_lu_recovery_boundaries.py": "0dafbc0b3e01b3c6c27dfb78d9a06a9696845c72be4058c05f9d367fc288f244",
+    "tests/test_lu_recovery_boundaries.py": "660282f56f3d5e6931fed77a1e78a802cf2873a2b46c89ed34786cb861984126",
     "tests/test_lu_roster_start.py": "a2904c00de7bc9326e82788405a33f22d18d99ce6e4e168d31511a5164a58c9b",
     "tests/test_lu_windows_client.py": "b001f9ad692f7fac6e0131d00f10903a5a34b8af9e9f2a239bdbe6e9097ba7b1",
     "tests/test_lyra_voice_profile.py": "d29bfce05ab606998d6da4d423a937ecc4d4b810afc88a1c1f41c539f3179b7f",
@@ -1364,6 +1364,6 @@
   },
   "project": "EveJS Launcher",
   "schemaVersion": 2,
-  "sourceFingerprint": "5890e4cb037c49e5ebd4bc35ccbd79cbdc1fbdbfffcbde44d0458f8b66c580fd",
-  "version": "2.1.2"
+  "sourceFingerprint": "e6bf377b6bc316083bcdafdfd1f238a1b73f27398050e770a2bf8b8aa4e72c62",
+  "version": "2.1.3"
 }

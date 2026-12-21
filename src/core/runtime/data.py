@@ -40,6 +40,7 @@ from src.core.service_status import DockerControlPolicy
 
 
 _GAME_STORE_TARGET = "/var/lib/evejs/gameStore"
+_LU_COMPOSE_FILE = "compose.lu-public.json"
 _CONFIG_PROXY_ENV = "EVEJS_CONFIG_CLI_DOCKER_PROXY=1"
 _CONFIG_CLI_PATH = "/app/tools/ConfigEditor/config-manager-cli.js"
 _EXPORT_COMMAND = "database-export"
@@ -218,7 +219,10 @@ class DockerExportDataSource:
             release = installed_evejs_version(self.target.project_directory)
         except OSError:
             release = None
-        if release in SHARED_STORE_EVEJS_VERSIONS:
+        # LU images do not ship the legacy Config Editor. A missing or
+        # newer base-version record must never send LU to database-export.
+        if (release in SHARED_STORE_EVEJS_VERSIONS
+                or self.target.compose_file.name.casefold() == _LU_COMPOSE_FILE):
             from .. import pilot_skills
             if pilot_skills.wanted(requested_id):
                 def checked(payload):
@@ -360,6 +364,8 @@ class DockerExportDataSource:
                 script = pilot_skills.display_script(DISPLAY_SCRIPT)
             command = (*prefix, "-e", "NODE_OPTIONS=", "server", "node", "-e", script)
             return command if char_id is None else (*command, str(char_id))
+        if self.target.compose_file.name.casefold() == _LU_COMPOSE_FILE:
+            raise DataSourceError("export_unsupported", "Use the Living Universe read-only character query.")
         command = (
             *prefix,
             "-e",
@@ -373,7 +379,7 @@ class DockerExportDataSource:
 
     def _offline_export_prefix(self) -> tuple[str, ...]:
         prefix = ("run", "--rm", "--no-deps", "-T")
-        if self.target.compose_file.name.casefold() != "compose.lu-public.json":
+        if self.target.compose_file.name.casefold() != _LU_COMPOSE_FILE:
             return prefix
 
         # Compose run replaces CMD but inherits the Sandbox entrypoint. That

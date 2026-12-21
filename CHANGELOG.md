@@ -2,6 +2,12 @@
 
 ## Changelog
 
+## v2.1.3 · Living Universe Docker restarts
+
+- Fixed a false V3 stock warning that could block **Start All** after stopping a Living Universe Docker world. The launcher now recognizes the exact platform image Docker used for initialization when Compose records its digest instead of the parent image ID. Game and Market checks still apply.
+- Living Universe now uses its read-only character query even when the EveJS version is missing or unfamiliar. This avoids falling back to an older export tool that LU does not include.
+- Thanks to DJ3vil for tracing the restart failure and reporting the character export issue.
+
 ## v2.1.2 · Living Universe setup and startup fixes
 
 - Windows Docker setup can now prepare a separate Living Universe client from a clean EVE build 3724492. Choose the extracted folder or its tq folder and an empty destination. The launcher checks the files, leaves the original alone and shares the existing ResFiles cache. You can still reuse a compatible prepared LU client.

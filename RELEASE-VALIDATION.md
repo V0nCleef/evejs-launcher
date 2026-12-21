@@ -1,3 +1,22 @@
+# EveJS Launcher 2.1.3 validation
+
+The same 232 targeted tests passed on Windows and Linux. We used disposable worlds and isolated profiles. The Windows ZIP and Linux archive came from matching source inputs. Only the validation notes and source manifest changed afterward.
+
+| Setup | Checks |
+| --- | --- |
+| Windows Native | Packaged startup, Classic and LU switching, setup choices and clean exit |
+| Windows Docker | Packaged switching and exit, plus real Docker Desktop startup, stop, offline character lookup and restart using Compose 5.3.1 |
+| Linux Native | Packaged startup, Classic and LU switching, setup choices and clean exit under WSL2 |
+| Linux Docker | Packaged switching and exit, plus real Docker startup, stop, offline character lookup and restart using Compose 2.40.3 under WSL2 |
+
+Both Docker runs used the launcher source with Living Universe 261219.2 and EVE build 3724492. We reproduced the reported Compose 5.7.0 label by supplying the platform digest selected by each real engine during inspection. We did not run Compose 5.7.0 itself. Game and Market restarted, their stores verified and the original client files stayed unchanged. Tests rejected unrelated images and mismatched platform metadata.
+
+The bare Sandbox export command returned 78. The launcher's read-only path loaded the roster and character details, including with unknown version metadata. No graphical game login was part of this test.
+
+Linux logged a Living Economy pulse still running after five seconds during shutdown. The database flush completed and the pair verified with no rejected writes observed. These checks cannot establish whether the final simulation pulse completed.
+
+We also tested local 2.1.2 to 2.1.3 updates with the packaged code and isolated profiles. The Windows test interrupted a copy and the Linux test interrupted startup before acknowledgement. Both restored the previous installation and completed a retry with the test profiles intact. The harness supplied local archives and controlled the restart, so these checks cover recovery separately from public download discovery.
+
 # EveJS Launcher 2.1.2 validation
 
 We tested with isolated profiles and disposable worlds using Living Universe 261219.2, EveJS 261130.2 and EVE build 3724492. The Windows and Linux packages came from the same source. Only release validation notes and the source manifest changed afterward.

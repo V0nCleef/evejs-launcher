@@ -106,6 +106,43 @@ def _instant(t):
     return parsed,int(t[20:-1].ljust(9,"0"))
 
 
+def _init_image_matches(image, container):
+    """Only trust the exact image or its engine-selected platform manifest."""
+    iid = image["Id"]
+    label = container["Config"]["Labels"].get(_LABEL + "image")
+    if container["Image"] != iid:
+        return False
+    if label == iid:
+        return True
+
+    # With the containerd store, Compose can record a platform manifest
+    # while image inspect and container.Image both identify the parent index.
+    # The daemon records the actual child on the container independently of
+    # Compose's labels. Never accept arbitrary siblings, tags or prefixes.
+    index = image.get("Descriptor")
+    manifest = container.get("ImageManifestDescriptor")
+    if not isinstance(index, dict) or not isinstance(manifest, dict):
+        return False
+    platform = manifest.get("platform")
+    return (
+        index.get("digest") == iid
+        and index.get("mediaType") in (
+            "application/vnd.oci.image.index.v1+json",
+            "application/vnd.docker.distribution.manifest.list.v2+json",
+        )
+        and isinstance(label, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", label) is not None
+        and manifest.get("digest") == label
+        and manifest.get("mediaType") in (
+            "application/vnd.oci.image.manifest.v1+json",
+            "application/vnd.docker.distribution.manifest.v2+json",
+        )
+        and isinstance(platform, dict) and platform.get("os") == image["Os"] == "linux"
+        and isinstance(image.get("Architecture"), str) and image["Architecture"] != ""
+        and platform.get("architecture") == image["Architecture"]
+        and (platform.get("variant") or "") == (image.get("Variant") or "")
+    )
+
+
 class Gate:
     """One bounded operation. Never retain a prior approval across clicks."""
     def __init__(self,runner,target,*,image=None):
@@ -162,6 +199,7 @@ class Gate:
             if with_records:
                 _need(not any(s.startswith(ENV_KEY+"=") for s in init_env))
                 init_env.append(ENV_KEY+"="+CONTAINER_RECORDS)
+            image_config.update({k:obj.get(k) for k in ("Id", "Descriptor", "Os", "Architecture", "Variant")})
             image_config.update(Entrypoint=frozen["Entrypoint"],User=frozen.get("User"),
                                 WorkingDir=frozen.get("WorkingDir"),
                                 env_digest=sha256(json.dumps(sorted(init_env)).encode()).digest())
@@ -232,7 +270,7 @@ class Gate:
                 if (cfg.get("Entrypoint")==entry and obj.get("Path")==entry[0]
                         and obj.get("Args")==entry[1:]+["init"]
                         and cfg.get("Image")==project+":local"
-                        and labels.get(_LABEL+"image")==iid
+                        and _init_image_matches(image_config, obj)
                         and labels.get(_LABEL+"project.config_files") and _host_path(labels[_LABEL+"project.config_files"],file)
                         and cfg.get("User")==image_config.get("User")=="node"
                         and cfg.get("WorkingDir")==image_config.get("WorkingDir")=="/app"

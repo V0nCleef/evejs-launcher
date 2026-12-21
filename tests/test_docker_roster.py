@@ -66,6 +66,19 @@ def test_offline_lu_queries_keep_the_image_guards_without_starting_sandbox(tmp_p
     assert not (tmp_path / "config" / lu_docker_sandbox.RUNNING).exists()
 
 
+@pytest.mark.parametrize("state", ["exited", "running"])
+@pytest.mark.parametrize("metadata", ["unreadable", "newer"])
+def test_lu_details_never_fall_back_to_missing_config_editor(tmp_path, state, metadata):
+    source = _lu_export(tmp_path.resolve(), "sandbox", state)
+    (tmp_path / "package.json").write_text("{" if metadata == "unreadable" else '{"version":"261220.3"}')
+    assert source.get_character_detail(10) == {"balance": 42}
+    (args, _, _), = source.runner.calls
+    assert args[-4:] == ("node", "-e", DISPLAY_SCRIPT, "10")
+    assert ("--entrypoint" in args) == (state == "exited")
+    with pytest.raises(DataSourceError, match="read-only"):
+        source._command(10)
+
+
 @pytest.mark.parametrize("fault", ["connect-only", "pending", "entrypoint", "project", "override"])
 def test_offline_lu_queries_refuse_unknown_or_busy_projects(tmp_path, fault):
     source = _lu_export(tmp_path.resolve(), "sandbox")
