@@ -96,10 +96,7 @@ class ClientLaunchWorker(QObject):
         try:
             process = self._operation(self._request)
         except Exception as exc:  # noqa: BLE001 - OS/process failures vary
-            log.exception(
-                "Client launch worker failed for account %s",
-                self._request.username,
-            )
+            log.exception("Client launch failed. Check the last preparation step and the error below.")
             message = str(exc).strip() or type(exc).__name__
             self.failed.emit(
                 ClientLaunchFailure(

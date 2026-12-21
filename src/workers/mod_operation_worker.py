@@ -31,7 +31,7 @@ class ModOperationWorker(QObject):
     def run(self):
         operation_id = uuid.uuid4().hex
         started = time.monotonic()
-        log.info("Mod operation started operation_id=%s", operation_id)
+        log.debug("Mod operation started operation_id=%s", operation_id)
         try:
             result = ModOperationResult(self.token, True, self.operation())
         except RemovalReviewRequired as exc:
@@ -43,8 +43,9 @@ class ModOperationWorker(QObject):
                           operation_id, time.monotonic() - started)
             result = ModOperationResult(self.token, False, error=str(exc) or type(exc).__name__)
         else:
-            log.info("Mod operation completed operation_id=%s elapsed_seconds=%.3f",
-                     operation_id, time.monotonic() - started)
+            elapsed = time.monotonic() - started
+            write = log.info if elapsed >= 5 else log.debug
+            write("Mod operation completed operation_id=%s elapsed_seconds=%.3f", operation_id, elapsed)
         try:
             self.completed.emit(result)
         finally:

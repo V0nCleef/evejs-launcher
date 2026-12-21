@@ -2,6 +2,7 @@
 from dataclasses import replace
 import json
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,7 +13,7 @@ from src.core.mod_api_manifest import read_api_manifest
 from src.core.mod_contributions import ContributionConflict, ContributionStore, FileTarget, read_target
 from src.core.mod_lifecycle_lock import acquire_mod_lifecycle_lock
 from src.core.mod_manifest import ActivationKind, Mod
-from src.core.mod_settings import ModSettingsContext, ModSettingsSession, profile_identity
+from src.core.mod_settings import ModSettingsContext, ModSettingsSession, profile_identity, separate_settings_anchor
 from src.core.mod_settings_schema import SettingsFile
 
 
@@ -26,6 +27,9 @@ def make_mod(tmp_path, name="graphics", version="0.5.8", *, kind="client-package
         path.mkdir(parents=True, exist_ok=True)
     helper = folder / {"executable": "helper.exe", "node": "helper.js", "powershell": "helper.ps1"}[helper_runtime]
     helper.write_bytes(b"INERT FIXTURE: executed only through the test runner")
+    if os.name == "posix" and helper_runtime == "executable":
+        helper.write_bytes(b"#!/bin/sh\n# Inert test helper. The runner must intercept this.\nexit 1\n")
+        helper.chmod(0o700)
     declaration = {
         "schemaVersion": 3, "id": name, "displayName": name.title(), "version": version,
         "kind": kind, "activation": {"strategy": "client_package" if kind == "client-package" else "package"},
@@ -324,6 +328,11 @@ def test_host_held_client_lease_does_not_nest_the_same_lock(tmp_path):
 def test_powershell_uses_structured_file_arguments_without_a_command_string(tmp_path):
     descriptor, context = make_mod(tmp_path, helper_runtime="powershell")
     requests = []
+    if sys.platform == "linux":
+        with pytest.raises(runtime.ModApiRuntimeError, match="Windows PowerShell helper"):
+            runtime.run_mod_helper(descriptor, "prepare_profile", context, runner=helper_runner(requests=requests))
+        assert not requests
+        return
     runtime.run_mod_helper(descriptor, "prepare_profile", context, runner=helper_runner(requests=requests))
     command = requests[0][1]
     assert command[1:7] == ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]
@@ -377,10 +386,16 @@ def test_unselected_and_malformed_optional_rows_are_not_helper_dependencies(tmp_
     assert not (context.client_root / "_local").exists()
 
 
-def test_actual_eve_settings_use_the_same_localappdata_anchor_as_the_settings_form(tmp_path, monkeypatch):
+def test_actual_eve_settings_use_the_same_platform_anchor_as_the_settings_form(tmp_path, monkeypatch):
     descriptor, context = make_mod(tmp_path)
-    local = context.profile_settings_root.parents[3]
-    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    if sys.platform == "linux":
+        monkeypatch.delenv("LOCALAPPDATA", raising=False)
+        expected = context.profile_settings_root
+    else:
+        expected = context.profile_settings_root.parents[3]
+        monkeypatch.setenv("LOCALAPPDATA", str(expected))
+    local = separate_settings_anchor(context.profile_settings_root)
+    assert local == expected
     context = replace(context, profile_id=profile_identity(context.profile_root), profile_settings_storage_root=local)
     payload = json.loads(descriptor.manifest_path.read_bytes())
     payload["settings"]["files"][0].update(base="profile_settings")

@@ -515,6 +515,19 @@ def get_graceful_server_process_flags() -> dict[str, object]:
     }
 
 
+def start_lu_market_console(spawn, *args, **kwargs):
+    """Keep the Windows LU Market's private console responsive to Ctrl+C.
+
+    A detached updater can pass down the ignore-Ctrl+C bit. Creating a new
+    console alone doesn't clear it. Reset the inheritable flag before spawn,
+    serialized with console attachment, without removing registered handlers.
+    """
+    with _CONSOLE_SIGNAL_LOCK:
+        if not kernel32.SetConsoleCtrlHandler(None, False):
+            raise RuntimeError("Could not enable graceful Market shutdown. Close and reopen the launcher.")
+        return spawn(*args, **kwargs, **get_graceful_server_process_flags())
+
+
 def _console_process_ids() -> tuple[int, ...]:
     """Return process IDs attached to this process's current console."""
     capacity = 16

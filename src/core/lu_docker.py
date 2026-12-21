@@ -404,12 +404,15 @@ def _prepare_world(root, inputs, *, trading, progress):
         inspect_path(root, name)
     client = docker_client(inputs)
     from .lu_setup_pair import require_pair, generated_inputs
-    require_pair(root, client.path)
+    modern = require_pair(root, client.path)
     generated_inputs(root)
     runner = DockerCommandRunner()
     _require_local_docker(runner, root)
     project = _project(root)
     _check_volume_ownership(runner, root, project)
+    if modern and client.setup_root is None:
+        from .lu_windows_client import prepare_certificate_tools
+        prepare_certificate_tools(root, progress)
     _prepare_proton_ca(root, client)
     records.prepare_records(root, client, progress)
     path = _compose_file(root, client, trading)
@@ -476,11 +479,21 @@ def _responsive_settings(report, path, project, client, *, inputs=None, progress
     endpoints = report.config.endpoints
     if not probe_endpoint(endpoints.game, timeout=2) or not probe_http_health(endpoints.market, timeout=3) or not probe_http_health(endpoints.proxy, timeout=3):
         return None
-    if client.setup_root is None and inputs and inputs.reuse:
-        from .lu_reuse import enroll
-        enroll(path.parent, inputs, progress)
-    elif client.setup_root is None and (client.path.parent / COPY_MARKER).is_file():
-        trust_copied_client(client.path, path.parent / '_local/certs/xmpp-ca-cert.pem')
+    if client.setup_root is None:
+        from .lu_setup_pair import require_pair
+        if require_pair(path.parent, client.path):
+            from .lu_reuse import enroll
+            from .discovery import resolve_client_tq_path
+            selected = inputs and resolve_client_tq_path(inputs.client_path)
+            if not selected or not selected.samefile(client.path):
+                raise ValueError("The selected LU client changed. Verify its TQ folder before continuing.")
+            progress("Checking Windows trust and the selected LU client's certificate bundles…")
+            if inputs.reuse:
+                enroll(path.parent, inputs, progress)
+            else:
+                enroll(path.parent, inputs, progress, new_client=client.path)
+        elif (client.path.parent / COPY_MARKER).is_file():
+            trust_copied_client(client.path, path.parent / '_local/certs/xmpp-ca-cert.pem')
     return {
         "runtime_backend": "docker_compose",
         "docker_compose_file": str(path),

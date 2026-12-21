@@ -1195,17 +1195,16 @@ def test_perform_launch_observes_bounded_preparation_stages(
         lambda message, *args: messages.append(message % args),
     )
 
+    stages = []
+    monkeypatch.setattr(app_module.log, "debug", lambda message, *args: stages.append(message % args))
     app_module._perform_client_launch(request)
-
-    stages = [
-        message for message in messages if "Client launch stage=" in message
-    ]
-    assert stages == [
-        "Client launch stage=endpoints_waiting account=fixture-account",
-        "Client launch stage=endpoints_ready account=fixture-account",
-        "Client launch stage=profile_ready account=fixture-account",
-        "Client launch stage=settings_ready account=fixture-account",
-        "Client launch stage=certificate_and_spawn account=fixture-account",
+    assert not any("fixture-account" in message or "Client launch stage=" in message for message in messages)
+    assert [s for s in stages if "Client launch stage=" in s] == [
+        "Client launch stage=endpoints_waiting",
+        "Client launch stage=endpoints_ready",
+        "Client launch stage=profile_ready",
+        "Client launch stage=settings_ready",
+        "Client launch stage=certificate_and_spawn",
     ]
 
 

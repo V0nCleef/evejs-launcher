@@ -243,15 +243,18 @@ def _run_ui(
     app, handoff, linux_startup, headless, runtime_check, instance, *,
     window_factory, first_run_setup, window_ready, window_finished,
 ) -> int:
-    from src.utils.logger import setup_logger, _LOG_FILE
+    from src.utils.logger import setup_logger
     from src.constants import APP_VERSION
     from src import config
     # A staged Windows agent must not create a private settings directory.
     # Its existence controls first-start import on the next interactive boot.
     startup_log = None
     if handoff is None or config.CONFIG_DIR.is_dir():
-        startup_log = setup_logger(__name__)
-        startup_log.info("Launcher startup version=%s log_file=%s", APP_VERSION, _LOG_FILE)
+        startup_log = setup_logger(__name__, new_session=handoff is None)
+        if handoff is None:
+            startup_log.info("Launcher startup version=%s platform=%s", APP_VERSION, sys.platform)
+        else:
+            startup_log.info("Launcher update handoff version=%s", APP_VERSION)
 
     # Select the persisted UI language before constructing the setup wizard or
     # standalone updater. MainWindow also applies this setting defensively, but

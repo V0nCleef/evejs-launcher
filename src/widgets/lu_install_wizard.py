@@ -3,8 +3,11 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-import threading
 import os
+import threading
+import time
+
+from src.utils import diagnostics
 from .lu_sandbox_flow import setup_pages, translate_pages, line
 from .lu_package_trust import confirm_package
 
@@ -91,6 +94,7 @@ class _DownloadThread(QThread):
         self.client_artifact = artifact
 
     def run(self):
+        started = time.monotonic()
         try:
             if HELD:
                 refuse_setup()
@@ -121,8 +125,11 @@ class _DownloadThread(QThread):
                 finally:
                     if self.artifact is not None:
                         self.artifact = self.artifact.with_prepared_files((NATIVE_CLIENT_CONFIG, STATIC_RECEIPT))
+            diagnostics.record(self.backend, "download", started)
             self.result_ready.emit((result, ''))
         except Exception as error:
+            if not self.cancel.is_set():
+                diagnostics.record(self.backend, "download", started, error)
             detail = str(error)[:500]
             if self.client_artifact is not None and self.artifact is None:
                 try:
@@ -140,11 +147,14 @@ class _SetupActionThread(QThread):
     def __init__(self, action, target, code, parent):
         super().__init__(parent)
         self.action, self.target, self.code = action, target, code
+        self.backend = parent.backend
         self.inputs = parent.inputs
         self.skip_firewall = parent.setup_page.skip_firewall.isChecked()
         self.trading = parent.setup_page.trading.isChecked()
 
     def run(self):
+        started = time.monotonic()
+        action = "start" if self.action == "start" else "setup"
         try:
             if HELD:
                 refuse_setup()
@@ -168,8 +178,10 @@ class _SetupActionThread(QThread):
                     from src.core.lu_reuse import enroll
                     enroll(self.target, self.inputs, self.progress.emit)
                 result = {'code': self.code, 'message': message}
+            diagnostics.record(self.backend, action, started, self.code or None)
             self.result_ready.emit((result, ''))
         except Exception as error:
+            diagnostics.record(self.backend, action, started, error)
             self.result_ready.emit((None, str(error)[:500]))
 
 
@@ -183,6 +195,7 @@ class _PrerequisiteThread(QThread):
         self.server = parent.destination_page.path_edit.text().strip()
 
     def run(self):
+        started = time.monotonic()
         try:
             if not self.server:
                 raise ValueError("Choose a new folder for the Living Universe server.")
@@ -209,6 +222,8 @@ class _PrerequisiteThread(QThread):
             result = SetupCheck(False, str(error)[:500])
         except Exception:
             result = SetupCheck(False, 'Could not check the selected release and client files.')
+        if not result.ok and self.existing.client_path and self.server:
+            diagnostics.record(self.backend, "check", started, result.message)
         self.result_ready.emit(result)
 
 
@@ -427,9 +442,10 @@ class DestinationPage(QWizardPage):
                 "and OpenSSL. The launcher prepares the client. Docker builds the server image."
                 if IS_LINUX else
                 "Start Docker in Linux container mode with Compose. Use EVE build 3724492. "
-                "Setup needs Node.js 26.13.1+ (26.x) and 64-bit Python 3.10+ to export the client records.",
+                "Setup needs Node.js 26.13.1+ (26.x) with npm for certificate checks and 64-bit Python 3.10+ for client records.",
             )
-            set_translatable_text(self.acknowledged, "I’m ready to create a new Docker project for this world.")
+            set_translatable_text(self.acknowledged, "I’m ready to create a new Docker project for this world."
+                                  if IS_LINUX else "Create this Docker project and add its local certificate to my Windows account and LU client.")
         else:
             set_translatable_text(self.backend_help, "Requires Node.js 26.13.1 or later in the 26.x series and your own EVE client (build 3724492).")
             set_translatable_text(self.acknowledged, "I’ll read the setup console prompts before approving changes.")
@@ -677,11 +693,15 @@ class AuthorSetupPage(QWizardPage):
             set_translatable_text(self.instructions, "Close Game, Market and EVE clients. Setup installs server dependencies, builds LU Market and creates new databases. This can take several minutes.")
         if self.owner.inputs.reuse and self.owner.backend == "native":
             self.instructions.setText("Reuse the selected LU client. Setup installs server files and adds this world's local certificate to Windows and the client. A temporary client copy needs about 400 MiB. Close all EVE clients first.")
+        if docker and not IS_LINUX:
+            self.instructions.setText("Close all EVE clients. Setup uses npm for certificate tools, starts Docker and adds this world's local certificate to your Windows account and selected LU client. Allow 450 MiB for a temporary client copy.")
         self.skip_firewall.setVisible(self.owner.backend == "native" and not self.owner.inputs.reuse)
         self.log_button.setVisible(self.owner.backend == "native")
         self.trading.setVisible(docker)
         self.trading.setEnabled(docker and not (self.owner.target / COMPOSE_NAME).exists())
         set_translatable_text(self.start_button, "Set up LU Docker" if docker else "Run LU Native setup")
+        if docker and not IS_LINUX:
+            set_translatable_text(self.start_button, "Set up LU Docker and trust its local certificate")
         if self.owner.download:
             self.details.setText('Folder: ' + str(self.owner.target) + '\nLU commit: ' + self.owner.download.commit)
 

@@ -415,9 +415,9 @@ def _perform_client_launch(request: ClientLaunchRequest) -> LaunchedProcess:
     if IS_LINUX:
         from .core.linux_client import perform_linux_client_launch
         return perform_linux_client_launch(request)
-    log.info("Client launch stage=endpoints_waiting account=%s", request.username)
+    log.debug("Client launch stage=endpoints_waiting")
     wait_for_client_endpoints(request.launch_context)
-    log.info("Client launch stage=endpoints_ready account=%s", request.username)
+    log.debug("Client launch stage=endpoints_ready")
 
     if request.client_settings_mode == "shared" or request.previous_profiles_root is not None:
         from .core.platform import serialize_evejs_client_trust_and_spawn
@@ -465,7 +465,7 @@ def _prepare_and_spawn_client(request: ClientLaunchRequest) -> LaunchedProcess:
     profile_path = profile_dir / "tq"
     if not profile_path.exists():
         raise FileNotFoundError("Profile junction not found.")
-    log.info("Client launch stage=profile_ready account=%s", request.username)
+    log.debug("Client launch stage=profile_ready")
 
     # Refresh the account and endpoint settings immediately before every spawn.
     shared_settings = None
@@ -502,7 +502,7 @@ def _prepare_and_spawn_client(request: ClientLaunchRequest) -> LaunchedProcess:
             **settings_options,
             **({"write_preferences": False} if shared else {}),
         )
-    log.info("Client launch stage=settings_ready account=%s", request.username)
+    log.debug("Client launch stage=settings_ready")
     auto_login = None
     server_password_bypass_verified = False
     # A blank character name is the explicit account-only creation route.
@@ -562,10 +562,9 @@ def _prepare_and_spawn_client(request: ClientLaunchRequest) -> LaunchedProcess:
                     capability.reason,
                 )
     log.info(
-        "Client auto-login state requested=%s candidate=%s account=%s",
+        "Client ready for certificate check. auto_login_requested=%s auto_login_available=%s",
         request.auto_login_enabled,
         auto_login is not None,
-        request.username,
     )
 
     def pre_spawn_check() -> None:
@@ -578,10 +577,7 @@ def _prepare_and_spawn_client(request: ClientLaunchRequest) -> LaunchedProcess:
                 request.launch_context,
             )
 
-    log.info(
-        "Client launch stage=certificate_and_spawn account=%s",
-        request.username,
-    )
+    log.debug("Client launch stage=certificate_and_spawn")
     return launch_client(
         evejs_root=request.evejs_root,
         profile_tq_path=profile_path,

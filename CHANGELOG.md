@@ -2,6 +2,16 @@
 
 ## Changelog
 
+## v2.1.5 · Market shutdown, certificate setup and clearer diagnostics
+
+- Windows Native can now shut down newly started Living Universe Markets even when the launcher inherited a setting that ignores Ctrl+C. If Market stays open, the launcher reports that it is still running and keeps its process handle.
+- After a Living Universe shutdown, the launcher retries the Docker engine identity check once if Docker takes too long to answer. All world and storage checks still apply.
+- On Linux, Mod Settings now uses the same per-account Proton settings folder as client launch. Opening those settings no longer depends on a Windows environment variable.
+- Each launch starts a fresh launcher.log. The launcher keeps the current log and four previous sessions. Routine mod checks and client preparation produce fewer messages.
+- Living Universe setup and update failures now include the operation, backend, elapsed time and a suggested next step. A backup lease failure is identified separately from a timeout. LU still controls the backup and its database locks.
+- In Settings under Updates, choose **Export diagnostic logs** to save this session’s warning and error counts plus a JSON summary of LU setup, update and client certificate events. It excludes names, paths and raw logs. Nothing is uploaded.
+- New Windows Docker worlds check trust for the selected LU client and Windows account. Setup explains the change and lets Windows show its certificate prompt. Play only checks trust. If an existing installation lacks trust, the launch error identifies the TQ folder to select in StartClientSetup.
+
 ## v2.1.4 · Switching away from an unavailable Docker setup
 
 - Fixed a loop where **Switch playthrough** and **Install Living Universe** kept waiting for a confirmed stop when the selected Docker folder existed but Compose could not read the project.

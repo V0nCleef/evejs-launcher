@@ -16,7 +16,9 @@ from src.widgets import lu_install_wizard as wizard
 
 def test_wizard_fresh_destination_is_scoped_to_new_docker(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(wizard, "IS_LINUX", False)
-    w = wizard.LUInstallWizard()
+    # This test emulates Windows even on Linux. Avoid an asynchronous auto-check
+    # that could finish after the platform override is restored.
+    w = wizard.LUInstallWizard(paused=True)
     try:
         p = w.destination_page
         assert p.extracted_panel.isHidden()

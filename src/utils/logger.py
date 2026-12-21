@@ -10,12 +10,13 @@ from pathlib import Path
 
 from ..constants import APP_NAME
 from ..core.host import state_directory
+from .diagnostics import count_problem
 
 _LOG_DIR = state_directory() / "logs"
 _LOG_FILE = _LOG_DIR / "launcher.log"
 
-_MAX_BYTES = 5 * 1024 * 1024  # 5 MB
-_BACKUP_COUNT = 3
+_MAX_BYTES = 5 * 1024 * 1024
+_BACKUP_COUNT = 4  # Current startup plus four previous launches.
 
 _FORMAT = "%(asctime)s | %(levelname)-8s | %(module)s | %(message)s"
 _DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -29,6 +30,27 @@ _SECRET_PATTERNS = (
 )
 
 
+class _SessionLog(RotatingFileHandler):
+    """Only a new launcher session may consume a history slot."""
+
+    def emit(self, record):
+        count_problem(record)
+        super().emit(record)
+
+    def shouldRollover(self, record):
+        # A runaway session keeps its latest half instead of evicting older launches.
+        if self.stream and self.stream.tell() >= self.maxBytes:
+            with open(self.baseFilename, "rb") as source:
+                source.seek(-self.maxBytes // 2, os.SEEK_END)
+                source.readline()
+                tail = source.read()
+            self.stream.seek(0)
+            self.stream.truncate()
+            self.stream.write("Earlier entries trimmed to limit session size.\n")
+            self.stream.write(tail.decode("utf-8", errors="replace").replace("\r\n", "\n"))
+        return False
+
+
 class _DiagnosticFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         # Format the exception too before redacting; exception messages can
@@ -39,7 +61,7 @@ class _DiagnosticFormatter(logging.Formatter):
         return text
 
 
-def setup_logger(name: str) -> logging.Logger:
+def setup_logger(name: str, *, new_session=False) -> logging.Logger:
     """Return a logger that uses the shared rotating root handler.
 
     The log lives under the current edition’s state directory.
@@ -57,7 +79,7 @@ def setup_logger(name: str) -> logging.Logger:
         )
         if not found:
             try:
-                handler = RotatingFileHandler(
+                handler = _SessionLog(
                     _LOG_FILE, maxBytes=_MAX_BYTES, backupCount=_BACKUP_COUNT,
                     encoding="utf-8",
                 )
@@ -78,6 +100,22 @@ def setup_logger(name: str) -> logging.Logger:
                     if getattr(old, "_evejs_waiting_for_log", False):
                         root.removeHandler(old)
                         old.close()
+        if new_session:
+            for handler in root.handlers:
+                if (not getattr(handler, "_evejs_launcher_log", False)
+                        or os.path.normcase(handler.baseFilename) != target
+                        or getattr(handler, "_session_started", False)):
+                    continue
+                handler.acquire()
+                try:
+                    handler._session_started = True
+                    if _LOG_FILE.stat().st_size:
+                        handler.doRollover()
+                except OSError:
+                    # Locked archives must never block startup. Reopen lazily on emit.
+                    pass
+                finally:
+                    handler.release()
         root.setLevel(logging.INFO)
     logger = logging.getLogger(name)
     logger.setLevel(logging.INFO)

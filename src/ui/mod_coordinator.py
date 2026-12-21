@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -21,7 +20,7 @@ from src.core.mod_inventory import ModInventory, load_mod_inventory, folder_key
 from src.core.mod_updater_preservation import load_inventory_with_updater_protection
 from src.core.mod_operations import ModOperationContext, change_mod_state, remove_local_mod, run_public_action
 from src.core.mod_manifest import ActivationKind
-from src.core.mod_settings import ModSettingsContext, ModSettingsSession, profile_identity
+from src.core.mod_settings import ModSettingsContext, ModSettingsSession, profile_identity, separate_settings_anchor
 from src.core.mod_settings_schema import parse_settings_schema
 from src.core.platform import get_eve_settings_path
 from src.core.profiles import PROFILES_ROOT
@@ -998,7 +997,7 @@ class ModCoordinator(QObject):
                         settings_anchor = settings_root
                     else:
                         settings_root = get_eve_settings_path(str(profile_root / "tq"))
-                        settings_anchor = Path(os.environ["LOCALAPPDATA"])
+                        settings_anchor = separate_settings_anchor(settings_root)
                 scope_label = format_ui_phrase("Profile: {profile}", profile=username)
             cfg = self.window._cfg
             def current_target():

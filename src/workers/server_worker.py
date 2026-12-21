@@ -802,7 +802,17 @@ class ServiceStopWorker(QObject):
                 while (code := proc.poll()) is None:
                     remaining = deadline - self._clock()
                     if remaining <= 0:
-                        return False, "Market is still shutting down. Wait for it to finish before restarting."
+                        import logging
+                        logging.getLogger(__name__).warning(
+                            "Windows Native Market did not exit after Ctrl+C. "
+                            "pid=%s timeout_seconds=%s action=keep_running",
+                            getattr(proc, "pid", None), self._market_graceful_timeout_sec,
+                        )
+                        return False, (
+                            "Market did not exit after the shutdown request. It is still running. "
+                            "Do not start a second Market or change the database files. "
+                            "Check Market Console and the launcher log."
+                        )
                     self._sleep(min(self._poll_interval_sec, remaining))
         except Exception as exc:  # Process adapters report errors through the worker result.
             return False, f"Could not verify Market shutdown: {exc}"

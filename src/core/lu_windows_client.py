@@ -1,8 +1,13 @@
 """Prepare an extracted Windows EVE client for a new managed LU Docker world."""
 from dataclasses import dataclass, replace
+import json
+import os
 from pathlib import Path
+import re
 import shutil
+import subprocess
 import sys
+import tempfile
 
 from . import client_copy
 from .discovery import resolve_client_tq_path
@@ -11,6 +16,56 @@ from .lu_inputs import check_install_inputs
 from .lu_installation import _cancelled
 from .lu_setup_pair import BUILD, generated_inputs, require_pair
 from .public_context import check_destination, check_location
+
+
+def prepare_certificate_tools(root, progress):
+    """The host PowerShell gate needs node-forge even when Node runs in Docker."""
+    from .living_universe import inspect_path
+    from .lu_installation import _publish_new, _stage_identity, setup_environment
+
+    node = shutil.which("node")
+    if not node:
+        raise ValueError("Install Node.js 26.13.1 or later in the 26.x series with npm for Windows certificate setup.")
+    env = setup_environment(root)
+    target = root / "node_modules"
+    if not os.path.lexists(target):
+        cli = Path(node).parent / "node_modules/npm/bin/npm-cli.js"
+        if not cli.is_file():
+            raise ValueError("Install npm alongside Node.js for Windows certificate setup.")
+        lock = json.loads(inspect_path(root, "package-lock.json").read_text("utf-8-sig"))
+        package = lock.get("packages", {}).get("node_modules/node-forge", {})
+        version = package.get("version", "")
+        integrity = package.get("integrity", "")
+        url = f"https://registry.npmjs.org/node-forge/-/node-forge-{version}.tgz"
+        if (not re.fullmatch(r"\d+\.\d+\.\d+", version) or package.get("resolved") != url
+                or not re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", integrity)):
+            raise ValueError("The LU release is missing a verified node-forge dependency for Windows certificates.")
+        progress("Preparing the Windows certificate tool from the LU package lock…")
+        # Install only the locked dependency. npm ci may remove node_modules,
+        # so use an empty private folder and publish only to an absent target.
+        with tempfile.TemporaryDirectory(dir=root, prefix=".lu-cert-") as directory:
+            stage = Path(directory)
+            manifest = {"name": "lu-cert", "version": "1.0.0", "dependencies": {"node-forge": version}}
+            packages = {"": manifest, "node_modules/node-forge": {
+                "version": version, "resolved": url, "integrity": integrity}}
+            (stage / "package.json").write_text(json.dumps(manifest), "utf-8")
+            (stage / "package-lock.json").write_text(json.dumps({"lockfileVersion": 3, "packages": packages}), "utf-8")
+            _certificate_command([node, str(cli), "ci", "--ignore-scripts", "--no-audit", "--no-fund",
+                                  "--prefer-offline", "--no-bin-links"], stage, env)
+            source = stage / "node_modules"
+            inspect_path(source, "node-forge/package.json")
+            _publish_new(source, target, _stage_identity(source))
+    inspect_path(root, "node_modules/node-forge/package.json")
+    _certificate_command([node, "-e", "require('./node_modules/node-forge')"], root, env)
+
+
+def _certificate_command(command, folder, env):
+    try:
+        subprocess.run(command, cwd=folder, env=env, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
+                       check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError("Windows certificate tools could not load node-forge. Check Node.js, npm and package access.") from error
 
 
 @dataclass(frozen=True)

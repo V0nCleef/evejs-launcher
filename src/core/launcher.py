@@ -474,7 +474,14 @@ def launch_client(
             stock_proxy_port = stock_client_proxy_port(effective_proxy, effective_context.game_host)
             validate_stock_client_files(certificate_client_path)
             check_stock_firewall(root, certificate_client_path)
-            check_stock_certificate(root, certificate_client_path)
+            from ..utils import diagnostics
+            started = time.monotonic()
+            try:
+                check_stock_certificate(root, certificate_client_path)
+            except (OSError, RuntimeError, ValueError) as error:
+                diagnostics.record("docker" if effective_context.target_identity is not None else "native",
+                                   "certificate", started, error)
+                raise
 
         mods = scan_mods(evejs_root)
         # Installed graphics belong to the physical client. Server/package
@@ -551,10 +558,7 @@ def launch_client(
             # structural prevents future credentials from leaking into logs.
             log.info(
                 "Starting EVE with verified local auto-login "
-                "(account=%s character_id=%s "
-                "switches=%s)",
-                auto_login.username,
-                auto_login.character_id,
+                "(switches=%s)",
                 "noconsole,login,autoSelectCharacter" if auto_login.character_id is not None
                 else "noconsole,login",
             )

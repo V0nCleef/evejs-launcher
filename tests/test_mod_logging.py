@@ -31,6 +31,35 @@ def log_file(tmp_path, monkeypatch):
         item.propagate = propagate
 
 
+def test_five_launches_total_and_no_rotation_by_other_loggers(log_file):
+    root = logging.getLogger()
+    for session in range(1, 8):
+        for handler in list(root.handlers):
+            if getattr(handler, "baseFilename", None) == str(log_file):
+                root.removeHandler(handler)
+                handler.close()
+        entry = launcher_logging.setup_logger("logging-support-test", new_session=True)
+        entry.info("Session %s", session)
+        launcher_logging.setup_logger("other")
+        launcher_logging.setup_logger("logging-support-test", new_session=True).info("Still here")
+    assert len(list(log_file.parent.iterdir())) == 5
+    for i in range(5):
+        path = log_file if not i else log_file.with_name(f"launcher.log.{i}")
+        lines = path.read_text("utf-8").splitlines()
+        assert len(lines) == 2 and lines[0].endswith(f"Session {7-i}") and lines[1].endswith("Still here")
+
+
+def test_long_session_trims_itself_without_evicting_previous_runs(log_file):
+    entry = launcher_logging.setup_logger("logging-support-test", new_session=True)
+    handler = next(h for h in logging.getLogger().handlers if getattr(h, "baseFilename", None) == str(log_file))
+    handler.maxBytes = 512
+    for i in range(100):
+        entry.info("Example Ü %s", i)
+    text = log_file.read_text("utf-8")
+    assert "trimmed" in text and "Example Ü 99" in text and "Example Ü 0" not in text
+    assert not log_file.with_name("launcher.log.1").exists()
+
+
 def test_worker_failure_is_written_without_successful_mod_activation(log_file, qapp):
     def failing():
         raise RuntimeError("DLSS5 preparation timed out")
@@ -40,16 +69,21 @@ def test_worker_failure_is_written_without_successful_mod_activation(log_file, q
     worker.completed.connect(results.append)
     worker.run()
     text = log_file.read_text(encoding="utf-8")
-    assert "Mod operation started" in text
+    assert "Mod operation started" not in text
     assert "Mod operation failed" in text
     assert "DLSS5 preparation timed out" in text
     assert "Traceback" in text and "elapsed_seconds=" in text
     assert len(results) == 1 and not results[0].success
 
 
-def test_worker_success_is_logged_once_after_repeated_logger_setup(log_file, qapp):
+def test_fast_success_is_quiet_but_slow_success_is_recorded(log_file, qapp, monkeypatch):
     launcher_logging.setup_logger("logging-support-test")
     worker = ModOperationWorker(object(), lambda: "done")
+    worker.run()
+    assert "Mod operation completed" not in log_file.read_text(encoding="utf-8")
+    from types import SimpleNamespace
+    monkeypatch.setattr("src.workers.mod_operation_worker.time",
+                        SimpleNamespace(monotonic=iter([10., 17.]).__next__))
     worker.run()
     text = log_file.read_text(encoding="utf-8")
     assert text.count("Mod operation completed") == 1

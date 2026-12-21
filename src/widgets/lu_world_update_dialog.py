@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from functools import partial
+import time
 from pathlib import Path
 
 from PyQt6.QtCore import QThread, Qt, pyqtSignal
@@ -10,6 +11,7 @@ from PyQt6.QtWidgets import (
 )
 
 from src.core.host import IS_LINUX
+from src.utils import diagnostics
 from src.core.lu_review_workspace import ReviewWorkspace
 from src.core.lu_world_update import TOOL, read_world_version, recovery_pending
 from src.core.lu_release_archive import download_lu_release, latest_lu_offer
@@ -27,16 +29,25 @@ class _UpdateWorker(QThread):
     def __init__(self, operation, parent):
         super().__init__(parent)
         self.operation = operation
+        self.backend = parent.BACKEND
+        self.action = parent.action or "status"
         self.result = None
         self.error = None
 
     def run(self):
+        self.started_at = time.monotonic()
         try:
             self.result = self.operation(self.progress.emit)
         except (OSError, ValueError) as error:
             self.error = str(error)
+            diagnostics.record(self.backend, self.action, self.started_at, error)
         except Exception as error:
             self.error = f"The LU operation stopped ({type(error).__name__}): {error}"
+            diagnostics.record(self.backend, self.action, self.started_at, error)
+        else:
+            # Docker still has to activate the verified result on the UI thread.
+            if self.backend != "Docker" or self.action not in {"apply", "resume", "rollback", "return"}:
+                diagnostics.record(self.backend, self.action, self.started_at)
 
 
 class LUWorldUpdateDialog(QDialog):
@@ -289,6 +300,7 @@ class LUWorldUpdateDialog(QDialog):
         self._status_error = ""
         self._checking_status = True
         self.worker = _UpdateWorker(lambda _progress: self.updater.status(), self)
+        self.worker.action = "status"
         self.worker.finished.connect(self._status_finished)
         self._render()
         self.worker.start()
@@ -578,7 +590,8 @@ class LUWorldUpdateDialog(QDialog):
             self.details.setPlainText(recovery_detail(worker.error))
             self.details_button.setChecked(True)
             self._toggle_details(True)
-            self._show_status("The LU operation stopped. See the details below.")
+            self._show_status(diagnostics.LEASE_HELP if diagnostics.reason(worker.error)[0] == "backup_lease_expired"
+                              else "The LU operation stopped. See the details below.")
         elif action == "review":
             self._result = "ready"
             self.plan = worker.result
@@ -819,6 +832,7 @@ class LUDockerUpdateDialog(LUWorldUpdateDialog):
                     worker.result += "\n\n" + notice
                     self.details_button.setChecked(True)
                     self._toggle_details(True)
+            diagnostics.record(self.BACKEND, self.action, worker.started_at, worker.error)
         super()._finished()
 
     def reject(self):

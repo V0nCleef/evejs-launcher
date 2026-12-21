@@ -570,6 +570,13 @@ class SettingsPage(QWidget):
         changelog_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         changelog_btn.clicked.connect(self._open_changelog)
         updates_form.addRow("", changelog_btn)
+        self.export_diagnostics_btn = QPushButton("Export diagnostic logs…")
+        self.export_diagnostics_btn.setProperty("class", "ghost")
+        self.export_diagnostics_btn.setToolTip(
+            "Save warning and error counts plus this session’s LU setup, update and certificate events without names, paths or raw logs."
+        )
+        self.export_diagnostics_btn.clicked.connect(self._export_diagnostics)
+        updates_form.addRow("", self.export_diagnostics_btn)
 
         root.addWidget(updates_box)
 
@@ -2057,6 +2064,23 @@ class SettingsPage(QWidget):
                 f"Failed — {now}",
             )
             self.last_checked_label.setStyleSheet(f"color: {COLORS['red']}; font-size: 13px;")
+
+    def _export_diagnostics(self) -> None:
+        from src.utils.diagnostics import export_session
+        name, _ = QFileDialog.getSaveFileName(
+            self, "Export current session diagnostics",
+            datetime.now().strftime("EveJS-diagnostics-%Y%m%d-%H%M%S.json"), "JSON (*.json)")
+        if not name:
+            return
+        try:
+            export_session(Path(name), self.runtime_backend_combo.currentData())
+        except FileExistsError:
+            QMessageBox.warning(self, "Diagnostics", "Choose a new file name. Existing files are kept.")
+        except OSError:
+            QMessageBox.warning(self, "Diagnostics", "Could not save diagnostics. Check folder access and free space.")
+        else:
+            QMessageBox.information(self, "Diagnostics", "Saved this session’s warning and error counts plus LU setup, update and certificate events. "
+                                    "No raw logs, names or paths are included. Nothing was uploaded.")
 
     def _open_changelog(self) -> None:
         """Open CHANGELOG.md in the default text editor."""

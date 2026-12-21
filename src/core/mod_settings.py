@@ -29,6 +29,12 @@ def profile_identity(profile_root: Path) -> str:
     return os.path.normcase(str(profile_root.resolve(strict=False)))
 
 
+def separate_settings_anchor(settings: Path) -> Path:
+    """Match the helper's storage boundary for an individual account."""
+    from .host import IS_LINUX
+    return settings if IS_LINUX else Path(os.environ["LOCALAPPDATA"])
+
+
 @dataclass(frozen=True)
 class ModSettingsContext:
     evejs_root: Path

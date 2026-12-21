@@ -14,6 +14,29 @@ from src.workers.server_worker import ServiceStopWorker
 from test_lu_install_recovery import contents, make_pair
 
 
+@pytest.mark.parametrize("scenario", ["slow", "unavailable", "failed"])
+def test_docker_identity_retry_is_bounded_and_read_only(tmp_path, scenario):
+    from src.core.lu_stopped_volume import Gate, Refused
+    from src.core.runtime.docker_cli import DockerCommandError, DockerCommandResult
+    error = DockerCommandError("info", DockerCommandResult(
+        ("docker", "info"), 1, "", "private", False, scenario != "failed"))
+    runner = Mock()
+    runner.run_parsed.side_effect = [error, error if scenario == "unavailable" else "linux|other"]
+    operation = Gate(runner, SimpleNamespace(project_directory=tmp_path))
+    operation._time()
+    if scenario == "slow":
+        assert operation._engine_identity() == "linux|other"
+    elif scenario == "unavailable":
+        with pytest.raises(Refused, match="Docker did not respond"):
+            operation._engine_identity()
+    else:
+        with pytest.raises(DockerCommandError):
+            operation._engine_identity()
+    calls = runner.run_parsed.call_args_list
+    assert [c.kwargs["timeout"] for c in calls] == ([7] if scenario == "failed" else [7, 18])
+    assert all(c.args[0][0] == "info" for c in calls)
+
+
 @pytest.mark.parametrize("scenario", ["market-only", "clean", "timeout", "force-failed"])
 def test_lu_market_stop_waits_for_requested_game_exit(monkeypatch, scenario):
     game = SimpleNamespace(code=None)

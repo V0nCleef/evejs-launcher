@@ -12,7 +12,7 @@ from . import lu_docker_sandbox as sandbox
 from .lu_archive_review import _identity, _object, _read
 from .lu_docker import COMPOSE_NAME, DATA_ROOT
 from .lu_docker_records import CONTAINER_RECORDS, ENV_KEY, RECORDS
-from .runtime.docker_cli import local_docker_endpoint, pin_docker_runner
+from .runtime.docker_cli import DockerCommandError, local_docker_endpoint, pin_docker_runner
 
 from .lu_volume_reader import SOURCE
 import base64
@@ -170,6 +170,20 @@ class Gate:
     def _parse(self,args,parser):
         return self.runner.run_parsed(args,cwd=self.root,parser=parser,timeout=self._timeout())
 
+    def _engine_identity(self):
+        # A busy engine can briefly stall just after the world flush. Only
+        # repeat this read. Never retry a mutation or reuse an earlier ID.
+        args = ("info", "--format", "{{.OSType}}|{{.ID}}")
+        for limit in (7, 18):
+            try:
+                return self.runner.run_parsed(args, cwd=self.root, parser=str.strip,
+                                              timeout=self._timeout(limit))
+            except DockerCommandError as error:
+                if not error.result.timed_out:
+                    raise
+        raise Refused("Docker did not respond while checking the LU world. "
+                      "Wait for Docker to finish starting or stopping, then try again.")
+
     def _inventory(self):
         from .lu_docker_update import _existing_world
         world=_existing_world(self.root)
@@ -180,7 +194,7 @@ class Gate:
         services=_object(doc)["services"]
         expected_entry=services["server"].get("entrypoint")
         with_records=services["init"].get("environment",{}).get(ENV_KEY)==CONTAINER_RECORDS
-        engine=self._parse(("info","--format","{{.OSType}}|{{.ID}}"),str.strip)
+        engine=self._engine_identity()
         _need(re.fullmatch(r"linux\|[A-Za-z0-9:-]{12,128}",engine))
 
         def volume(raw):

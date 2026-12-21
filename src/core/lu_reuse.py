@@ -1,4 +1,4 @@
-"""Enroll a second Windows LU world without rerunning client patches on the shared tq."""
+"""Enroll a copied or shared Windows LU client without rerunning client patches."""
 import os
 from pathlib import Path
 
@@ -56,7 +56,7 @@ def extend_bundles(client, pem, verify):
         raise
 
 
-def enroll(root, inputs, progress):
+def enroll(root, inputs, progress, *, new_client=None):
     from .mod_lifecycle_lock import acquire_mod_lifecycle_lock
     from .platform_win import serialize_evejs_client_trust_and_spawn
     from .overview_patch import is_eve_client_running
@@ -70,6 +70,13 @@ def enroll(root, inputs, progress):
 
     client = resolve_client_tq_path(inputs.client_path)
     choice = inputs.reuse
+    if new_client is not None:
+        from .edition_clients import SuppliedLUClient
+        require(choice is None and client and client.samefile(new_client),
+                "The selected Windows client changed before certificate setup.")
+        # Keep inputs.reuse unset so require_separate_client still rejects
+        # every existing world. Never infer a previous server from this TQ.
+        choice = SuppliedLUClient(str(new_client))
     require(choice and client)
     verify_managed(root, for_setup=True)
     require(require_pair(root, client))
@@ -95,8 +102,11 @@ def enroll(root, inputs, progress):
         try:
             probe = create_client_copy(CopySource(choice.name, client), scratch, for_lu=True,
                                        progress=progress, on_created=artifacts.append)
+            progress("Check the Windows certificate prompt for this Living Universe installation.")
             result = _run_stock_check(root, 'Install-EvEJSCerts.ps1', '-ClientPath', str(probe))
-            require(result.returncode == 0, "Windows certificate setup failed. The shared tq was left alone.")
+            require(result.returncode == 0, "Windows did not finish certificate setup. "
+                    "Retry from your signed-in desktop and review the certificate prompt. "
+                    "The selected TQ was left alone.")
             check_stock_certificate(root, probe)
             require(_read(cert).strip() == pem and not is_eve_client_running())
             def verify():

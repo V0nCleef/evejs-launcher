@@ -13,6 +13,41 @@ import pytest
 from src.core import platform_win
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_lu_market_resets_inherited_ctrl_c_ignore_before_start(monkeypatch, enabled):
+    seen = []
+
+    def control(handler, ignore):
+        seen.append((handler, ignore))
+        return enabled
+
+    def spawn(*args, **kwargs):
+        assert seen == [(None, False)]
+        assert kwargs["creationflags"] == subprocess.CREATE_NEW_CONSOLE
+        seen.append(args)
+        return "started"
+
+    monkeypatch.setattr(platform_win.kernel32, "SetConsoleCtrlHandler", control)
+    if enabled:
+        assert platform_win.start_lu_market_console(spawn, "market") == "started"
+        assert seen[-1] == ("market",)
+    else:
+        with pytest.raises(RuntimeError, match="graceful Market shutdown"):
+            platform_win.start_lu_market_console(spawn, "market")
+        assert seen == [(None, False)]
+
+
+def test_lu_market_signal_success_is_not_exit_confirmation(monkeypatch, caplog):
+    from types import SimpleNamespace
+    from src.workers.server_worker import ServiceStopWorker
+    market = SimpleNamespace(pid=713, lu_market_console=Path("market-server.exe"), poll=lambda: None)
+    monkeypatch.setattr(platform_win, "request_lu_market_shutdown", lambda process: process is market)
+    worker = ServiceStopWorker(None, market, market_graceful_timeout_sec=0)
+    stopped, message = worker._stop_market()
+    assert not stopped and "still running" in message
+    assert "pid=713" in caplog.text
+
+
 def _dword_value(value: object) -> int:
     return int(getattr(value, "value", value))
 

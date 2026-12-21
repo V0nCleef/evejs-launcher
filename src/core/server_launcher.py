@@ -1074,14 +1074,12 @@ def start_market_server(evejs_root: str) -> subprocess.Popen:
         f"Market start attempt: {subprocess.list2cmdline(cmd)}"
     )
     try:
-        proc = _popen_with_console_log(
-            cmd,
-            console,
-            cwd=str(market_dir),
-            env=env,
-            stdin=subprocess.DEVNULL,
-            **(get_graceful_server_process_flags() if private_market else get_hidden_process_flags()),
-        )
+        options = dict(cwd=str(market_dir), env=env, stdin=subprocess.DEVNULL)
+        if private_market:
+            from .platform_win import start_lu_market_console
+            proc = start_lu_market_console(_popen_with_console_log, cmd, console, **options)
+        else:
+            proc = _popen_with_console_log(cmd, console, **options, **get_hidden_process_flags())
     except Exception as exc:
         _append_market_console_marker(
             console,

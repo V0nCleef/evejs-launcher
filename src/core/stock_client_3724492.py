@@ -99,13 +99,19 @@ def _run_stock_check(root: Path, name: str, *arguments: str) -> subprocess.Compl
         raise RuntimeError(f"The EveJS build 3724492 launch check '{name}' is missing or outside its installation.")
     system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
     executable = system_root / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    command = [str(executable), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+    # Windows may need the user's consent for CurrentUser root enrollment.
+    # Checks during Play must never prompt or change the Windows store.
+    enroll = name == "Install-EvEJSCerts.ps1" and len(arguments) == 2 and arguments[0] == "-ClientPath"
+    command = [str(executable), "-NoProfile", *([] if enroll else ["-NonInteractive"]), "-ExecutionPolicy", "Bypass",
                "-File", str(script), *arguments]
+    env = {key: value for key, value in os.environ.items()
+           if key.upper() not in {"EVEJS_DATA_ROOT", "PSMODULEPATH"}}
+    env["PSModulePath"] = str(executable.parent / "Modules")
     try:
         return subprocess.run(command, cwd=root, capture_output=True, text=True, errors="replace",
-                              stdin=subprocess.DEVNULL, timeout=20,
-                              env={key: value for key, value in os.environ.items() if key.upper() != "EVEJS_DATA_ROOT"},
-                              **get_hidden_process_flags())
+                              stdin=subprocess.DEVNULL, timeout=180 if enroll else 20,
+                              env=env, **({"creationflags": subprocess.CREATE_NEW_CONSOLE} if enroll
+                                          else get_hidden_process_flags()))
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"Could not run the EveJS build 3724492 launch check '{name}': {exc}") from exc
 
@@ -139,6 +145,12 @@ def check_stock_certificate(root: Path, client: Path) -> None:
         raise RuntimeError("The EveJS build 3724492 certificate check is missing. Verify this installation with EveJS Setup.")
     result = _run_stock_check(root, "Install-EvEJSCerts.ps1", "-CheckOnly", "-ClientPath", str(client))
     if result.returncode:
+        if "CA trust gate:" in _check_output(result):
+            raise RuntimeError(
+                "Windows does not trust this world's local certificate. Close EVE and run "
+                "StartClientSetup from this installation. Select the same TQ folder as the launcher "
+                f"instead of accepting the default path. Selected TQ: {client}"
+            )
         raise RuntimeError(
             "EveJS build 3724492 certificate check failed. Use EveJS Setup to repair certificate trust. "
             + _check_output(result)
