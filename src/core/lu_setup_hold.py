@@ -36,8 +36,8 @@ def refuse_setup():
 
 _LINK_TEXT = {
     "luCrossClient": {
-        "en": "Classic and Living Universe need separate tq folders. Only the matching ResFiles cache may be shared between editions.",
-        "nl": "Classic en Living Universe hebben elk hun eigen tq-map nodig. Alleen de passende ResFiles-cache mag tussen edities worden gedeeld."
+        "en": "Classic and Living Universe need separate tq folders. This tq is already used by the {kind} playthrough \"{name}\". Remove that playthrough from the installation list, or choose another tq. Only the matching ResFiles cache may be shared between editions.",
+        "nl": "Classic en Living Universe hebben elk hun eigen tq-map nodig. Deze tq wordt al gebruikt door de {kind}-speelronde \"{name}\". Verwijder die speelronde uit de installatielijst of kies een andere tq. Alleen de passende ResFiles-cache mag tussen edities worden gedeeld."
     },
     "luClientMismatch": {
         "en": "This world needs EVE build {expected}. The selected tq is build {actual}. Choose a separate matching client and ResFiles cache.",
