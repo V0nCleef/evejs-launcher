@@ -12,6 +12,7 @@ from src import config
 from src.core.host import IS_LINUX
 from src.app import MainWindow
 from src.i18n import translate_ui_phrase
+from src.ui.installation_coordinator import setup_rejection
 from src.pages.living_universe_page import LivingUniversePage
 from src.widgets.nav_panel import NavButton
 from src.widgets.command_deck_icons import command_icon
@@ -500,7 +501,7 @@ class LivingUniverseLauncher(MainWindow):
     def _setup_existing_installation(self, root_hint=None):
         if self._lu_preview:
             return
-        reason = self._installation_bar.rejection()
+        reason = setup_rejection(self._installation_bar)
         if reason:
             QMessageBox.information(self, 'Installation setup', reason)
             return
@@ -545,7 +546,7 @@ class LivingUniverseLauncher(MainWindow):
                     name, number = f"My EveJS {number}", number + 1
                 added = add_profile(current, name, {**candidate, **fresh_launch_settings()})
                 result = select_profile(added, added["installation_profiles"][-1]["id"])
-            reason = self._installation_bar.rejection()
+            reason = setup_rejection(self._installation_bar)
             if reason or self._close_in_progress:
                 if reason:
                     QMessageBox.information(self, "Installation setup", reason)
@@ -818,7 +819,7 @@ class LivingUniverseLauncher(MainWindow):
             self._lu_install_dialog.show()
             self._lu_install_dialog.raise_()
             return
-        reason = self._installation_bar.rejection()
+        reason = setup_rejection(self._installation_bar)
         if reason:
             QMessageBox.information(self, 'Living Universe setup', reason)
             return
@@ -908,7 +909,7 @@ class LivingUniverseLauncher(MainWindow):
         from src.core.installation_profiles import add_profile, select_profile, WORLD_DEFAULTS
         try:
             recheck_link(root, client, source_mode=source_mode, docker_settings=docker_settings, reviewed=reviewed)
-            reason = self._installation_bar.rejection()
+            reason = setup_rejection(self._installation_bar)
             if reason or self._close_in_progress:
                 return LinkLine("closing" if self._close_in_progress else "busy")
             before = link_available(self._cfg, registry, root)
@@ -952,7 +953,7 @@ class LivingUniverseLauncher(MainWindow):
         from src.core.lu_setup_hold import LinkLine, link_feedback
         if self._lu_preview:
             return
-        reason = self._installation_bar.rejection()
+        reason = setup_rejection(self._installation_bar)
         if reason:
             QMessageBox.information(self, LinkLine("title"), LinkLine("busy"))
             return

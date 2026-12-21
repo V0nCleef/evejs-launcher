@@ -30,7 +30,7 @@ from src.core.runtime.docker_controller import (
     probe_docker_proxy,
 )
 from src.core.service_status import ServiceState
-from src.core.installation_recovery import MissingProject, check_missing_project
+from src.core.installation_recovery import MissingProject, check_missing_project, navigation_directory
 
 
 @dataclass(frozen=True)
@@ -58,6 +58,7 @@ class DockerObservation:
     mod_error: str | None = None
     # Chooser-only evidence. An absent project stays UNKNOWN for all operations.
     missing_project: MissingProject | None = None
+    navigation_directory: tuple[int, int] | None = None
 
     def equality_key(self) -> tuple[object, ...]:
         return (self.game, self.market, self.game_identity, self.market_identity,
@@ -297,10 +298,12 @@ class DockerMonitor(QObject):
         self._endpoints = None
         self._last_game_runtime = None
         missing = None
+        directory = None
         if self._missing_selection and not self._shutdown_requested.is_set():
-            missing = check_missing_project(*self._missing_selection)
+            directory = navigation_directory(self._missing_selection[0])
+            missing = check_missing_project(*self._missing_selection, directory=directory)
         self._emit(DockerObservation(ServiceState.UNKNOWN, ServiceState.UNKNOWN,
-                   missing_project=missing,
+                   missing_project=missing, navigation_directory=directory,
                    game_error=diagnostic, market_error=diagnostic, endpoints=None,
                    target_identity=self._target_identity,
                    settings_identity=self._settings_identity,

@@ -36,6 +36,90 @@ def docker_window(qapp):
     window.deleteLater()
 
 
+@pytest.mark.parametrize("service", ["server", "market"])
+@pytest.mark.parametrize("stage,expected", [
+    ("empty", "Docker Compose setup"),
+    ("invalid", "Docker Compose setup"),
+    ("missing", "Docker Compose setup"),
+    ("cli", "Docker CLI is unavailable"),
+    ("launch", "Could not launch Docker logs"),
+    ("cancel", None),
+])
+def test_console_failure_is_actionable_and_private(docker_window, tmp_path, monkeypatch, service, stage, expected):
+    import subprocess
+    from src.workers.docker_log_worker import DockerLogWorker
+    if stage != "empty":
+        (tmp_path / "compose.yaml").write_text("services: {}")
+    docker_window._cfg.update(evejs_root=str(tmp_path), docker_project_name="invalid!" if stage == "invalid" else "myworld",
+                              docker_compose_file=str(tmp_path / "private.yaml") if stage == "missing" else "")
+    def cli():
+        if stage == "cli":
+            raise FileNotFoundError("private-path")
+        assert stage == "launch"
+        return "docker"
+    def launch(*args, **kwargs):
+        raise PermissionError(13, "private-path")
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    worker = DockerLogWorker(docker_window._docker_console_target_factory(), service=service, executable_factory=cli)
+    messages = []
+    worker.diagnostic.connect(lambda _, message: messages.append(message))
+    done = QSignalSpy(worker.terminal)
+    if stage == "cancel":
+        worker.request_cancel()
+    worker.run()
+    assert len(done) == 1
+    if expected:
+        assert len(messages) == 1 and expected in messages[0]
+        assert "private" not in messages[0] and str(tmp_path) not in messages[0]
+    else:
+        assert messages == []
+
+
+def test_console_can_only_recover_verified_implicit_lu_project(docker_window, tmp_path):
+    import json
+    from src.core import lu_docker
+    from src.core.installation_profiles import ensure_profiles, add_profile
+    root = tmp_path.resolve()
+    (root / "config").mkdir()
+    (root / "_local/certs").mkdir(parents=True)
+    ports = dict(game=43101, image=43102, proxy=43103, market=43104, monitor=43105)
+    doc = lu_docker.compose_document(root, ports, cdn_port=8443, trading=True, client_records=False)
+    compose = root / lu_docker.COMPOSE_NAME
+    compose.write_text(json.dumps(doc))
+    cfg = ensure_profiles(dict(evejs_root=str(root), installation_kind="living_universe",
+                               runtime_backend="docker_compose", docker_compose_file="", docker_project_name=doc["name"]))
+    docker_window._cfg = cfg
+    before = deepcopy(cfg)
+    factory = docker_window._docker_console_target_factory()
+    assert factory().compose_file == compose and factory().project_name == doc["name"]
+    assert cfg == before
+    with pytest.raises(ValueError):
+        docker_window._docker_project_target_factory()()  # Stop still requires the configured project.
+    cfg["docker_project_name"] = "different"
+    assert factory().project_name == doc["name"]
+    with pytest.raises(ValueError):
+        docker_window._docker_console_target_factory()()
+    docker_window._cfg = add_profile(deepcopy(before), "Conflict", dict(evejs_root=str(root / "other"),
+                                     runtime_backend="docker_compose", docker_project_name=doc["name"]))
+    with pytest.raises(ValueError):
+        docker_window._docker_console_target_factory()()
+    custom = root / "custom.yml"
+    docker_window._cfg = dict(before, docker_compose_file=str(custom))
+    with pytest.raises(ValueError):
+        docker_window._docker_console_target_factory()()
+    custom.write_text("services: {}")
+    assert docker_window._docker_console_target_factory()().compose_file == custom
+    compose.write_text("{}")
+    with pytest.raises(ValueError):
+        factory()
+    # A stale generated LU file must not displace a working default.
+    default = root / "compose.yaml"
+    default.write_text("services: {}")
+    assert factory().compose_file == default
+    docker_window._cfg = deepcopy(before)
+    assert factory() == docker_window._docker_project_target_factory()()
+
+
 def test_connect_only_routes_server_and_market_to_read_only_stream(docker_window: MainWindow) -> None:
     docker_window._cfg["docker_control_policy"] = "connect_only"
     seen: list[str] = []

@@ -1804,6 +1804,33 @@ class MainWindow(QMainWindow):
         draft = self._docker_setup_draft()
         return lambda: build_compose_target(draft)
 
+    def _docker_console_target_factory(self) -> Callable[[], ComposeTarget]:
+        """Recover only a missing implicit LU log target. Never alter the control target."""
+        if (self._cfg.get("installation_kind") != "living_universe"
+                or str(self._cfg.get("docker_compose_file", "")).strip()):
+            return self._docker_project_target_factory()
+        import copy
+        draft = self._docker_setup_draft()
+        captured = copy.deepcopy(self._cfg)
+
+        def resolve() -> ComposeTarget:
+            from .core.runtime.installation_collisions import original_lu_target
+            root = Path(draft.evejs_root)
+            if not root.is_absolute():
+                return build_compose_target(draft)
+            # A working implicit compose.yaml must take the same route as Stop.
+            # Only actual absence permits recovery, never a broken link or denied access.
+            try:
+                (root / "compose.yaml").lstat()
+            except FileNotFoundError:
+                target = original_lu_target(captured, draft.evejs_root)
+                if draft.project_name and draft.project_name != target.project_name:
+                    raise ValueError("Selected project differs from the original LU project.")
+                return target
+            return build_compose_target(draft)
+
+        return resolve
+
     def _docker_setup_draft(self) -> DockerSetupDraft:
         """Capture the selected target once before worker-thread validation."""
         return DockerSetupDraft(
@@ -10686,7 +10713,7 @@ class MainWindow(QMainWindow):
         self._log_generation += 1
         thread = QThread(self)
         token = object()
-        worker = DockerLogWorker(self._docker_project_target_factory(), service=service, token=token)
+        worker = DockerLogWorker(self._docker_console_target_factory(), service=service, token=token)
         move_worker_to_thread(worker, thread, finish_signal="terminal")
         thread.started.connect(worker.run)
         worker.line.connect(self._on_docker_log_line)

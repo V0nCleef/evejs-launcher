@@ -178,6 +178,116 @@ def test_fresh_evidence_only_unlocks_manual_chooser_navigation(chooser, docker):
     assert c.guard.reason()
 
 
+def _broken_compose_monitor(c):
+    from src.core.runtime.docker_setup import DockerSetupDraft, build_compose_target
+    draft = DockerSetupDraft(str(c.root), "", "world", "managed", False, "")
+    monitor = DockerMonitor(lambda: build_compose_target(draft),
+                            inspector_factory=lambda: pytest.fail("No compose.yaml"),
+                            monitor_generation=4, settings_identity="current",
+                            missing_selection=(draft.evejs_root, draft.project_name))
+    monitor.observation_sampled.connect(lambda sample: c.guard.sample(
+        replace(sample, sample_started_monotonic_ns=c.clock.now), 4, True))
+    return monitor
+
+
+@pytest.mark.parametrize("directory", ["empty", "partial"])
+def test_unreadable_project_manual_switch_and_setup_only(chooser, engine, directory):
+    c = chooser()
+    c.root.mkdir()
+    if directory == "partial":
+        (c.root / "server").mkdir()
+    c.w._requires_chooser = lambda: False
+    monitor = _broken_compose_monitor(c)
+    original = c.w._runtime_snapshot
+    engine.stdout = "exited\tserver\tworld\ncreated\tmarket\tworld\nrunning\tweb\tother"
+    monitor.observe_now()
+    assert c.guard.reason(navigate=True) is None
+    assert c.w._installation_bar.setup_rejection() is None
+    assert c.guard.reason(settings=True) and c.w._installation_bar.rejection()
+    assert c.w._runtime_snapshot is original and original.game is original.market is State.UNKNOWN
+    c.w._installation_bar.selector = SimpleNamespace(currentData=lambda: "other")
+    assert c.w._installation_bar.rejection() is None
+    c.clock.now += 1
+    engine.stdout = "paused\tserver\tworld"
+    monitor.observe_now()  # UNKNOWN did not change, but inventory did.
+    assert c.guard.reason(navigate=True) == edition_guard.tr(edition_guard.DOCKER_BUSY)
+    c.clock.now += 1
+    engine.code = 1
+    monitor.observe_now()
+    assert c.w._installation_bar.setup_rejection() == edition_guard.tr(edition_guard.DOCKER_CHECK_FAILED)
+    assert not (c.root / "compose.yaml").exists()
+
+
+@pytest.mark.parametrize("rows", [
+    "running\tserver\tother", "running\tmarket\tworld", "restarting\tcustom\tworld",
+    "removing\tinit\tworld", "running\tunknown", "running\t\tworld", "invalid\tserver\tworld",
+])
+def test_invalid_or_active_inventory_cannot_release_an_existing_registration(chooser, engine, rows):
+    c = chooser()
+    c.root.mkdir()
+    engine.stdout = rows
+    _broken_compose_monitor(c).observe_now()
+    assert c.guard.reason(navigate=True)
+
+
+@pytest.mark.parametrize("change", ["dir", "gone", "engine", "stale", "profile", "port", "pending", "client",
+                                    "recovery", "mutation", "runtime", "started"])
+def test_directory_stop_proof_rechecked_at_click(chooser, engine, change):
+    c = chooser()
+    c.root.mkdir()
+    if change == "engine":
+        engine.during_ps = lambda: setattr(engine, "identity", "linux|changed-engine-id")
+    _broken_compose_monitor(c).observe_now()
+    if change != "engine":
+        assert c.guard.reason(navigate=True) is None
+    if change in ("dir", "gone"):
+        c.root.rename(c.root.with_name("old"))
+        if change == "dir":
+            c.root.mkdir()
+    elif change == "stale":
+        c.clock.now += edition_guard.FRESH_NS
+    elif change == "profile":
+        c.w._cfg["active_installation_profile"] = "new"
+    elif change == "port":
+        edition_guard.ports_free.return_value = False
+        assert c.guard.reason(navigate=True) == edition_guard.tr(edition_guard.PORT_BUSY)
+    elif change == "pending":
+        c.w._deferred_docker_mod_verification = {"target": {"settings": "current"}}
+    elif change == "client":
+        c.w._tracker.running_count = 1
+    elif change == "recovery":
+        c.w._cfg["lu_docker_transaction_id"] = "pending"
+    elif change == "mutation":
+        c.w._save_migration_worker = object()
+    elif change == "runtime":
+        c.w._runtime_snapshot = replace(c.w._runtime_snapshot, game_runtime_identity="active")
+    elif change == "started":
+        c.w._runtime_snapshot = replace(c.w._runtime_snapshot, market=State.STARTING)
+    assert c.guard.reason(navigate=True)
+    assert c.w._installation_bar.setup_rejection()
+
+
+def test_unknown_docker_does_not_skip_the_setup_draft_check(chooser, engine):
+    c = chooser()
+    c.root.mkdir()
+    c.w._installation_bar = SimpleNamespace(rejection=lambda: "Unsaved Settings")
+    c.guard = edition_guard.Guard(c.w)
+    c.clock.now += 1
+    _broken_compose_monitor(c).observe_now()
+    assert c.guard.reason(navigate=True) is None
+    assert c.w._installation_bar.setup_rejection() == "Unsaved Settings"
+
+
+def test_docker_navigation_uses_real_port_availability():
+    import socket
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        assert not edition_guard.ports_free([port])
+    assert edition_guard.ports_free([port])
+
+
 @pytest.mark.parametrize("docker", [False, True])
 def test_missing_selection_cannot_activate_a_startup_preference(chooser, monkeypatch, docker):
     c = chooser(docker)

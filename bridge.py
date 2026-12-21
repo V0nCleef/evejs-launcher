@@ -361,7 +361,7 @@ class OrbitMixin:
         return super()._show_installation_chooser()
 
     def _register_lu_installation(self,*args,**kwargs):
-        if self.editions and not self.editions.allow():return
+        if self.editions and not self.editions.allow(navigate=True):return
         return super()._register_lu_installation(*args,**kwargs)
 
     def _refresh_lu_home(self):

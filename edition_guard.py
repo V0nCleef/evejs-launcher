@@ -7,7 +7,7 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 from src.core.service_status import ServiceState as State, RuntimeBackend
 from src.core.application_operations import running_runtime_components, active_mutations
-from src.core.installation_recovery import MissingProject, missing_folder
+from src.core.installation_recovery import MissingProject, missing_folder, navigation_directory
 from src.workers.docker_monitor import DockerMonitor
 from orbit_i18n import tr
 
@@ -19,6 +19,11 @@ CHECK_MISSING = "Checking the previous playthrough. Try again in a few seconds."
 DOCKER_UNAVAILABLE = ("The old folder is missing. Start the local Docker engine in Linux container mode "
                       "so the launcher can check for running services, then try again.")
 DOCKER_ACTIVE = "The old folder is missing, but its services may still be running. Stop them in Docker first."
+CHECK_DOCKER = "Checking Docker. Try switching again in a few seconds."
+DOCKER_CHECK_FAILED = ("Cannot verify the stopped containers. Check that the local Docker engine is running "
+                       "in Linux container mode, then try again.")
+DOCKER_BUSY = "Docker still has active containers for this project or another EveJS service. Check Docker before switching."
+PORT_BUSY = "A shared Game, Market or proxy port is unavailable. Check for another running server before switching."
 PROTECTED = ('evejs_root','installation_kind','active_installation_profile','runtime_backend',
              'docker_compose_file','docker_project_name','game_port','proxy_url')
 FRESH_NS = 15_000_000_000
@@ -66,8 +71,11 @@ def explain(w, reason):
         from PyQt6.QtWidgets import QMessageBox
         QMessageBox.information(w,tr('Switch playthrough'),tr(reason))
     else:
-        w.orbit_errors.report(tr('Switch playthrough'),tr(reason)+'\n\n'+tr(
-            'Both editions use the same ports. Return to Home, stop both services and wait until they are offline.'),
+        detail = tr(reason)
+        if detail in (tr(WAIT), tr(STOP)):
+            detail += '\n\n' + tr(
+                'Both editions use the same ports. Return to Home, stop both services and wait until they are offline.')
+        w.orbit_errors.report(tr('Switch playthrough'),detail,
             hint=reason)
 
 
@@ -76,6 +84,7 @@ class Guard:
         self.w=w
         self.last=None
         self.missing_project=None
+        self.navigation_directory=None
         self.preferred=None
         self.floor=monotonic_ns()
         self.owner=None
@@ -91,6 +100,7 @@ class Guard:
             switching = bool(selected and selected != w._cfg.get("active_installation_profile"))
             return previous() or self.reason(navigate=switching)
         bar.rejection=rejection
+        bar.setup_rejection=lambda: previous() or self.reason(navigate=True)
 
     def identity(self):
         w=self.w
@@ -99,6 +109,7 @@ class Guard:
     def invalidate(self):
         self.last=None
         self.missing_project=None
+        self.navigation_directory=None
         self.floor=monotonic_ns()
         self.preferred=None
 
@@ -126,6 +137,7 @@ class Guard:
             return
         self.last=(started, self.identity(), off)
         self.missing_project=getattr(data, "missing_project", None) if docker else None
+        self.navigation_directory=getattr(data, "navigation_directory", None) if docker else None
         if self.preferred is not None:
             # One chance on the first observation. Never queue a delayed switch
             # that could fire when a busy installation eventually stops.
@@ -199,31 +211,37 @@ class Guard:
         current = (self.last and self.last[1] == self.identity()
                    and 0 <= monotonic_ns() - self.last[0] < FRESH_NS)
         if not (current and self.last[2] and s.game is s.market is State.OFFLINE):
-            # Only manual navigation out of a missing selection can use this
+            # Only manual navigation out of an unavailable selection can use this
             # alternate evidence. Never convert UNKNOWN into an offline world.
             picker = getattr(w, "connected_selector", None)
             choosing = navigate or w._requires_chooser() or (picker and picker.isVisible())
             failed_native = (not docker and current and self.last[2]
                              and State.FAILED in (s.game, s.market))
+            root = w._cfg.get("evejs_root")
+            unknown = docker and s.game is s.market is State.UNKNOWN
+            directory = navigation_directory(root) if navigate and unknown else None
             if (settings or not choosing or w._cfg.get("lu_docker_transaction_id")
                     or w._cfg.get("lu_recovery_return") or self._pending_verification()
-                    or not (failed_native or missing_folder(w._cfg.get("evejs_root")))):
+                    or not (failed_native or directory or missing_folder(root))):
                 return tr(WAIT)
             if not current:
-                return tr(CHECK_MISSING)
+                return tr(CHECK_DOCKER if directory else CHECK_MISSING)
             if docker:
+                # Never reuse a missing-folder proof for a reconnected folder or
+                # a proof for a directory replaced since the monitor ran.
+                if self.navigation_directory != directory:
+                    return tr(CHECK_DOCKER)
                 if self.missing_project is MissingProject.BUSY:
-                    return tr(DOCKER_ACTIVE)
-                if (self.missing_project is not MissingProject.STOPPED
-                        or s.game is not State.UNKNOWN or s.market is not State.UNKNOWN):
-                    return tr(DOCKER_UNAVAILABLE)
+                    return tr(DOCKER_BUSY if directory else DOCKER_ACTIVE)
+                if self.missing_project is not MissingProject.STOPPED or not unknown:
+                    return tr(DOCKER_CHECK_FAILED if directory else DOCKER_UNAVAILABLE)
             elif (not self.last[2] or s.game not in (State.OFFLINE, State.FAILED)
                   or s.market not in (State.OFFLINE, State.FAILED)):
                 return tr(WAIT)
         ports = ([s.endpoints.game.port,s.endpoints.market.port,s.endpoints.proxy.port] if s.endpoints else
                  [w._native_game_port(),40110,26002])
         if not ports_free(ports):
-            return tr(STOP)
+            return tr(PORT_BUSY)
         return None
 
     def allow(self, *, navigate=False):

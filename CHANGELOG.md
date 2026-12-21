@@ -2,6 +2,12 @@
 
 ## Changelog
 
+## v2.1.4 · Switching away from an unavailable Docker setup
+
+- Fixed a loop where **Switch playthrough** and **Install Living Universe** kept waiting for a confirmed stop when the selected Docker folder existed but Compose could not read the project.
+- The launcher checks local Docker containers and shared ports before allowing the switch. If it cannot verify that the services have stopped, it explains what to check. Switching never stops containers or changes the old world's files.
+- Game and Market consoles can reconnect to a verified Living Universe Docker project when its Compose path is blank. Log errors now distinguish project setup, Docker availability, process startup and stream failures.
+
 ## v2.1.3 · Living Universe Docker restarts
 
 - Fixed a false V3 stock warning that could block **Start All** after stopping a Living Universe Docker world. The launcher now recognizes the exact platform image Docker used for initialization when Compose records its digest instead of the parent image ID. Game and Market checks still apply.

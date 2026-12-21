@@ -1,3 +1,18 @@
+# EveJS Launcher 2.1.4 validation
+
+The Windows ZIP and Linux archive came from the same source. Only these notes and the source manifest changed afterward. We ran 413 checks on both platforms and 17 additional Windows worker checks. All passed.
+
+| Setup | Result |
+| --- | --- |
+| Windows Native | Packaged Classic → Living Universe → Classic navigation and clean exit passed. |
+| Windows Docker | Packaged navigation passed. Both console streams passed separately with Docker Desktop. |
+| Linux Native | Packaged navigation, linked configuration directory startup and clean exit passed under WSL2. |
+| Linux Docker | Packaged navigation passed. Both console streams passed separately with the WSL2 Docker daemon. |
+
+We reproduced the blocked switch with an empty Docker folder. We replayed setup, cancellation and switching offscreen with the changed modules from each package. The replay used simulated Docker responses and isolated ports. Separate real Docker checks confirmed that active test services blocked switching, stopped containers allowed it and closing the console left both services running.
+
+We interrupted a local 2.1.3 update during the Windows copy and before Linux startup confirmation. Both restored 2.1.3, retried successfully and preserved the test profiles and save marker. These checks used isolated installations and local archives. They did not include a new server installation or in-game login.
+
 # EveJS Launcher 2.1.3 validation
 
 The same 232 targeted tests passed on Windows and Linux. We used disposable worlds and isolated profiles. The Windows ZIP and Linux archive came from matching source inputs. Only the validation notes and source manifest changed afterward.

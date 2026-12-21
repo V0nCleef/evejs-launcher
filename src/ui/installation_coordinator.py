@@ -17,6 +17,11 @@ from src.widgets.ui_translation import register_translatable_widget_tree
 from src.i18n import translate_ui_phrase
 
 
+def setup_rejection(bar):
+    """Only explicit setup routes may use the edition guard's navigation check."""
+    return getattr(bar, "setup_rejection", bar.rejection)()
+
+
 class InstallationBar(QWidget):
     presentation_changed = pyqtSignal()
 

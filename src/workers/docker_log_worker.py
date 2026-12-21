@@ -127,9 +127,15 @@ class DockerLogWorker(QObject):
     @pyqtSlot()
     def run(self) -> None:
         """Resolve in worker affinity, stream bounded physical lines, then reap."""
+        failure = ("Cannot verify this playthrough's Docker Compose setup. Check the folder, Compose file "
+                   "and project in Settings > Runtime. For an empty folder, finish setup first.")
         try:
+            if self._cancelled.is_set():
+                return
             target = self._target_factory()
+            failure = "Docker CLI is unavailable. Check the Docker installation and PATH."
             executable = self._executable_factory()
+            failure = "Could not launch Docker logs. Check access to Docker and the selected project folder."
             argv = build_log_argv(executable, target, self._service, self._tail)
             if self._cancelled.is_set():
                 return
@@ -141,7 +147,7 @@ class DockerLogWorker(QObject):
                 **({'env': external_process_environment()} if IS_LINUX else {}),
                 **platform.get_suspended_hidden_process_flags(),
             )
-            from ..core.host import IS_LINUX
+            failure = "Could not isolate the Docker log process. Close the console and retry."
             if IS_LINUX:
                 from ..core.linux_process import OwnedServiceProcess
                 process = OwnedServiceProcess(process)
@@ -163,15 +169,17 @@ class DockerLogWorker(QObject):
             if self._cancelled.is_set():
                 self.request_cancel()
             assert process.stdout is not None
+            failure = "Could not read Docker logs. Check the Docker connection and reopen the console."
             self._stream_bounded(process.stdout)
             returncode = self._reap_once(process)
             if not self._cancelled.is_set() and returncode != 0:
-                self.diagnostic.emit(self.token, "Docker log stream ended unexpectedly.")
-        except FileNotFoundError:
-            self.diagnostic.emit(self.token, "Docker CLI is unavailable.")
-        except (ValueError, OSError):
+                self.diagnostic.emit(self.token, f"Docker logs exited with code {returncode}. "
+                                     "Check the Docker engine and test the project in Settings > Runtime.")
+        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:
             self._force_reap.set()
-            self.diagnostic.emit(self.token, "Docker log stream could not be started.")
+            if not self._cancelled.is_set():
+                code = getattr(error, "winerror", None) or getattr(error, "errno", None)
+                self.diagnostic.emit(self.token, failure + (f" (OS error {code})" if code else ""))
         finally:
             with self._process_lock:
                 retained = self._process

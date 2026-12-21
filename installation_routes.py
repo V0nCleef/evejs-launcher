@@ -108,7 +108,11 @@ class SetupRoutes:
             return
         # The controller checks again at the actual operation. A menu can be
         # open long enough for a service, task, client, or settings draft to change.
-        reason=w._installation_bar.rejection()
+        from src.ui.installation_coordinator import setup_rejection
+        if choice in (w._open_lu_installer, w._open_existing_lu, w._setup_existing_installation):
+            reason=setup_rejection(w._installation_bar)
+        else:
+            reason=w._installation_bar.rejection()
         if reason:
             from edition_guard import explain
             explain(w,reason)

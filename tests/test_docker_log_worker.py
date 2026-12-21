@@ -160,7 +160,8 @@ def test_stream_exception_or_lingering_eof_reaps_live_process_once(
     assert len(process.waits) == expected_waits and all(timeout > 0 for timeout in process.waits)
     assert process.stdout.closed
     assert len(finished) == len(terminal) == 1
-    assert diagnostics == ["Docker log stream could not be started."] if read_raises else ["Docker log stream ended unexpectedly."]
+    assert len(diagnostics) == 1
+    assert diagnostics[0].startswith("Could not read Docker logs." if read_raises else "Docker logs exited with code -9.")
 
 
 def test_factories_execute_off_gui_thread_and_cancellation_reaps_once(qapp, monkeypatch: pytest.MonkeyPatch) -> None:
