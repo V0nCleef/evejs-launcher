@@ -183,3 +183,86 @@ def test_docker_only_lifecycle_requires_explicit_portable_contract(tmp_path, mis
     (folder / "evejs-launcher.mod.json").write_text(json.dumps(declaration))
     with pytest.raises(ModApiManifestError):
         read_api_manifest(tmp_path, folder)
+
+def container(service, short_id, running):
+    return ContainerRecord(service, None, short_id, ServiceState.ONLINE if running else ServiceState.OFFLINE,
+        None, 0, (), True, "running" if running else "exited")
+
+
+MARKET = {"market": container("market", "c" * 12, True)}
+
+
+def start_helper(tmp_path, busy_reports, settled_records):
+    """Controller whose preflight returns each busy report once, then settled_records forever."""
+    folder, payload = package(tmp_path)
+    payload["serverHelper"]["actions"] = ["install", "verify", "prepare_server_start"]
+    descriptor = SimpleNamespace(root=tmp_path, folder=folder, id="portable", version="1.0.0",
+        manifest_path=folder / "evejs-launcher.mod.json", docker=parse_docker_mod_spec(payload, folder))
+    target = ComposeTarget(tmp_path / "compose.yaml", tmp_path)
+    config = SimpleNamespace(project_name="fixture", services={
+        "server": ComposeService("server", True, (), None, (Mount("volume", "fixture-data", "/var/lib/evejs"),)),
+        "market": ComposeService("market", True, (), None, (), image="sha256:" + "d" * 64),
+    }, effective_config_digest="a" * 64)
+    pending = iter(busy_reports)
+    probes = []
+    def preflight(_target):
+        probes.append(_target)
+        return SimpleNamespace(ok=True, config=config, records=next(pending, settled_records))
+    class Runner:
+        executable = "docker.exe"
+        _bound_without_input = DockerCommandRunner._bound_without_input
+        _bound = DockerCommandRunner._bound
+        _redact = staticmethod(DockerCommandRunner._redact)
+        _output_limit = 65536
+        def __init__(self):
+            self.calls = []
+            self.inspects = []
+        def run_parsed(self, args, *, cwd, parser, timeout):
+            self.inspects.append(args)
+            return parser("sha256:" + "d" * 64)
+        def run_with_input_parsed(self, args, *, cwd, input_bytes, timeout, parser):
+            request = json.loads(input_bytes)
+            self.calls.append((args, request))
+            reply = {"protocol": request["protocol"], "requestId": request["requestId"],
+                "success": True, "state": "ready", "message": "prepared", "restartRequired": [],
+                "contributions": [], "environment": {}, "arguments": []}
+            return parser(RESULT_PREFIX + json.dumps(reply), 0)
+    runner = Runner()
+    controller = DockerModHelperController(target, SimpleNamespace(preflight=preflight), runner,
+        policy=DockerControlPolicy.MANAGED)
+    controller.one_off_settle_interval = 0
+    return controller, descriptor, runner, probes
+
+
+def test_prepare_server_start_waits_for_launcher_one_off_to_exit(tmp_path):
+    # The launcher's own roster export (a `compose run` one-off) is still running
+    # on the first probe and gone on the next; the helper must wait, not refuse.
+    busy = {**MARKET, "server": container("server", "a" * 12, False),
+            "one-off:bbbbbbbbbbbb": container("server", "b" * 12, True)}
+    settled = {**MARKET, "server": container("server", "a" * 12, False)}
+    controller, descriptor, runner, probes = start_helper(tmp_path, [busy], settled)
+    _, reply = controller.execute(descriptor, "prepare_server_start")
+    assert reply["success"]
+    assert len(runner.calls) == 1
+    assert len(probes) >= 3
+
+
+def test_running_service_still_refuses_without_waiting(tmp_path):
+    running = {**MARKET, "server": container("server", "a" * 12, True),
+               "one-off:bbbbbbbbbbbb": container("server", "b" * 12, True)}
+    controller, descriptor, runner, probes = start_helper(tmp_path, [], running)
+    controller.one_off_settle_timeout = 30
+    with pytest.raises(DockerModHelperError, match="Stop"):
+        controller.execute(descriptor, "prepare_server_start")
+    assert runner.calls == []
+    assert len(probes) == 1
+
+
+def test_one_off_that_never_exits_still_refuses(tmp_path):
+    stuck = {**MARKET, "server": container("server", "a" * 12, False),
+             "one-off:bbbbbbbbbbbb": container("server", "b" * 12, True)}
+    controller, descriptor, runner, _ = start_helper(tmp_path, [], stuck)
+    controller.one_off_settle_timeout = 0
+    with pytest.raises(DockerModHelperError, match="Stop"):
+        controller.execute(descriptor, "prepare_server_start")
+    assert runner.calls == []

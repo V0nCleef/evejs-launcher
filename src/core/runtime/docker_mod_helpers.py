@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import uuid
+import time
 
 from src.core.mod_lifecycle_lock import DockerOfflineExportBusyError, pause_docker_offline_exports
 from src.core.runtime.data import docker_project_identity
@@ -38,6 +39,46 @@ class DockerModHelperController:
             raise PermissionError("Connect-only mode cannot execute mod lifecycle helpers.")
         self.target, self.inspector, self.runner = target, inspector, runner
         self.expected_identity = expected_identity
+
+    # How long to wait for the launcher's own one-off containers (e.g. the
+    # roster export) to finish before giving up. Instance-overridable for tests.
+    one_off_settle_timeout = 45.0
+    one_off_settle_interval = 1.0
+
+    @staticmethod
+    def _running_roles(action, report):
+        """Roles whose containers are still running and block this action."""
+        return [
+            role for role, record in report.records.items()
+            if record.exists
+            and record.raw_state not in {"created", "exited", "dead"}
+            and not (action == "prepare_server_start" and role == "market")
+        ]
+
+    def _wait_for_one_offs(self, action, report):
+        """Wait for transient one-off containers to exit.
+
+        Real services still refuse immediately. Only records keyed
+        "one-off:..." are waited on, up to one_off_settle_timeout.
+        Returns a fresh report with nothing running.
+        """
+        original_digest = report.config.effective_config_digest
+        deadline = time.monotonic() + self.one_off_settle_timeout
+        while True:
+            running = self._running_roles(action, report)
+            if not running:
+                return report
+            services = [role for role in running if not role.startswith("one-off:")]
+            if services or time.monotonic() >= deadline:
+                raise DockerModHelperError(
+                    "Stop the selected project's services and maintenance writers before this mod action."
+                )
+            time.sleep(self.one_off_settle_interval)
+            report = self.inspector.preflight(self.target)
+            if (not report.ok or report.config is None
+                    or report.config.effective_config_digest != original_digest):
+                raise DockerModHelperError("Docker authority or helper content changed before execution.")
+
 
     def execute(self, descriptor, action, *, settings=None, host_capabilities=None, update=None):
         if action in MUTATIONS:
@@ -75,9 +116,8 @@ class DockerModHelperController:
         storage_identity = installation_identity(self.target, report.config)
         if self.expected_identity is not None and identity != self.expected_identity:
             raise DockerModHelperError("The Docker target changed before mod preparation.")
-        if action in MUTATIONS and any(record.exists and record.raw_state not in {"created", "exited", "dead"}
-                for role, record in report.records.items() if not (action == "prepare_server_start" and role == "market")):
-            raise DockerModHelperError("Stop the selected project's services and maintenance writers before this mod action.")
+        if action in MUTATIONS:
+            report = self._wait_for_one_offs(action, report)
         final = self.inspector.preflight(self.target)
         if (not final.ok or final.config is None or final.records != report.records
                 or final.config.effective_config_digest != report.config.effective_config_digest
