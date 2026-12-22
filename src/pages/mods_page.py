@@ -993,6 +993,7 @@ class ModsPage(QWidget):
 
         package_actions = FlowLayout(spacing=SPACING["sm"])
         self.add_zip_btn = QPushButton("Add ZIP")
+        set_translatable_tooltip(self.add_zip_btn, "Add a mod or review a replacement for an installed standalone loader.")
         self.add_folder_btn = QPushButton("Add Folder")
         self.undo_remove_btn = QPushButton("Undo Removal")
         self.recover_mods_btn = QPushButton("Recover Interrupted Operation")

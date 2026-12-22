@@ -773,6 +773,20 @@ def _intent_from_payload(
     )
 
 
+def rebind_pending_activation(mod: Mod, previous_contract: str) -> None:
+    """Keep a pending toggle on the same folder after a locked package swap."""
+    root, fingerprint = _current_mod_contract(mod)
+    state = _read_state(root)
+    intent = state.for_mod(mod_state_key(mod))
+    if intent is None or intent.contract_sha256 == fingerprint:
+        return
+    if (intent.contract_sha256 != previous_contract or intent.desired != mod.active
+            or intent.phase is not ActivationPhase.PENDING_RESTART):
+        raise ModActivationTransitionError("The previous mod activation could not be verified.")
+    _replace_intent(state, ModActivationIntent(intent.id, fingerprint, intent.desired,
+                                               intent.phase, intent.error_code, intent.updated_at))
+
+
 def _replace_intent(
     state: ModActivationState,
     replacement: ModActivationIntent,

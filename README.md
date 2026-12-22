@@ -126,6 +126,8 @@ Open **Tour log** and jump to a step such as **Add a mod**. The example shows ho
 
 Drag Lyra to move her. Right-click for quick actions or hold the right mouse button to open her settings. You can hide her, pause idle chatter or mute her voice.
 
+Click Lyra’s error bubble to read the details. Right-click the bubble to dismiss all current alerts. The logs stay available, and new errors still appear.
+
 ![Lyra's quick actions beneath her on Home](screenshots/companion.png)
 
 The **Meet Lyra** lesson demonstrates those gestures.
@@ -212,6 +214,7 @@ Check the edition and playthrough first. **NPC Market Buyers is Classic only.** 
 
 - **Configure** edits settings when the author provides a form. Enabling a mod is a separate step.
 - **Check mod updates** looks for compatible releases. Select a gold update button to review the offered version. Updating the launcher leaves existing mod packages in place.
+- **Add ZIP** also updates standalone loader mods. Close EVE and stop Game first. For managed Docker, stop the whole project. Choose the new ZIP and check the folder and version before clicking **Replace mod**. The launcher matches the mod ID, or the exact folder name for older mods without an ID. It keeps load order and enabled state. **Back up settings and edits inside that folder first.** The new ZIP replaces the entire folder. Mods with custom setup or cleanup steps still need their own updater.
 - **Sort by dependencies** previews a load order. Review it before applying changes.
 - Use the package's removal action when available. **Undo Removal** can recover supported local packages while their recovery files remain available.
 - If a helper asks you to stop services, stop Game and Market and wait for both to go offline before retrying.

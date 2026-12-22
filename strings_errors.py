@@ -20,6 +20,7 @@ Something went wrong, Captain.|Da ist etwas schiefgelaufen, Captain.|Er ging iet
 The server couldn’t start, Captain.|Der Server konnte nicht starten, Captain.|De server kon niet starten, kapitein.|Le serveur n’a pas pu démarrer, capitaine.|Сервер не запустился, капитан.|舰长，服务器启动失败了。|艦長、サーバーを起動できませんでした。|함장님, 서버를 시작하지 못했어요.
 Launch failed, Captain.|Start fehlgeschlagen, Captain.|Opstarten mislukt, kapitein.|Le lancement a échoué, capitaine.|Запуск не удался, капитан.|舰长，启动失败了。|艦長、起動に失敗しました。|함장님, 실행에 실패했어요.
 Click to see what happened|Für Details klicken|Klik om te zien wat er misging|Cliquez pour voir ce qui s’est passé|Нажмите, чтобы узнать, что случилось|点击查看发生了什么|クリックして詳細を確認|클릭해서 자세히 보기
+Right-click to dismiss current errors|Rechtsklick blendet aktuelle Fehler aus|Klik met rechts om huidige fouten te sluiten|Clic droit pour masquer les erreurs actuelles|Щёлкните правой кнопкой, чтобы скрыть текущие ошибки|右键点击以关闭当前错误|右クリックで現在のエラーを閉じる|마우스 오른쪽 버튼으로 현재 오류 닫기
 Error details|Fehlerdetails|Foutdetails|Détails de l’erreur|Подробности ошибки|错误详情|エラーの詳細|오류 세부 정보
 Launcher log|Launcher-Protokoll|Logboek van de launcher|Journal du lanceur|Журнал лаунчера|启动器日志|ランチャーログ|런처 로그
 View log|Protokoll anzeigen|Logboek bekijken|Voir le journal|Открыть журнал|查看日志|ログを表示|로그 보기

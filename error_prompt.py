@@ -8,7 +8,7 @@ from time import monotonic
 from PyQt6 import sip
 
 from PyQt6.QtCore import (QEvent, QObject, QRectF, Qt, QTimer,
-                          QVariantAnimation, QEasingCurve)
+                          QVariantAnimation, QEasingCurve, pyqtSignal)
 from PyQt6.QtGui import (QColor, QFont, QFontDatabase, QFontMetrics, QLinearGradient,
                          QPainter, QPainterPath, QPen, QTextCursor)
 from PyQt6.QtWidgets import (QAbstractButton, QApplication, QDialog, QHBoxLayout, QLabel,
@@ -73,6 +73,8 @@ def _font(size, weight=500, tracking=0):
 
 class Message(QAbstractButton):
     """One persistent, keyboard-accessible hit target. No diagnostic text or nested actions."""
+    dismissRequested = pyqtSignal()
+
     def __init__(self, host):
         super().__init__(host)
         self.setObjectName("lyraErrorMessage")
@@ -104,6 +106,8 @@ class Message(QAbstractButton):
             self.hint = tr(_HINT)
             self.byline = "LYRA" + ("    ·    " + str(count) if count > 1 else "")
             self.setAccessibleName(self.message + " " + self.hint)
+            self.setToolTip(tr("Right-click to dismiss current errors"))
+            self.setAccessibleDescription(self.toolTip())
             width = max(241, QFontMetrics(self.body_font).horizontalAdvance(self.message),
                         QFontMetrics(self.hint_font).horizontalAdvance(self.hint) + 32)
             self.setFixedSize(width + 48, 110)
@@ -130,7 +134,24 @@ class Message(QAbstractButton):
         self.raise_()
         self.update()
 
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.RightButton:
+            self._dismissing = True
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.RightButton:
+            event.accept()
+            if getattr(self, "_dismissing", False) and self.rect().contains(event.pos()):
+                self.dismissRequested.emit()
+            self._dismissing = False
+            return
+        super().mouseReleaseEvent(event)
+
     def hideEvent(self, event):
+        self._dismissing = False
         self.pulse.stop()
         super().hideEvent(event)
 
@@ -339,6 +360,7 @@ class ErrorCenter(QObject):
         self.pending = deque()
         self.message = Message(host)
         self.message.clicked.connect(self.open)
+        self.message.dismissRequested.connect(self.dismiss)
         self.reader = None
         self.reviewed = 0
         self.defer = QTimer(self, singleShot=True)
@@ -426,6 +448,14 @@ class ErrorCenter(QObject):
                 continue
             self.observed(title, detail, key=key, scope=scope)
 
+    def dismiss(self):
+        if self.reader or self.stopped:
+            return
+        # Leave logs, unresolved-condition tracking and incoming reports alone.
+        self.pending.clear()
+        self.reviewed = 0
+        self.hide_messages()
+
     def hide_messages(self):
         self.message.hide()
         if self.inline:
@@ -445,6 +475,7 @@ class ErrorCenter(QObject):
             self.hide_messages()
             msg = Message(modal)
             msg.clicked.connect(self.open)
+            msg.dismissRequested.connect(self.dismiss)
             buddy = _Doll(lyra, modal)
             buddy.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             buddy.setFocusPolicy(Qt.FocusPolicy.NoFocus)

@@ -705,15 +705,25 @@ def test_registry_relocation_rejects_reparse_record_paths(root, tmp_path):
     package = root / "mods/Alpha"
     held = root / "mods/Alpha-held"
     package.rename(held)
+    junction = False
     try:
         package.symlink_to(held, target_is_directory=True)
-    except OSError:
-        held.rename(package)
-        pytest.skip("This Windows account cannot create directory symbolic links.")
+    except OSError as exc:
+        if os.name != "nt" or exc.winerror != 1314:
+            held.rename(package)
+            raise
+        # A regular Windows account can still exercise the reparse-point
+        # guard using a junction to the same disposable fixture.
+        import _winapi
+        _winapi.CreateJunction(str(held), str(package))
+        junction = True
 
     try:
         with pytest.raises(LocalModPackageError, match="Linked/reparse"):
             service.relocation_preview()
     finally:
-        package.unlink()
+        if junction:
+            package.rmdir()
+        else:
+            package.unlink()
         held.rename(package)

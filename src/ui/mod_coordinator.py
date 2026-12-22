@@ -20,6 +20,7 @@ from src.core.mod_inventory import ModInventory, load_mod_inventory, folder_key
 from src.core.mod_updater_preservation import load_inventory_with_updater_protection
 from src.core.mod_operations import ModOperationContext, change_mod_state, remove_local_mod, run_public_action
 from src.core.mod_manifest import ActivationKind
+from src.core.local_mod_replace import ZipReplacement, replace_zip, review_zip
 from src.core.mod_settings import ModSettingsContext, ModSettingsSession, profile_identity, separate_settings_anchor
 from src.core.mod_settings_schema import parse_settings_schema
 from src.core.platform import get_eve_settings_path
@@ -44,6 +45,36 @@ class _RegisterBeforeImport:
     runtime_signature: tuple[object, ...]
 
 
+def _confirm_zip(parent, review: ZipReplacement) -> bool:
+    tr = translate_ui_phrase
+    dialog = QMessageBox(parent)
+    dialog.setWindowTitle(tr("Replace local mod?"))
+    dialog.setIcon(QMessageBox.Icon.Warning)
+    dialog.setTextFormat(Qt.TextFormat.PlainText)
+    lines = [review.name, str(review.root / "mods" / review.folder)]
+    if review.old_version and review.new_version:
+        lines.append(f"{review.old_version} → {review.new_version}")
+        if review.downgrade:
+            lines.append(tr("This is an older version."))
+        elif review.old_version == review.new_version:
+            lines.append(tr("Same version, different files."))
+    else:
+        lines.append(tr("Matched by folder name only. Check that this ZIP is for the same mod."))
+    lines.extend(["", tr("The entire mod folder will be replaced. Back up any settings or custom files inside it first."),
+                  tr("The mod will stay enabled.") if review.enabled else tr("The mod will stay disabled."),
+                  tr("Only install ZIPs from authors you trust.")])
+    dialog.setText("\n".join(lines))
+    confirm = dialog.addButton(tr("Replace mod"), QMessageBox.ButtonRole.AcceptRole)
+    cancel = dialog.addButton(QMessageBox.StandardButton.Cancel)
+    dialog.setDefaultButton(cancel)
+    dialog.setEscapeButton(cancel)
+    try:
+        dialog.exec()
+        return dialog.clickedButton() is confirm
+    finally:
+        dialog.deleteLater()
+
+
 class ModCoordinator(QObject):
     """Own mod work until both its result and thread teardown have arrived."""
 
@@ -57,7 +88,7 @@ class ModCoordinator(QObject):
         self._dialog: ModSettingsDialog | None = None
         self._page = None
         self._refresh_pending = False
-        self._guided_import_pending: _RegisterBeforeImport | None = None
+        self._guided_import_pending: _RegisterBeforeImport | ZipReplacement | None = None
         self._guided_step_starting = False
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
@@ -353,12 +384,14 @@ class ModCoordinator(QObject):
                     "Resolve the mod recovery warning on the Mods page before importing.\n\n"
                     + detail
                 )
-            # The destination is already usable. The package is copied by the
-            # existing safe importer and remains disabled until the user acts.
+            if kind == "zip" and (review := review_zip(source_preview, context)):
+                return review
             return packages.import_package(captured_source, enabled=False)
 
         def prepared(result: ModOperationResult) -> None:
-            if result.success and isinstance(result.value, _RegisterBeforeImport):
+            if result.success and isinstance(result.value, ZipReplacement):
+                self._queue_zip_review(result.value, runtime_signature)
+            elif result.success and isinstance(result.value, _RegisterBeforeImport):
                 self._guided_import_pending = result.value
                 # Let the preflight worker fully tear down before opening a
                 # modal confirmation or starting the registration worker.
@@ -367,6 +400,43 @@ class ModCoordinator(QObject):
                 self._operation_result(result)
 
         self.run(prepare_import, prepared)
+
+    def _queue_zip_review(self, review, signature):
+        self._guided_import_pending = review
+        QTimer.singleShot(0, lambda: self._replace_local_zip(review, signature))
+
+    def _replace_local_zip(self, review, signature):
+        started = False
+        try:
+            if getattr(self.window, "_close_in_progress", False):
+                return
+            if not self._import_target_is_current(review.root, signature):
+                return self._import_target_changed()
+            if not _confirm_zip(self.window, review):
+                return
+            if not self._import_target_is_current(review.root, signature):
+                return self._import_target_changed()
+            context = self._context(include_client=False)
+
+            def guard():
+                self._updates.guard(backend=context.backend)
+                if Path(self.window._cfg["evejs_root"]).resolve(strict=True) != review.root:
+                    raise RuntimeError("The selected installation changed. Select the ZIP again.")
+
+            def completed(result):
+                self._release_guided_import()
+                if result.success:
+                    self._updates.offers.clear()
+                    log.info("Replaced local mod id=%s old=%s new=%s enabled=%s backend=%s",
+                             review.mod_id, review.old_version, review.new_version, review.enabled, context.backend)
+                self._operation_result(result)
+
+            started = self._run_guided_step(lambda: replace_zip(review, context, guard=guard), completed)
+        except Exception as exc:
+            QMessageBox.warning(self.window, "Add Mod", str(exc))
+        finally:
+            if not started:
+                self._release_guided_import(refresh=True)
 
     def _import_runtime_signature(self) -> tuple[object, ...]:
         page = self._page
@@ -538,6 +608,13 @@ class ModCoordinator(QObject):
             self._release_guided_import(refresh=True)
             return
 
+        try:
+            context = self._context(include_client=False)
+        except Exception as exc:
+            self._release_guided_import(refresh=True)
+            QMessageBox.warning(self.window, "Add Mod", str(exc))
+            return
+
         def import_selected_package():
             inventory = load_mod_inventory(str(request.root))
             if inventory.relocation_preview is not None or inventory.registry_error:
@@ -549,9 +626,14 @@ class ModCoordinator(QObject):
                 raise LocalModPackageError(
                     "The selected package changed during registration. Nothing was imported; select it again."
                 )
+            if request.source.is_file() and (review := review_zip(request.source_preview, context)):
+                return review
             return packages.import_package(request.source, enabled=False)
 
         def imported(result: ModOperationResult) -> None:
+            if result.success and isinstance(result.value, ZipReplacement):
+                self._queue_zip_review(result.value, request.runtime_signature)
+                return
             self._release_guided_import()
             self._operation_result(result)
 

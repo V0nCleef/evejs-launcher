@@ -30,6 +30,7 @@ from .mod_enabled_updates import PHASES as ENABLED_PHASES, install_enabled_relea
 from .mod_api_manifest import ENABLED_UPDATE_PROTOCOL
 
 UPDATE_ROOT = Path('_local/launcher-mod-updates')
+LOCAL_ZIP_SCHEMA = 'local-zip-v1'
 _DOCKER_PACKAGE_UPDATE_SCHEMA = 3
 _DOCKER_HOST_HELPER_SCHEMA = 5
 
@@ -288,7 +289,9 @@ def _jobs(root):
                        and data['marketApproval'].get('protocol') == market.PROTOCOL)
         elif 'marketApproval' in data and data.get('phase') not in {'complete','rolled_back'}:
             raise ModUpdateError('The Market update schema changed.')
-        if not ordinary and not enabled:
+        local_zip = (data.get('schemaVersion') == LOCAL_ZIP_SCHEMA and data.get('packageKind') == 'loader'
+                     and data.get('phase') == 'swapping' and not {'hostProtocol', 'marketApproval'}.intersection(data))
+        if not ordinary and not enabled and not local_zip:
             raise ModUpdateError('Unsupported mod update recovery record.')
         jobs.append((path, data))
     return jobs
@@ -625,7 +628,7 @@ def recover_update(journal, operation, *, guard):
     jobs = dict(_jobs(operation.evejs_root))
     if journal not in jobs:
         raise ModUpdateError('The update recovery record is not registered in this root.')
-    scoped = jobs[journal].get('schemaVersion') in {_DOCKER_HOST_HELPER_SCHEMA, market.SCHEMA}
+    scoped = jobs[journal].get('schemaVersion') in {_DOCKER_HOST_HELPER_SCHEMA, market.SCHEMA, LOCAL_ZIP_SCHEMA}
     lease = _update_lease(operation.evejs_root) if scoped else nullcontext()
     with lease:
         return _recover_update(journal, operation, guard=guard)
@@ -639,6 +642,9 @@ def _recover_update(journal, operation, *, guard):
     journal, data = matches[0]
     if data['phase'] in {'complete', 'rolled_back'}:
         return
+    if data['schemaVersion'] == LOCAL_ZIP_SCHEMA:
+        from .local_mod_replace import recover_local_zip
+        return recover_local_zip(journal, data, operation, guard)
     grant = _grant_path(journal)
     if data.get('schemaVersion') == market.SCHEMA:
         _ordinary(grant, directory=False)

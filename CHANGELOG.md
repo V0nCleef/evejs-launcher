@@ -2,6 +2,11 @@
 
 ## Changelog
 
+## v2.1.6 · Local mod updates and Lyra alerts
+
+- Use **Mods → Add ZIP** to replace a matching standalone loader after review. The launcher keeps its position and enabled state. Back up any settings stored inside the mod folder first. Packages with their own installation or cleanup steps still need their usual updater.
+- Right-click Lyra’s error bubble to dismiss the current alerts. Left-click still opens the details, and the launcher keeps its logs.
+
 ## v2.1.5 · Market shutdown, certificate setup and clearer diagnostics
 
 - Windows Native can now shut down newly started Living Universe Markets even when the launcher inherited a setting that ignores Ctrl+C. If Market stays open, the launcher reports that it is still running and keeps its process handle.
