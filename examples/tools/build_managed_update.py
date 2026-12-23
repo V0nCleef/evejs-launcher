@@ -66,11 +66,22 @@ def inspect_release(path, inputs):
     return spec, helpers, archive_hash, tree.hexdigest()
 
 
+def same_lifecycle(old, new):
+    def lifecycle(doc):
+        return {k: v for k, v in doc.items() if k != "compatibility"}
+    for spec in (old, new):
+        if set(spec.get("compatibility", {})) - {"evejsVersions", "preload"}:
+            raise ValueError("Unknown compatibility declaration.")
+    if "preload" in old.get("compatibility", {}) and "preload" not in new.get("compatibility", {}):
+        return False
+    return lifecycle(old) == lifecycle(new)
+
+
 def build(old_zip, new_zip, inputs):
     old, old_inputs, _, original = inspect_release(old_zip, inputs)
     new, new_inputs, archive, _ = inspect_release(new_zip, inputs)
     old_version, new_version = old.pop("version"), new.pop("version")
-    if old != new or old_inputs != new_inputs or old_version == new_version:
+    if not same_lifecycle(old, new) or old_inputs != new_inputs or old_version == new_version:
         raise ValueError("Use distinct versions with identical declarations and host helper inputs.")
     result = dict(protocol="evejs-managed-host-update-v1", id=new["id"], fromVersion=old_version,
                   version=new_version, fromPackageFingerprint=original, zipSHA256=archive,

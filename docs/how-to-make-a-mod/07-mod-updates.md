@@ -28,7 +28,7 @@ Test a disabled loader too. Turn it off, update while a restart is pending, then
 
 From Launcher 1.0.107, a player can update a loader in a stopped, locally managed Compose project on Windows or Linux. An author-owned Node helper that runs on the host needs an additional release file. Remote engines and connect-only projects cannot perform this operation.
 
-Keep the schema-3 declarations identical across versions except for version. Declare Docker support, loader_rename, game_server restart and API v1 with install, verify, prepare_disable, prepare_remove and recover. Only prepare_profile may be added. Keep the helper and all its host inputs byte-identical. Use a single loader. Store mutable player data outside the reviewed package.
+From 2.1.8 you can change the version and compatibility fields. Keep other declarations identical. Declare Docker support, loader_rename, game_server restart and API v1 with install, verify, prepare_disable, prepare_remove and recover. Only prepare_profile may be added. Keep the helper and all its host inputs byte-identical. Use a single loader. Store mutable player data outside the reviewed package.
 
 Publish the ZIP, ordinary .update.json and .managed-update.json together on the same GitHub release. The latter binds protocol, mod ID, installed and offered versions, original tree fingerprint, ZIP SHA-256, helper entry and every host input digest. Supply each dependency to the generator. Inspect the result. The player reviews the source, target and hashes and explicitly authorizes this transition.
 

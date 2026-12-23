@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import zipfile
 
-from build_managed_update import inspect_release
+from build_managed_update import inspect_release, same_lifecycle
 
 
 def inspect(path, extra):
@@ -31,7 +31,7 @@ def build(old_zip, new_zip, old_extra=(), new_extra=()):
     before, after = old.pop('version'), new.pop('version')
     api = new.get('launcherApi') or {}
     required = {'install', 'verify', 'prepare_disable', 'prepare_remove', 'recover'}
-    if (old != new or before == after or new['kind'] != 'loader'
+    if (not same_lifecycle(old, new) or before == after or new['kind'] != 'loader'
             or new['activation']['strategy'] != 'loader_rename' or new['restart'] != 'game_server'
             or 'docker' not in new['supportedBackends'] or 'docker' in new or api.get('version') != 1
             or 'enabledUpdate' in api or api['helper']['runtime'] != 'node'

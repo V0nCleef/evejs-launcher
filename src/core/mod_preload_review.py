@@ -33,18 +33,19 @@ _PLAYER_BRIDGE = {
 }
 # Compare as complete records. Independent per-file lists would accept a
 # mixture of the redirect-aware loader and older drone controls.
+_BRIDGE_1246 = {
+    **_PLAYER_BRIDGE,
+    "loader.js": "5b5416753fb68431eca4e0d01c136ccb89b048274e785a35b477cc9f0cffd3b2",
+    "lib/bridge.js": "ac82bc8586a08a12f104b572a6d79ef2689574acb7c285dbdb996aada267e255",
+    "lib/controller.js": "df7260f7ea39f9bcedcfd8210399de5b64c7af5736bd51cf04b1f2df6fb9ec47",
+}
 _PLAYER_BRIDGES = (
     _PLAYER_BRIDGE,
     {
         **_PLAYER_BRIDGE,
         "lib/controller.js": "3bbd93fee6faf75c8d82e7020d71a1ff1aaaf4f885a1121c9df758d0c7401ba4",
     },
-    {  # AutoMining 1.2.46
-        **_PLAYER_BRIDGE,
-        "loader.js": "5b5416753fb68431eca4e0d01c136ccb89b048274e785a35b477cc9f0cffd3b2",
-        "lib/bridge.js": "ac82bc8586a08a12f104b572a6d79ef2689574acb7c285dbdb996aada267e255",
-        "lib/controller.js": "df7260f7ea39f9bcedcfd8210399de5b64c7af5736bd51cf04b1f2df6fb9ec47",
-    },
+    _BRIDGE_1246,
 )
 _MINING_INPUTS = frozenset([
     "0a4a64ee74d915099dc268acd4ff0cf6eeb5de4e11011797ac04fd0372aa93b5",
@@ -69,6 +70,13 @@ _MINING_INPUTS = frozenset([
     "f2438e3db2d0d920251cdf9908c093157b1bbd09629b290a2e581ab92b1bde69",
     "f427034b191b346d2eb8fd168199d1bf04f83e15fbf1d40e23230249423f1ca1"
 ])
+# The current guard consumes the same data-only profiles as any other loader.
+# Older guards enforce their own fixed inputs. Never widen them via metadata.
+_MINING_GUARD = "lib/miningCompatibility.js"
+_PROFILE_BRIDGE = {
+    **_BRIDGE_1246,
+    _MINING_GUARD: "26c2e6b781032d261cf3c36f8d3a7173076a545759ff921e7c940457427f2da1",
+}
 _GUARDS = {
     _MINER: {
         "loader.js": "24fe615e887839594be77833adb92885983aa70e39c07cc42843972ffeb75f0d",
@@ -135,7 +143,7 @@ def buyers_restriction(root, *, selected_lu=False):
 
 
 def tracked(descriptor):
-    return (descriptor is not None and descriptor.id in _GUARDS
+    return (descriptor is not None and (descriptor.id in _GUARDS or getattr(descriptor, "preload", None) is not None)
             and getattr(descriptor, "activation_strategy", None) == "loader_rename")
 
 
@@ -171,6 +179,8 @@ class Review:
 def _digest(root, relative, *, normalize=False):
     from .mod_runtime_state import ModRuntimeStateError, _read_stable_bounded_file
     file = _safe_path(root, PurePosixPath(relative), "Preload input", file=True)
+    if file.lstat().st_nlink != 1:
+        raise ValueError("Preload inputs must not be hard links.")
     data = _read_stable_bounded_file(file, 2 * 1024 * 1024, label="Preload input", error_type=ModRuntimeStateError)
     return hashlib.sha256(data.replace(b"\r\n", b"\n") if normalize else data).hexdigest()
 
@@ -205,7 +215,7 @@ def preload_update_warning(mods, target_version):
 
 
 def _inspect_source(descriptor, *, target_version=None):
-    if not tracked(descriptor):
+    if not tracked(descriptor) or descriptor.id not in _GUARDS:
         return None
     name = _LABELS[descriptor.id]
     warning = "Preload unverified. This package has different or unreadable checks."
@@ -225,17 +235,25 @@ def _inspect_source(descriptor, *, target_version=None):
         loader = resolve_loader_state(descriptor.folder, root=root).selected_path
         if not loader:
             return unreviewed
-        guard = "lib/miningCompatibility.js"
-        if descriptor.id == _MINER and _digest(root, (folder / guard).as_posix()) == _PLAYER_BRIDGE[guard]:
+        guard = _MINING_GUARD
+        guard_hash = _digest(root, (folder / guard).as_posix()) if descriptor.id == _MINER else None
+        if guard_hash in (_PLAYER_BRIDGE[guard], _PROFILE_BRIDGE[guard]):
             # Compare exact bytes once per input, including the selected loader.
-            actual = {guard: _PLAYER_BRIDGE[guard]}
+            actual = {guard: guard_hash}
             for path in _PLAYER_BRIDGE:
                 if path != guard:
                     relative = folder / (loader.name if path == "loader.js" else path)
                     actual[path] = _digest(root, relative.as_posix())
+            target = "server/src/services/mining/miningRuntime.js"
+            if actual == _PROFILE_BRIDGE:
+                spec = getattr(descriptor, "preload", None)
+                if (spec is None or dict(spec.package) != actual
+                        or any(len(row) != 1 or row[0][0] != target for row in spec.profiles)):
+                    return unreviewed
+                return Review(name, reason="Author file checks passed. Runtime activity is unconfirmed.",
+                              reviewed=True, player_bridge=True)
             if actual not in _PLAYER_BRIDGES:
                 return unreviewed
-            target = "server/src/services/mining/miningRuntime.js"
             try:
                 supported = _digest(root, target) in _MINING_INPUTS
             except (OSError, ValueError, RuntimeError):
@@ -300,7 +318,7 @@ def _old_support(descriptor, source):
     return False
 
 
-def inspect_preload(descriptor, *, selected_lu=False):
+def _legacy_review(descriptor, *, selected_lu=False):
     from dataclasses import replace
     from .lu_authors import lu_source_registration
     source = _inspect_source(descriptor)
@@ -344,6 +362,41 @@ def inspect_preload(descriptor, *, selected_lu=False):
     else:
         reason = "AutoMining is blocked. This package can leave mining inactive even when Game starts. Leave it disabled or use an update reviewed for Living Universe mining."
     return replace(source, restriction=reason)
+
+
+def inspect_preload(descriptor, *, selected_lu=False):
+    """Author checks may add a refusal, never override a protected review."""
+    legacy = _legacy_review(descriptor, selected_lu=selected_lu)
+    spec = getattr(descriptor, "preload", None)
+    if spec is None or (legacy and (legacy.restriction or legacy.conflicts)):
+        return legacy
+    name = descriptor.display_name
+    try:
+        from .mod_api_manifest import read_api_manifest
+        if read_api_manifest(descriptor.root, descriptor.folder) != descriptor:
+            raise ValueError
+        root = descriptor.root.resolve(strict=True)
+        folder = descriptor.folder.relative_to(root)
+        loader = resolve_loader_state(descriptor.folder, root=root).selected_path
+        if not loader:
+            raise ValueError
+        for path, digest in spec.package:
+            actual = loader.name if path == "loader.js" else path
+            if _digest(root, (folder / actual).as_posix()) != digest:
+                raise ValueError
+    except (OSError, ValueError, RuntimeError):
+        return Review(name, restriction=f"{name} package files differ from the author’s checks. Reinstall a matching package.")
+    try:
+        hashes = []
+        for path, _ in spec.profiles[0]:
+            hashes.append((path, _digest(root, path)))
+    except (OSError, ValueError, RuntimeError):
+        return Review(name, restriction=f"{name} could not check {path}. Check the selected server folder.")
+    if tuple(hashes) not in spec.profiles:
+        paths = ", ".join(path for path, _ in hashes)
+        return Review(name, restriction=f"{name} is incompatible with this combination of server files ({paths}). "
+                      "Disable the mod or install a compatible release.")
+    return legacy or Review(name, reason="Author file checks passed. Runtime activity is unconfirmed.")
 
 
 def require_safe_support(descriptor, *, docker=False, selected_lu=False):

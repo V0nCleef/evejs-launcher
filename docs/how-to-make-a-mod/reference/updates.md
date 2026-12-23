@@ -208,8 +208,12 @@ Only `prepare_profile` may be added. Omit `docker` and `launcherApi.enabledUpdat
 
 Create two ZIPs from separate copies of the package, each with a single
 manifest and a single recognized loader. Change the manifest version in the
-second copy to `1.0.1`. Keep every other manifest field and **all** host helper
-inputs identical. The server loader may change. In this example the release
+second copy to `1.0.1`. From 2.1.8 you can also revise `compatibility.evejsVersions`
+and [preload profiles](manifest.md). Retain an existing preload declaration.
+Keep every other manifest field and **all** host helper inputs identical for v1.
+For changed inputs, review both versions and use the [v2 builder](../../../examples/tools/build_changed_host_update.py)
+with both ZIPs. Its output binds the old and new trees and helper files.
+The server loader may change. In this example the release
 asset template is `Orbit-{version}.zip`. Use Python 3.11 or newer from the
 extracted examples root with these local filenames.
 

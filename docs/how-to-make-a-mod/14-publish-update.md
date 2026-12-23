@@ -38,10 +38,20 @@ Use one mod version across the manifest, tag and ZIP. Here the mod is `1.2.3`. A
 
 For a supported Native loader that must preserve work in progress, declare `launcherApi.enabledUpdate` with exact `fromVersions`. Snapshot in `prepare_update`, replace in `apply_update`, then finalize in `commit_update` or restore in `rollback_update`. Test retries after a lost reply. The handoff includes the full update contract.
 
+## Check server files before startup
+
+If your loader depends on exact scripts, test each server first. Run the example command below and paste the output into your manifest under `compatibility.preload`. Launcher 2.1.8 checks one complete set at a time. Add a tested set with your next mod update. Keep the runtime checks in your loader, especially for Docker.
+
+`reference/manifest.md` · `compatibility.preload`
+
 ---
 
 ## Code examples
 
 ```powershell
 python build_mod_update_metadata.py YourMod-1.2.3.zip
+```
+
+```text
+python tools/build_preload_profile.py MyMod --root Classic --root LivingUniverse --server server/src/services/mining/miningRuntime.js --input lib/guard.js
 ```

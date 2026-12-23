@@ -422,8 +422,12 @@ def _install_release(mod, release, operation, *, guard, downloader, progress, ap
                 raise ModUpdateError(str(exc)) from exc
             old_manifest = json.loads(descriptor.manifest_path.read_bytes())
             new_manifest = json.loads(candidate.manifest_path.read_bytes())
-            if ({k: v for k, v in old_manifest.items() if k != 'version'}
-                    != {k: v for k, v in new_manifest.items() if k != 'version'}):
+            # Both descriptors have already passed strict schema validation.
+            # Archive and tree fingerprints still cover all compatibility data.
+            def lifecycle(doc):
+                return {k: v for k, v in doc.items() if k not in ('version', 'compatibility')}
+            if (lifecycle(old_manifest) != lifecycle(new_manifest)
+                    or (descriptor.preload and not candidate.preload)):
                 raise ModUpdateError('The author host lifecycle or package declaration changed.')
             client_identity = approved_host_release.client
             guard = _guard_physical_client(guard, operation, client_identity)

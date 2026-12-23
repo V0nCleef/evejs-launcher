@@ -55,6 +55,12 @@ class ClientMenuSpec:
 
 
 @dataclass(frozen=True)
+class PreloadCompatibility:
+    package: tuple[tuple[str, str], ...]
+    profiles: tuple[tuple[tuple[str, str], ...], ...]
+
+
+@dataclass(frozen=True)
 class ModApiDescriptor:
     id: str
     display_name: str
@@ -81,6 +87,7 @@ class ModApiDescriptor:
     evejs_versions: tuple[str, ...] | None = None
     client_menu: ClientMenuSpec | None = None
     docker: object | None = None
+    preload: PreloadCompatibility | None = None
 
 
 def _text(value, label: str, maximum: int = 128, *, empty: bool = False) -> str:
@@ -133,6 +140,38 @@ def _object(pairs):
             raise ModApiManifestError(f"Duplicate manifest key: {key}.")
         value[key] = item
     return value
+
+
+def _preload_compatibility(value):
+    """Data only. Never run a helper or allow reads of user files."""
+    spec = _keys(value, {"schemaVersion", "package", "profiles"}, set(), "Preload compatibility")
+    if type(spec["schemaVersion"]) is not int or spec["schemaVersion"] != 1:
+        raise ModApiManifestError("Unsupported preload compatibility schema.")
+
+    def files(record, server=False):
+        if not isinstance(record, dict) or not 1 <= len(record) <= (8 if server else 32):
+            raise ModApiManifestError("Invalid preload file count.")
+        seen = set()
+        for key, digest in record.items():
+            path = _relative_path(key, "Preload file")
+            if (key.casefold() in seen or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.\-/]*", key)
+                    or any(p.startswith(".") for p in path.parts)
+                    or (server and (path.parts[:2] != ("server", "src") or path.suffix != ".js"))
+                    or (not server and (path.suffix not in (".js", ".cjs", ".mjs", ".json")
+                                        or key.casefold() == API_MANIFEST_FILENAME))
+                    or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)):
+                raise ModApiManifestError("Invalid preload path or SHA-256.")
+            seen.add(key.casefold())
+        return tuple(sorted(record.items()))
+
+    package = files(spec["package"])
+    profiles = spec["profiles"]
+    if "loader.js" not in spec["package"] or not isinstance(profiles, list) or not 1 <= len(profiles) <= 64:
+        raise ModApiManifestError("Preload needs loader.js and 1 to 64 profiles.")
+    records = tuple(files(p, True) for p in profiles)
+    if len(set(records)) != len(records) or any(p.keys() != profiles[0].keys() for p in profiles):
+        raise ModApiManifestError("Use distinct complete profiles with the same server paths.")
+    return PreloadCompatibility(package, records)
 
 
 def read_api_manifest(root: str | Path, folder: str | Path, payload: dict | None = None) -> ModApiDescriptor:
@@ -284,7 +323,12 @@ def read_api_manifest(root: str | Path, folder: str | Path, payload: dict | None
         relationships.append(values)
     updates = None
     from .mod_evejs_compatibility import parse_evejs_versions
-    compatibility = _keys(payload.get('compatibility', {}), set(), {'evejsVersions'}, 'Compatibility')
+    compatibility = _keys(payload.get('compatibility', {}), set(), {'evejsVersions', 'preload'}, 'Compatibility')
+    preload = None
+    if "preload" in compatibility:
+        if kind != "loader" or restart != "game_server":
+            raise ModApiManifestError("Preload compatibility requires a game_server loader.")
+        preload = _preload_compatibility(compatibility["preload"])
     try:
         evejs_versions = parse_evejs_versions(compatibility.get('evejsVersions'))
     except ValueError as exc:
@@ -329,4 +373,4 @@ def read_api_manifest(root: str | Path, folder: str | Path, payload: dict | None
             raise ModApiManifestError("Docker-only server preparation must declare its container action.")
     return ModApiDescriptor(mod_id, name, version, description, kind, tuple(backends), restart, strategy,
                             config_path, config_key, versions, launcher_api, settings, manifest, root, folder, identity,
-                            *relationships, updates, evejs_versions, client_menu, docker)
+                            *relationships, updates, evejs_versions, client_menu, docker, preload)

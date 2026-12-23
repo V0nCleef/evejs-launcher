@@ -4,6 +4,58 @@
 
 The filename is `evejs-launcher.mod.json`. It is a JSON object limited to 1 MiB. Duplicate properties, non-finite numbers, unsupported fields and unsafe paths fail validation. Parsing never runs a helper.
 
+## Check server files before a loader starts
+
+Launcher 2.1.8 adds optional `compatibility.preload` for schema-3 loaders with
+`loader_rename` and `game_server` restart. Older launchers reject this field.
+Tell players to update their launcher first. Use `evejsVersions` for advisory
+release labels. Use a file profile when a change to a particular script would
+make your mod unsafe or silently inactive. Two worlds can report the same
+EveJS version and ship different files.
+
+1. Test the final package against each server build you support. Keep runtime checks inside your mod, including checks inside Docker.
+2. From the extracted examples, run the [profile builder](../../../examples/tools/build_preload_profile.py) with a path to your mod and one or more tested server roots. It prints JSON without running the mod or changing files.
+
+```text
+python tools/build_preload_profile.py MyMod --root Classic --root LivingUniverse --server server/src/services/mining/miningRuntime.js --input lib/guard.js
+```
+
+3. Paste the output as the value of `compatibility.preload` in `evejs-launcher.mod.json`. Keep your other compatibility fields alongside it. Each hash below is an example. Use the actual output for your files.
+
+```json
+{
+  "compatibility": {
+    "evejsVersions": ["261223.2"],
+    "preload": {
+      "schemaVersion": 1,
+      "package": {
+        "loader.js": "1111111111111111111111111111111111111111111111111111111111111111",
+        "lib/guard.js": "2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      "profiles": [
+        {"server/src/services/mining/miningRuntime.js": "3333333333333333333333333333333333333333333333333333333333333333"},
+        {"server/src/services/mining/miningRuntime.js": "4444444444444444444444444444444444444444444444444444444444444444"}
+      ]
+    }
+  }
+}
+```
+
+4. Test a matching installation, a changed script, and an update from the previous package. Bump the mod version, rebuild the ZIP and regenerate [update metadata](updates.md). Only `evejsVersions` goes into the ordinary update sidecar. The profiles travel inside the ZIP.
+
+The launcher uses lowercase SHA-256 of exact file bytes. Test both line endings if needed.
+List `loader.js` even when shipped disabled. Add up to 31 fixed JS, CJS, MJS
+or JSON package inputs. Omit the manifest and mutable settings. Each of 1–64
+distinct profiles must name the same 1–8 JavaScript files under `server/src/`.
+Use regular files up to 2 MiB each, forward slashes and relative paths.
+All server files must match one complete profile. A mixture fails.
+
+An unreadable or mismatched file blocks activation and Game startup. The
+player can still disable the mod. Docker checks the local project. It cannot
+prove which files an existing container sees. A match grants no permissions,
+approves no helpers and cannot override edition, wallet or protected code
+checks. Recheck the actual runtime in your loader before applying changes.
+
 ## Complete small example
 
 ```json
