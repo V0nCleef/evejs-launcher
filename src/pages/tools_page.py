@@ -441,7 +441,7 @@ class ToolsPage(QWidget):
         self.evejs_update_button = QPushButton("Update EveJS from ZIP")
         self.evejs_update_button.setProperty("class", "signalSecondary")
         self.evejs_update_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.evejs_update_button.setToolTip("Open the updater supplied by EveJS")
+        self.evejs_update_button.setToolTip("Review an EveJS release ZIP for this Classic installation")
         self.evejs_update_button.clicked.connect(self.evejs_update_requested)
         self.page_header.add_action(self.evejs_update_button)
         root.addWidget(self.page_header)

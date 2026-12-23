@@ -79,6 +79,8 @@ def _inventory(root):
             if part == LOCK_RELATIVE_PATH:
                 continue
             info = path.lstat()
+            _require(not (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT),
+                     "The installation contains a linked Windows folder or file.")
             _require(info.st_dev == device, "Separate mounted data must stay with its original installation.")
             if stat.S_ISDIR(info.st_mode):
                 _require(not path.is_mount(), "A mounted directory cannot be included in this Classic backup.")
@@ -291,6 +293,28 @@ def _classic(request):
     return current
 
 
+def _check_market_mods(root, current, target):
+    """Detect modified Market inputs before the stock-only program swap."""
+    from .mod_inventory import load_mod_inventory
+    from .mod_preload_review import preload_update_warning
+    mods = load_mod_inventory(str(root)).mods
+    warning = preload_update_warning(mods, target)
+    _require(not warning, warning)
+    if not any(mod.active for mod in mods):
+        return
+    for key in stock.RELEASES[current][0]:
+        if key.startswith("externalservices/market-server/") and key.endswith((".rs", "Cargo.toml", "Cargo.lock")):
+            try:
+                stock._stock(root, key, current)
+            except stock.ArchiveRequired as exc:
+                raise LinuxSetupError(
+                    f"Market source differs from the original release ({key}). "
+                    "Disable the mod that changed Market in Mods and restore the original files "
+                    "before updating Classic. Keep your Market data and settings. "
+                    "After the update, enable a compatible version of the mod."
+                ) from exc
+
+
 def maintain(request):
     from .linux_static_data import install_node_dependencies
     root, action = request.root, request.action
@@ -310,6 +334,7 @@ def maintain(request):
         if action == Action.PREVIEW_UPDATE:
             with tempfile.TemporaryDirectory() as name:
                 version = _unpack_update(request.release_zip, Path(name), request.expected_release).version
+            _check_market_mods(root, installed.version, version)
             return f"Classic {installed.version} → {version}. The original program, Game and Market stay in one backup."
     elif action in (Action.RESTORE, Action.RESTORE_PROGRAM, Action.RESTORE_DATA):
         selected = next((p for p in paths if p.name == request.backup), None)
@@ -321,6 +346,7 @@ def maintain(request):
     def change(candidate, folder):
         if action == Action.UPDATE:
             release = _unpack_update(request.release_zip, folder, request.expected_release)
+            _check_market_mods(root, installed.version, release.version)
             _require(tuple(map(int, release.version.split("."))) >= tuple(map(int, installed.version.split("."))),
                      "Use a verified backup to roll Classic back.")
             _copy(root, candidate)
@@ -347,8 +373,12 @@ def maintain(request):
             _backup(source.parent)
         _check_plain(candidate / _CONF)
         if action in (Action.UPDATE, Action.RESTORE_PROGRAM):
-            prepared = replace(installed, root=candidate)
-            install_node_dependencies(prepared, setup_environment(candidate, prepared.server_environment()))
+            prepared = replace(installed, root=candidate, version=release.version if action == Action.UPDATE else other)
+            env = setup_environment(candidate, prepared.server_environment())
+            install_node_dependencies(prepared, env)
+            if action == Action.UPDATE and release.version == stock.DECEMBER_RELEASE:
+                from .linux_static_data import refresh_classic_data
+                refresh_classic_data(prepared, env)
     return _transaction(request, change)
 
 

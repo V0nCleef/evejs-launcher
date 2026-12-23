@@ -16,6 +16,68 @@ from src.core.mod_settings_schema import SETTINGS_LAYOUT_FILENAME
 SOURCE = dict(provider='github', repository='V0nCleef/EveJS-DLSS5', asset='EveJS-DLSS5-{version}.zip', preserveFiles=['config.json'])
 
 
+@pytest.mark.parametrize("winerror,failures,attempts", [(5, 1, 2), (32, 2, 3), (5, 9, 5), (None, 1, 1)])
+def test_update_journal_lock(tmp_path, monkeypatch, winerror, failures, attempts):
+    dest = tmp_path / "update.json"
+    dest.write_text("previous")
+    pending = dict(schemaVersion=1, phase="prepared")
+    replace = mod_updates.os.replace
+    calls = []
+
+    def locked(source, target):
+        assert dest.read_text() == "previous"
+        assert json.loads(source.read_text()) == pending
+        calls.append(target)
+        if len(calls) <= failures:
+            error = PermissionError("locked")
+            if winerror is not None:
+                error.winerror = winerror
+            raise error
+        replace(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mod_updates.os, "replace", locked)
+        patch.setattr(mod_updates.time, "sleep", lambda delay: None)
+        if failures >= attempts:
+            with pytest.raises(PermissionError):
+                mod_updates._save(dest, pending)
+            assert dest.read_text() == "previous"
+        else:
+            mod_updates._save(dest, pending)
+            assert json.loads(dest.read_text()) == pending
+    assert calls == [dest] * attempts
+
+
+@pytest.mark.parametrize("drift", ["none", "target", "source"])
+def test_locked_package_move_does_not_replace_changed_paths(tmp_path, monkeypatch, drift):
+    source, target = tmp_path / "source", tmp_path / "target"
+    source.mkdir()
+    rename = Path.rename
+    calls = []
+
+    def once(path, dest):
+        calls.append(dest)
+        if len(calls) == 1:
+            if drift == "target":
+                dest.mkdir()
+            elif drift == "source":
+                rename(path, tmp_path / "moved")
+                path.mkdir()
+            error = PermissionError("locked")
+            error.winerror = 5
+            raise error
+        return rename(path, dest)
+
+    monkeypatch.setattr(Path, "rename", once)
+    if drift == "none":
+        mod_updates._rename_package(source, target)
+        assert len(calls) == 2 and target.is_dir() and not source.exists()
+    else:
+        with pytest.raises(PermissionError):
+            mod_updates._rename_package(source, target)
+        assert len(calls) == 1 and source.is_dir()
+
+
 def release(version='1.1.0', data=b'zip'):
     return dict(draft=False, prerelease='-' in version, tag_name='v' + version, body='# Changelog\n<script>never execute</script>',
                 html_url='https://github.com/V0nCleef/EveJS-DLSS5/releases/tag/v' + version,
@@ -74,7 +136,7 @@ def replacement_includes_layout():
 
 
 @pytest.fixture
-def fixture(tmp_path, monkeypatch, replacement_includes_layout):
+def fixture(tmp_path, monkeypatch, replacement_includes_layout, request):
     from src import config
     from src.core import mod_management
     monkeypatch.setattr(config, 'CONFIG_DIR', tmp_path / 'appdata')
@@ -85,7 +147,8 @@ def fixture(tmp_path, monkeypatch, replacement_includes_layout):
     root = tmp_path / 'EveJS'
     target = root / 'mods' / 'Example'
     target.mkdir(parents=True)
-    manifest = dict(schemaVersion=3, id='author.example', displayName='Example', version='1.0.0',
+    mod_id = getattr(request, 'param', 'author.example')
+    manifest = dict(schemaVersion=3, id=mod_id, displayName='Example', version='1.0.0',
                     kind='loader', activation=dict(strategy='loader_rename'), restart='game_server', updates=SOURCE)
     (target / 'evejs-launcher.mod.json').write_text(json.dumps(manifest))
     (target / 'loader.js').write_text('//old')
@@ -100,8 +163,100 @@ def fixture(tmp_path, monkeypatch, replacement_includes_layout):
         if replacement_includes_layout:
             output.writestr(f'Example/{SETTINGS_LAYOUT_FILENAME}', '{"layout":"incoming"}')
     offer = select_release(parse_update_source(SOURCE), '1.0.0', [release(data=archive.read_bytes())])
-    offer = validate_release_metadata(offer, dict(schemaVersion=1, id='author.example', version='1.1.0', asset='EveJS-DLSS5-1.1.0.zip'))
+    offer = validate_release_metadata(offer, dict(schemaVersion=1, id=mod_id, version='1.1.0', asset='EveJS-DLSS5-1.1.0.zip'))
     return root, target, offer, lambda _release, destination: shutil.copyfile(archive, destination)
+
+
+def test_disabled_managed_commit_rebinds_only_after_decision_and_survives_retry(fixture, monkeypatch):
+    from src.core import mod_enabled_updates as enabled
+    from src.core.mod_operations import change_mod_state
+    from src.core.mod_activation_state import read_mod_activation_state
+    from src.core.mod_runtime_state import mod_contract_sha256
+    from src.core.mod_lifecycle_lock import acquire_mod_lifecycle_lock
+    root, target, _, _ = fixture
+    change_mod_state(scan_mods(root)[0], False, ModOperationContext(root))
+    old = mod_contract_sha256(scan_mods(root)[0])
+    manifest = target / "evejs-launcher.mod.json"
+    manifest.write_text(json.dumps(dict(json.loads(manifest.read_text()), version="1.1.0")))
+    new = mod_contract_sha256(scan_mods(root)[0])
+    assert old != new
+    packages = mod_updates.LocalModPackages(root)
+    data = dict(target="mods/Example", enabled=False, disabledContract=old,
+                schemaVersion=enabled.market.SCHEMA, modId="author.example", newVersion="1.1.0",
+                newFingerprint=enabled.package_fingerprint(target, packages))
+    def pending():
+        intent, = read_mod_activation_state(root).intents
+        assert not intent.desired
+        return intent.contract_sha256
+    decisions = []
+    monkeypatch.setattr(enabled, "_registry", lambda *args, **kwargs: None)
+    monkeypatch.setattr(enabled.market, "check_binding", lambda *args: None)
+    monkeypatch.setattr(enabled, "_save", lambda j, d, phase: decisions.append((phase, pending())))
+    def provider(*args):
+        assert pending() == new
+        if len(decisions) == 1:
+            raise RuntimeError("lost acknowledgement")
+    monkeypatch.setattr(enabled, "_call", provider)
+    with acquire_mod_lifecycle_lock(root):
+        with pytest.raises(RuntimeError, match="lost acknowledgement"):
+            enabled._finish_commit(packages, None, data, None, lambda: None)
+        enabled._finish_commit(packages, None, data, None, lambda: None)
+    assert decisions == [("committing", old), ("committing", new), ("complete", new)]
+
+
+@pytest.mark.parametrize("fixture,scenario", [
+    ("automining", "blocked"), ("automining", "success"), ("automining", "interrupted"),
+    ("author.example", "success"), ("author.example", "interrupted"),
+], indirect=["fixture"])
+def test_disabled_loader_update_keeps_pending_intent(fixture, monkeypatch, scenario):
+    from src.core import mod_preload_review as pre
+    from src.core.mod_operations import change_mod_state
+    from src.core.mod_activation_state import (
+        ModActivationStatus, project_mod_activation, read_mod_activation_state,
+    )
+
+    root, target, offer, downloader = fixture
+    operation = ModOperationContext(root)
+    assert not change_mod_state(scan_mods(root)[0], False, operation)
+
+    def check_off(version):
+        mod, = scan_mods(root)
+        assert mod.version == version and not mod.active
+        intent, = read_mod_activation_state(root).intents
+        assert not intent.desired
+        assert project_mod_activation(mod, None, intent).status is ModActivationStatus.RESTART_REQUIRED
+        return mod
+
+    original = check_off('1.0.0')
+    if original.id == "automining" and scenario != 'blocked':
+        # Only the transaction is under test here. The tiny loader is not a real bridge.
+        monkeypatch.setattr(pre, 'require_candidate', lambda *args: None)
+
+    class Interrupted(BaseException):
+        pass
+
+    def progress(phase, *_):
+        if scenario == 'interrupted' and phase == 'Verifying installation':
+            raise Interrupted
+
+    def update():
+        mod_updates.install_release(original, offer, operation, guard=lambda: None,
+                                    downloader=downloader, progress=progress)
+
+    if scenario == 'blocked':
+        with pytest.raises(ValueError, match='different or unreadable checks'):
+            update()
+        assert (target / 'loader.js.disabled').read_text() == '//old'
+    elif scenario == 'interrupted':
+        with pytest.raises(Interrupted):
+            update()
+        check_off('1.1.0')
+        (journal, _), = mod_updates.pending_updates(root)
+        mod_updates.recover_update(journal, operation, guard=lambda: None)
+    else:
+        update()
+    check_off('1.1.0' if scenario == 'success' else '1.0.0')
+    assert not mod_updates.pending_updates(root)
 
 
 @pytest.mark.parametrize("replacement_includes_layout", [True, False], ids=["replace-layout", "remove-layout"])

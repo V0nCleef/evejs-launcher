@@ -20,6 +20,8 @@ Add `updates` to your schema-3 manifest before distributing the first version. U
 
 Keep the source and `preserveFiles` list stable. Existing `mod` settings files are included automatically. List additional relative configuration paths only. Test a non-default value and the enabled state before and after the update with clients and test services stopped.
 
+Test a disabled loader too. Turn it off, update while a restart is pending, then restart Game and confirm it stays off. Enable it and restart again. Repeat after rolling back. Keep the mod ID and activation strategy unchanged.
+
 [14. Publish a mod update](14-publish-update.md) · [18. Keep mods working through EveJS updates](18-evejs-upgrades.md)
 
 ## Managed Docker updates with a host helper

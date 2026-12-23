@@ -43,6 +43,8 @@ class OrbitMixin:
     orbit_connected = False
 
     def __init__(self,**kwargs):
+        # A returning player can open Saves without ever starting the intro tour.
+        self.tour_active=False
         self.prefs=QSettings(str(config.CONFIG_DIR/'orbit.ini'),QSettings.Format.IniFormat)
         if 'intro_prefs' not in vars(self):self.intro_prefs=self.prefs
         self.empire=empires.selected(self.intro_prefs)

@@ -16,6 +16,7 @@ from src.core.evejs_update_handoff import (
     open_windows_updater, prepare_release,
 )
 from src.core.host import IS_LINUX
+from src.core import classic_docker_update
 from src.core.mod_evejs_compatibility import installed_evejs_version
 from src.core.save_backup import BACKUP_FILTER, BACKUP_SUFFIX, backup_save, suggested_backup_name
 from src.core.save_migration import SaveInstallation
@@ -30,6 +31,7 @@ class EveJSUpdateDialog(QDialog):
         self.setWindowTitle("Update EveJS from ZIP")
         self.setMinimumWidth(530)
         self.target = target
+        self._managed = classic_docker_update.generated(target)
         self.archive = archive
         self._release = None
         self._future = None
@@ -54,7 +56,7 @@ class EveJSUpdateDialog(QDialog):
         info.setWordWrap(True)
         info.setText(
             "The launcher backs up the stopped Classic world and verifies the replacement before switching."
-            if IS_LINUX else
+            if IS_LINUX or self._managed else
             "The EveJS updater opens with the selected installation and release. "
             "Check the folder and backend there, then choose Preview or Update now."
         )
@@ -83,7 +85,7 @@ class EveJSUpdateDialog(QDialog):
         self.close_button = QPushButton("Close", self)
         self.close_button.clicked.connect(self.reject)
         buttons.addWidget(self.close_button)
-        self.open_button = QPushButton("Back up and update" if IS_LINUX else "Open official updater", self)
+        self.open_button = QPushButton("Back up and update" if IS_LINUX or self._managed else "Open official updater", self)
         self.open_button.clicked.connect(self._open)
         buttons.addWidget(self.open_button)
         self.close_button.setDefault(True)
@@ -128,7 +130,10 @@ class EveJSUpdateDialog(QDialog):
         if not self.open_button.isEnabled():
             return
         self._open_attempted = True
-        if IS_LINUX:
+        if self._managed:
+            self.status.setText("Building the Docker image, backing up Game and Market and refreshing game data. Keep this window open.")
+            self._run("open", classic_docker_update.apply, self.target, self._release)
+        elif IS_LINUX:
             self.status.setText("Preparing a backup and applying the selected Classic release. Keep this window open.")
             self._run("open", apply_linux_update, self.target, self.archive,
                       self._release.version)
@@ -175,7 +180,10 @@ class EveJSUpdateDialog(QDialog):
         if code:
             message = "The updater closed with an error. Share its log with EveJS support."
         elif after and after != self.target.current_version:
-            message = f"EveJS now reports {after}. Check the updater log and verify your world before deleting backups."
+            message = (f"EveJS now reports {after}. Game and Market were backed up together. "
+                       "See the launcher log for the backup folder. Start the stack and verify your world."
+                       if self._managed else
+                       f"EveJS now reports {after}. Check the updater log and verify your world before deleting backups.")
         else:
             message = "The updater closed. The selected installation still reports the same EveJS version."
         self.status.setText(message)

@@ -18,7 +18,7 @@ MetadataStatus = Literal["valid", "missing", "invalid_or_conflicting"]
 
 _MAX_SOURCE_BYTES = 2 * 1024 * 1024
 _VERSION_METADATA_PATHS = (Path("package.json"), Path("config/version.json"))
-SHARED_STORE_EVEJS_VERSIONS = frozenset({"261125.3", "261126.2", "261130.2"})
+SHARED_STORE_EVEJS_VERSIONS = frozenset({"261125.3", "261126.2", "261130.2", "261223.2"})
 SHARED_STORE_APPLICATION_ID = 0x45564744
 SHARED_STORE_SCHEMA_VERSIONS = (35, 36)
 CONFIG_PREFLIGHT_VERSIONS = frozenset({

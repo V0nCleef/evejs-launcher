@@ -2,6 +2,18 @@
 
 ## Changelog
 
+## v2.1.7 · Classic and AutoMining compatibility (unreleased)
+
+- Added **Start fresh EveJS Classic** and **Start fresh Living Universe** to Playthrough Manager. **Add** now opens the matching setup for your active edition. A paused LU installation still offers **Resume LU setup**.
+- Added support for the original EveJS Classic 261223.2 ZIP. It uses EVE client build 3724492 and requires a game data rebuild. Back up your world and Market together first.
+- Launcher-created Classic Docker projects can update from 261130.2 without switching to the default Docker volumes. The launcher backs up the stopped project, fills in missing settings and rebuilds the game data.
+- Fixed an error that could pop up when you opened Characters before starting the introductory tour.
+- NPC Market Buyers 0.1.40 is incompatible with Classic 261223.2. Update Buyers to 0.1.41 before upgrading Classic. On Linux Native, disable Buyers in Mods first so it can restore the original Market files, then re-enable it after the upgrade. Living Universe keeps its bundled EveJS version.
+- Fixed a missing manifest error when opening a fresh Linux Classic client under Proton. The launcher now completes setup on the new client copy and leaves the source files alone.
+- AutoMining 1.2.46 can be updated and enabled on EveJS Classic and Living Universe. The launcher checks the complete set of reviewed files and rejects mixed versions.
+- If you updated while AutoMining was disabled, you can enable it in Mods and restart Game. There’s no need to reinstall the mod.
+- Updating a disabled copy now keeps its pending restart status in sync. If the update is interrupted, recovery restores the previous version and its disabled state.
+
 ## v2.1.6 · Local mod updates and Lyra alerts
 
 - Use **Mods → Add ZIP** to replace a matching standalone loader after review. The launcher keeps its position and enabled state. Back up any settings stored inside the mod folder first. Packages with their own installation or cleanup steps still need their usual updater.

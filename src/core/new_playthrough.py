@@ -15,14 +15,17 @@ import tempfile
 import uuid
 from zipfile import ZipFile
 
-from .playthrough_catalog import FILES, PREVIOUS
+from .playthrough_catalog import CLASSIC_261223, FILES, PREVIOUS
 from .host import IS_WINDOWS, IS_LINUX, external_process_environment
 
 VERSION = "261130.2"
 OLDER = "261126.2"
 INNER = "28a94955024ed488ddf862975422614a6d06e0208276575fffeaa3d2b90b4ddb"
 OUTER = "ec284dbf1497fb03bce432364de33d67d94c3252ae6e1ff177db6b8ac89399fa"
+DECEMBER_RELEASE = "261223.2"
+DECEMBER_SHA256 = "33c9794dd58407f16d9972de68eba634adb48c489ec5ecba51f2fe86b0b9d417"
 RELEASES = {
+    DECEMBER_RELEASE: (CLASSIC_261223, DECEMBER_SHA256, None),
     VERSION: (FILES, INNER, OUTER),
     OLDER: (PREVIOUS, "caf74b9ce38164ad4aa3ab3733434ff059884c84821352267616c56801ef98e2",
             "5ad34e798d4ddd1e375bfb57f33ae3dd41996de44502d3d625aa817faab19511"),
@@ -111,7 +114,7 @@ def source_version(settings):
     for version, (catalog, _, _) in RELEASES.items():
         if _matches(data, "config/version.json", catalog):
             return version
-    raise ValueError("Choose an installed stock EveJS 261130.2 or 261126.2 server.")
+    raise ValueError("Choose an installed stock EveJS 261223.2, 261130.2 or 261126.2 server.")
 
 
 def _source(settings):
@@ -137,6 +140,23 @@ def _source(settings):
     return root
 
 
+def release_version(path):
+    """Identify a stock Classic setup source, never a playthrough or LU update."""
+    if path.is_dir():
+        _directory(path)
+        metadata = _member(path, "config/version.json", 65536)
+        for version, (catalog, _, _) in RELEASES.items():
+            if _matches(metadata, "config/version.json", catalog):
+                return version
+    else:
+        _directory(path.parent)
+        digest = hashlib.sha256(_read(path, 40 * 1024**2)).hexdigest()
+        for version, (_, inner, outer) in RELEASES.items():
+            if digest in (inner, outer):
+                return version
+    raise ValueError("Select an original, reviewed EveJS Classic ZIP or extracted release folder.")
+
+
 def _archive(value, version=VERSION):
     _, inner_pin, outer_pin = RELEASES[version]
     path = Path(value)
@@ -150,13 +170,13 @@ def _archive(value, version=VERSION):
     return ZipFile(io.BytesIO(raw))
 
 
-def _linux_compose_edits(port):
+def _linux_compose_edits(port, newline="\r\n"):
     """The Classic gateway and Proton CDN are two distinct TLS listeners."""
     if port not in (443, 8443):
         raise ValueError("Invalid local CDN port.")
     yield b'EVEJS_PROXY_LOOPBACK_CDN_LISTEN_PORT: "26003"', b'EVEJS_PROXY_LOOPBACK_CDN_LISTEN_PORT: "8443"'
     yield b'"127.0.0.1:443:26003"', (
-        f'"127.0.0.1:26003:26003"\r\n      - "127.0.0.1:{port}:8443"'.encode())
+        f'"127.0.0.1:26003:26003"{newline}      - "127.0.0.1:{port}:8443"'.encode())
     # Only the new project's own folders may be labelled. Never relabel
     # a source client, a resource cache or an existing installation.
     for source, target in (
@@ -176,7 +196,7 @@ def _original_compose(body, project, catalog):
     for port in (None, 8443, 443):
         source = body.replace(project.encode(), b"evejs")
         if port is not None:
-            for old, new in _linux_compose_edits(port):
+            for old, new in _linux_compose_edits(port, "\r\n" if b"\r\n" in body else "\n"):
                 source = source.replace(new, old)
         if _matches(source, "compose.yaml", catalog) and body == _compose(source, project, cdn_port=port):
             return source
@@ -186,8 +206,9 @@ def _original_compose(body, project, catalog):
 def _compose(body, project, *, cdn_port=None):
     if not PROJECT.fullmatch(project):
         raise ValueError("Invalid new project identity.")
+    newline = "\r\n" if b"\r\n" in body else "\n"
     for old, new, count in (
-        ("name: evejs\r\n", f"name: {project}\r\n", 1),
+        ("name: evejs" + newline, f"name: {project}" + newline, 1),
         ("image: evejs-local", f"image: {project}-local", 6),
         ("name: evejs-net", f"name: {project}-net", 1),
         ("name: evejs-data", f"name: {project}-data", 1),
@@ -197,7 +218,7 @@ def _compose(body, project, *, cdn_port=None):
             raise ValueError("Unexpected stock Compose layout.")
         body = body.replace(old.encode(), new.encode())
     if cdn_port is not None:
-        for old, new in _linux_compose_edits(cdn_port):
+        for old, new in _linux_compose_edits(cdn_port, newline):
             if body.count(old) != 1:
                 raise ValueError("Unexpected Classic Linux Compose layout.")
             body = body.replace(old, new)

@@ -139,12 +139,29 @@ def test_new_classic_copy_can_later_supply_lu(stage):
     donor = copy.CopySource("Extracted EVE", stage.setup.client)
     tq = copy.create_client_copy(donor, classic, for_lu=False, raw_setup=stage.setup,
                                  on_created=stage.artifacts.append)
-    assert (tq / "bin64/blue.dll").read_bytes() == RAW
+    assert (tq / "bin64/blue.dll").read_bytes() == PREPARED
+    assert stage.blue.read_bytes() == RAW
     separate = copy.CopySource("Classic", tq, str(classic))
     copy.create_client_copy(separate, stage.dest, for_lu=True, on_created=stage.artifacts.append)
     stage.verify()
     assert stage.result.read_bytes() == PREPARED
-    assert (tq / "bin64/blue.dll").read_bytes() == RAW
+    assert (tq / "bin64/blue.dll").read_bytes() == PREPARED
+    assert stage.blue.read_bytes() == RAW
+
+
+@pytest.mark.parametrize("fault", ["missing", "changed"])
+def test_classic_copy_requires_reviewed_client_setup(stage, fault):
+    if fault == "missing":
+        stage.recipe.unlink()
+    else:
+        stage.recipe.write_bytes(stage.recipe.read_bytes() + b" ")
+    target = stage.root / "classic"
+    with pytest.raises(LinuxSetupError, match="blue"):
+        copy.create_client_copy(copy.CopySource("EVE", stage.setup.client), target,
+                                for_lu=False, raw_setup=stage.setup,
+                                on_created=stage.artifacts.append)
+    assert not target.exists() and not stage.artifacts
+    assert stage.blue.read_bytes() == RAW
 
 
 def test_prepared_donor_with_changed_recipe_is_rejected(stage):

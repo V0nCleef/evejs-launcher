@@ -187,6 +187,8 @@ def _prepare_docker(installation, donor, project, skip_market, progress):
     _check(not runner.run(("network", "ls", "-q", "--filter", f"name=^{project}-net$"), cwd=root).stdout.strip(),
            "The new Docker network name is already in use.")
     prepare_records(root, DockerClient(donor.client, donor.root, donor.cdn_port), progress)
+    from .classic_docker_update import prepare_docker_defaults
+    prepare_docker_defaults(root, installation.version)
     _check(ComposeInspector(runner).preflight(target).ok, "Check the selected local Docker project and Compose.")
     progress("Building the Classic Docker image…")
     runner.run((*prefix, "build", "init"), cwd=root, timeout=3600)

@@ -76,6 +76,22 @@ def run():
         QTimer.singleShot(13000,lambda:app.exit(2))
         def begin():
             assert w.connected_selector and w._cfg['runtime_backend']==mode
+            # Returning users may skip Lyra's intro entirely. Exercise the
+            # delayed Saves callback and a switch to Characters on the real host.
+            assert w.tour_active is False
+            stack = w._stack
+            original = stack.currentWidget()
+            page = w._save_migration_page
+            with patch.object(page.save_guide_button, "open_guide") as opened:
+                stack.setCurrentWidget(page)
+                page.save_guide_button.first_visit()
+                opened.reset_mock()
+                stack.setCurrentWidget(w._characters_page)
+                assert not page.save_guide_button.reminder.isActive()
+                page.save_guide_button.first_visit()
+                assert not opened.called
+                stack.setCurrentWidget(original)
+            print(mode, "Saves to Characters before intro OK", flush=True)
             w._open_lu_installer()
             QTimer.singleShot(650,inspect)
         def inspect():

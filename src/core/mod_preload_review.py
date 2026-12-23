@@ -20,7 +20,7 @@ _MINER = "automining"
 _BUYERS = "npc-market-buyers"
 _LABELS = {_MINER: "AutoMining", _BUYERS: "NPC Market Buyers"}
 # Raw package files. Never trust a mod's id, display name or version alone.
-# Only this precise combination was reviewed for the player session checks.
+# Only complete reviewed combinations qualify for the player session checks.
 # Loaders and helpers still apply their own checks at activation and start.
 _PLAYER_BRIDGE = {
     "loader.js": "24fe615e887839594be77833adb92885983aa70e39c07cc42843972ffeb75f0d",
@@ -31,6 +31,21 @@ _PLAYER_BRIDGE = {
     "lib/loginDelivery.js": "821f69571cc36ab966e3d1556ec12816c5d7aa6a1015f8abe8e0856a572fdd58",
     "lib/loginDeliveryRuntime.js": "82b7bbe8b43121c8f407aeb3eb576dd730fb40d1720028ac26717ad0cf3a21c5"
 }
+# Compare as complete records. Independent per-file lists would accept a
+# mixture of the redirect-aware loader and older drone controls.
+_PLAYER_BRIDGES = (
+    _PLAYER_BRIDGE,
+    {
+        **_PLAYER_BRIDGE,
+        "lib/controller.js": "3bbd93fee6faf75c8d82e7020d71a1ff1aaaf4f885a1121c9df758d0c7401ba4",
+    },
+    {  # AutoMining 1.2.46
+        **_PLAYER_BRIDGE,
+        "loader.js": "5b5416753fb68431eca4e0d01c136ccb89b048274e785a35b477cc9f0cffd3b2",
+        "lib/bridge.js": "ac82bc8586a08a12f104b572a6d79ef2689574acb7c285dbdb996aada267e255",
+        "lib/controller.js": "df7260f7ea39f9bcedcfd8210399de5b64c7af5736bd51cf04b1f2df6fb9ec47",
+    },
+)
 _MINING_INPUTS = frozenset([
     "0a4a64ee74d915099dc268acd4ff0cf6eeb5de4e11011797ac04fd0372aa93b5",
     "11304872db23651713cf82c8389fb2058aa55f151a34ef5b0963668a12830d8f",
@@ -67,6 +82,13 @@ _GUARDS = {
         "lib/vendor/acorn/acorn.js": "fdb08546776ec6228b03e8d02b40d4ab3255bae5f401adba7ff5dad927ac5c9c",
         "lib/walletSourceContract.js": "5c40aaae54595c28de006691d8eb7afc20b9d6e02342b4ec9c6c3e152bbafe6e",
     },
+}
+# Match whole wallet profiles. Mixing a new identity file with an old source
+# contract would let the server start with a wallet guard that cannot load.
+_BUYERS_261223 = {
+    **_GUARDS[_BUYERS],
+    "lib/walletRecoveryIdentities.json": "fbf065007f124e78a994003c3914671b575877a50dd447d79f07328a3fb9a749",
+    "lib/walletSourceContracts.json": "537bb0f1adbb9bb00513f831c6a908fae3542e704eaf9d466978718e3b4ad75d",
 }
 # Each independent failure was reproduced with the corresponding guard.
 # Compare LF-normalized input as the guards do. Unknown inputs are not failures.
@@ -153,11 +175,49 @@ def _digest(root, relative, *, normalize=False):
     return hashlib.sha256(data.replace(b"\r\n", b"\n") if normalize else data).hexdigest()
 
 
-def _inspect_source(descriptor):
+# Destination-specific reviews stay separate from advisory manifest versions.
+# Entries are complete file sets. Never combine matching files across profiles.
+_TARGET_PROFILES = {
+    "261223.2": {_BUYERS: (_BUYERS_261223,)},
+}
+_PACKAGE_PROFILES = {key: (files,) for key, files in _GUARDS.items()}
+_PACKAGE_PROFILES[_BUYERS] += (_BUYERS_261223,)
+
+
+def preload_update_warning(mods, target_version):
+    """Check active loaders with a required destination profile before replacing Classic."""
+    required = _TARGET_PROFILES.get(target_version, {})
+    if not required:
+        return ""
+    for mod in mods:
+        if not mod.active:
+            continue
+        descriptor = mod.api_descriptor
+        names = (getattr(mod, "id", None), getattr(mod, "mod_id", None), getattr(descriptor, "id", None))
+        key = next((name.casefold() for name in names if isinstance(name, str) and name.casefold() in required), None)
+        if key is None:
+            continue
+        review = _inspect_source(descriptor, target_version=target_version) if getattr(descriptor, "id", None) == key else None
+        if not review or not review.reviewed or review.restriction:
+            return (f"Before updating Classic to {target_version}, update {_LABELS[key]} to a compatible "
+                    "version or disable it in Mods. Your current package cannot be verified for this release.")
+    return ""
+
+
+def _inspect_source(descriptor, *, target_version=None):
     if not tracked(descriptor):
         return None
     name = _LABELS[descriptor.id]
-    unreviewed = Review(name, reason="Preload unverified. This package has different or unreadable checks.")
+    warning = "Preload unverified. This package has different or unreadable checks."
+    # Missing or unreadable AutoMining inputs must also fail closed on Classic.
+    unreviewed = Review(name, restriction=warning) if descriptor.id == _MINER else Review(name, reason=warning)
+    if target_version is None and any(descriptor.id in rules for rules in _TARGET_PROFILES.values()):
+        from .mod_evejs_compatibility import installed_evejs_version
+        target_version = installed_evejs_version(descriptor.root)
+    required = _TARGET_PROFILES.get(target_version, {}).get(descriptor.id)
+    if required:
+        unreviewed = Review(name, restriction=f"This package is not reviewed for EveJS {target_version}. "
+                            f"Update {name} or leave it disabled before starting Game.")
     try:
         root = descriptor.root.resolve(strict=True)
         folder = descriptor.folder.relative_to(root)
@@ -165,21 +225,16 @@ def _inspect_source(descriptor):
         loader = resolve_loader_state(descriptor.folder, root=root).selected_path
         if not loader:
             return unreviewed
-        if (descriptor.id == _MINER and
-                _digest(root, (folder / "lib/miningCompatibility.js").as_posix()) ==
-                _PLAYER_BRIDGE["lib/miningCompatibility.js"]):
-            # The module accepts exact raw bytes. Do not normalize mixed line endings.
-            checked = _PLAYER_BRIDGE
-            if _digest(root,(folder / "lib/controller.js").as_posix()) == "3bbd93fee6faf75c8d82e7020d71a1ff1aaaf4f885a1121c9df758d0c7401ba4":
-                checked = dict(checked, **{"lib/controller.js": "3bbd93fee6faf75c8d82e7020d71a1ff1aaaf4f885a1121c9df758d0c7401ba4"})
-            for path, expected in checked.items():
-                relative = folder / (loader.name if path == "loader.js" else path)
-                try:
-                    matches = _digest(root, relative.as_posix()) == expected
-                except (OSError, ValueError, RuntimeError):
-                    matches = False
-                if not matches:
-                    return Review(name, restriction=unreviewed.reason)
+        guard = "lib/miningCompatibility.js"
+        if descriptor.id == _MINER and _digest(root, (folder / guard).as_posix()) == _PLAYER_BRIDGE[guard]:
+            # Compare exact bytes once per input, including the selected loader.
+            actual = {guard: _PLAYER_BRIDGE[guard]}
+            for path in _PLAYER_BRIDGE:
+                if path != guard:
+                    relative = folder / (loader.name if path == "loader.js" else path)
+                    actual[path] = _digest(root, relative.as_posix())
+            if actual not in _PLAYER_BRIDGES:
+                return unreviewed
             target = "server/src/services/mining/miningRuntime.js"
             try:
                 supported = _digest(root, target) in _MINING_INPUTS
@@ -190,10 +245,12 @@ def _inspect_source(descriptor):
             label = "miningRuntime.js (Game can start with AutoMining inactive)"
             return Review(name, () if supported else ((target, label),), reason,
                           reviewed=True, player_bridge=True)
-        for path, digest in _GUARDS[descriptor.id].items():
+        actual = {}
+        for path in _GUARDS[descriptor.id]:
             relative = folder / (loader.name if path == "loader.js" else path)
-            if _digest(root, relative.as_posix()) != digest:
-                return unreviewed
+            actual[path] = _digest(root, relative.as_posix())
+        if actual not in (required or _PACKAGE_PROFILES[descriptor.id]):
+            return unreviewed
     except (OSError, ValueError, RuntimeError):
         return unreviewed
     conflicts = []

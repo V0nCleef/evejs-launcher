@@ -126,7 +126,6 @@ def test_windows_starts_only_original_interactive_entrypoint(release_bundle, tar
     assert before == {path: path.read_bytes() for path in target.root.rglob("*") if path.is_file()}
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows native socket protection")
 def test_native_port_refuses_a_running_service(target):
     with socket.socket() as service:
         service.bind(("127.0.0.1", 0))
@@ -141,6 +140,7 @@ def test_native_port_refuses_a_running_service(target):
         busy_target = handoff.UpdateTarget(target.root, target.current_version, "native", port)
         with pytest.raises(handoff.UpdateHandoffError, match=str(port)):
             handoff._native_idle(busy_target)
+    handoff._native_idle(busy_target)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows updater")
@@ -193,7 +193,7 @@ def test_docker_scope_accepts_stock_certs_without_accepting_save_overrides(tmp_p
             handoff._docker_scope(data, tmp_path)
 
 
-@pytest.mark.parametrize("version", ["261126.2", "261130.2"])
+@pytest.mark.parametrize("version", ["261126.2", "261130.2", "261223.2"])
 def test_linux_update_stays_inside_the_launcher(tmp_path, target, monkeypatch, version):
     from src.core import linux_maintenance as setup
 

@@ -119,10 +119,35 @@ def snapshot_target(cfg: dict, docker: DockerSetupDraft | None) -> UpdateTarget:
 def _zip_members(zipped: ZipFile, maximum: int) -> dict:
     members = zipped.infolist()
     files = {item.filename: item for item in members}
-    if (len(members) > maximum or len(files) != len(members)
-            or any(item.flag_bits & 1 for item in members)):
-        raise UpdateHandoffError("The release ZIP contains duplicate, encrypted or unexpected entries.")
+    if len(files) != len(members):
+        raise UpdateHandoffError("The release ZIP contains duplicate entries. Download the original ZIP again.")
+    if any(item.flag_bits & 1 for item in members):
+        raise UpdateHandoffError("The release ZIP contains encrypted entries. Select the original EveJS ZIP.")
+    if len(members) > maximum:
+        raise UpdateHandoffError("This ZIP layout is not supported. Select the original EveJS release ZIP "
+                                 "without extracting or repacking it, or check for a launcher update.")
     return files
+
+
+def _standalone_release(raw: bytes, stage: Path) -> PreparedRelease:
+    """261223.2 ships its Windows updater inside the pinned server ZIP."""
+    import io
+    from .new_playthrough import DECEMBER_RELEASE, DECEMBER_SHA256
+    if hashlib.sha256(raw).hexdigest() != DECEMBER_SHA256:
+        raise UpdateHandoffError("This standalone ZIP does not match the reviewed EveJS 261223.2 release. "
+                                 "Use the original ZIP or check for a launcher update.")
+    server = stage / f"EveJS-{DECEMBER_RELEASE}.zip"
+    with server.open("xb") as out:
+        out.write(raw)
+    updater = stage / "EvEJS-Updater"
+    updater.mkdir()
+    with ZipFile(io.BytesIO(raw)) as package:
+        for relative in ("tools/Updater/Update-EvEJS.ps1", "tools/Updater/update-policy.json",
+                         "tools/Setup/SetupState.ps1", "tools/Setup/DockerDeployment.ps1"):
+            (updater / Path(relative).name).write_bytes(package.read(relative))
+        compose = stage / "compose.yaml"
+        compose.write_bytes(package.read("compose.yaml"))
+    return PreparedRelease(DECEMBER_RELEASE, server, updater, compose)
 
 
 def prepare_release(archive: Path, stage: Path) -> PreparedRelease:
@@ -132,6 +157,9 @@ def prepare_release(archive: Path, stage: Path) -> PreparedRelease:
             if os.fstat(source.fileno()).st_size > 512 * _MIB:
                 raise UpdateHandoffError("The selected EveJS release ZIP is too large.")
             with ZipFile(source) as wrapper:
+                if "config/version.json" in wrapper.namelist():
+                    source.seek(0)
+                    return _standalone_release(source.read(40 * _MIB + 1), stage)
                 members = _zip_members(wrapper, 4)
                 versions = [
                     version for version in REVIEWED_PAYLOADS
@@ -188,7 +216,7 @@ def prepare_release(archive: Path, stage: Path) -> PreparedRelease:
                 raise UpdateHandoffError("The archive version and server release differ.")
             compose.write_bytes(zipped.read("compose.yaml"))
     except (BadZipFile, UnicodeError, KeyError) as exc:
-        raise UpdateHandoffError("The selected file is not a readable wrapped EveJS release ZIP.") from exc
+        raise UpdateHandoffError("The selected file is not a readable EveJS release ZIP.") from exc
     return PreparedRelease(version, server_zip, updater, compose)
 
 
@@ -210,7 +238,8 @@ def _native_idle(target: UpdateTarget) -> None:
         raise UpdateHandoffError("The Native Game or Market ports could not be verified.")
     for port in sorted(set(ports)):
         with socket.socket() as probe:
-            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            if os.name == "nt":
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             try:
                 probe.bind(("127.0.0.1", port))
             except OSError as exc:
@@ -307,6 +336,18 @@ def _docker_environment(target: UpdateTarget, release: PreparedRelease) -> dict[
         )
         if resolved != scope:
             raise UpdateHandoffError("The update would change the selected Docker project’s storage or network.")
+    _require_stopped_project(runner, root, scope)
+    if any(";" in str(path) for path in (compose, *overrides)):
+        raise UpdateHandoffError("The Compose file path cannot contain a semicolon.")
+    return {
+        "DOCKER_HOST": endpoint,
+        "COMPOSE_PROJECT_NAME": scope.project,
+        "COMPOSE_PATH_SEPARATOR": ";",
+        "COMPOSE_FILE": ";".join(str(path) for path in (compose, *overrides)),
+    }
+
+
+def _require_stopped_project(runner, root: Path, scope: _DockerScope) -> None:
     # User-defined Docker results can include secrets. Retain only ownership
     # and state booleans from inspect output.
     ids = runner.run(("ps", "-aq", "--filter", f"label=com.docker.compose.project={scope.project}"),
@@ -349,14 +390,6 @@ def _docker_environment(target: UpdateTarget, release: PreparedRelease) -> dict[
             ),
         ):
             raise UpdateHandoffError("The selected Docker network belongs to another project.")
-    if any(";" in str(path) for path in (compose, *overrides)):
-        raise UpdateHandoffError("The Compose file path cannot contain a semicolon.")
-    return {
-        "DOCKER_HOST": endpoint,
-        "COMPOSE_PROJECT_NAME": scope.project,
-        "COMPOSE_PATH_SEPARATOR": ";",
-        "COMPOSE_FILE": ";".join(str(path) for path in (compose, *overrides)),
-    }
 
 
 def open_windows_updater(target: UpdateTarget, release: PreparedRelease) -> int:
@@ -385,6 +418,10 @@ def open_windows_updater(target: UpdateTarget, release: PreparedRelease) -> int:
             or inventory.recovery_pending or inventory.update_recovery_pending
             or any(not mod.valid for mod in inventory.mods)):
         raise UpdateHandoffError("Resolve the selected installation’s mod inventory or recovery warnings first.")
+    from .mod_preload_review import preload_update_warning
+    warning = preload_update_warning(inventory.mods, release.version)
+    if warning:
+        raise UpdateHandoffError(warning)
     policy = release.updater_directory / "update-policy.json"
     original = policy.read_bytes()
     policy.write_bytes(updater_policy_with_mods(

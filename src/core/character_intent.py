@@ -19,10 +19,14 @@ _ERRORS = (ValueError, TypeError, OSError, RuntimeError, KeyError, AttributeErro
 
 
 def offline_blocked(window):
-    """Match the first source check in the launcher’s reviewed 261130.2 helper."""
+    """Match the first source check in the launcher's shared GameStore helper."""
     try:
         root = _directory(window._cfg["evejs_root"])[0]
-        if installed_evejs_version(root) != "261130.2":
+        expected = {
+            "261130.2": _STOCK_INDEX,
+            "261223.2": "9670dbd10f3ca9452f086c864fb421d36fe93e5ab7fcb8a3ac155266b1385c77",
+        }.get(installed_evejs_version(root))
+        if expected is None:
             return False
         path = root / "server/src/gameStore/index.js"
         if path.resolve(strict=True) != path:
@@ -34,7 +38,7 @@ def offline_blocked(window):
             content = stream.read(4194305)
         return len(content) != info.st_size or hashlib.sha256(
             content.replace(b"\r\n", b"\n")
-        ).hexdigest() != _STOCK_INDEX
+        ).hexdigest() != expected
     except _ERRORS:
         return True
 

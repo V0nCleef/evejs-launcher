@@ -13,12 +13,16 @@ import logging
 import os
 from pathlib import Path
 import shutil
+import time
 import uuid
 
 from .local_mod_packages import LocalModPackages, _fingerprint, _ordinary
 from .mod_api_manifest import read_api_manifest, _relative_path, _safe_path
 from . import managed_market_update as market
 from .mod_lifecycle_lock import acquire_mod_lifecycle_lock
+from .mod_activation_state import (ActivationPhase, read_mod_activation_state,
+                                   rebind_pending_activation)
+from .mod_runtime_state import mod_contract_sha256, mod_state_key
 from .mod_manifest import ActivationKind, scan_mods, set_mod_active_locked
 from .mod_operations import change_mod_state, cleanup_gate
 from .managed_mod_update import PROTOCOL, PROTOCOL_V2, ManagedHostUpdate, host_helper as uses_host_helper, matches_entry, verify_helper_inputs, approved_tree_fingerprint, sha256_hex, package_fingerprint
@@ -26,7 +30,7 @@ from .mod_relationships import plan_mod_order
 from .mod_settings_schema import parse_settings_schema
 from .mod_evejs_compatibility import installed_evejs_version, supports_evejs
 from .mod_update_source import ModRelease, ModUpdateError, Version, download_release
-from .mod_enabled_updates import PHASES as ENABLED_PHASES, install_enabled_release, recover_enabled_release
+from .mod_enabled_updates import PHASES as ENABLED_PHASES, install_enabled_release, recover_enabled_release, _rename_package
 from .mod_api_manifest import ENABLED_UPDATE_PROTOCOL
 
 UPDATE_ROOT = Path('_local/launcher-mod-updates')
@@ -242,7 +246,16 @@ def _save(path, data):
         json.dump(data, stream, indent=2)
         stream.flush()
         os.fsync(stream.fileno())
-    os.replace(temporary, path)
+    # Windows readers can briefly prevent replacement. Keep the last complete
+    # journal intact and retry only the rename, never the mod operation.
+    for attempt in range(5):
+        try:
+            os.replace(temporary, path)
+            break
+        except PermissionError as exc:
+            if attempt == 4 or getattr(exc, "winerror", None) not in (5, 32):
+                raise
+            time.sleep(0.025 * (2 ** attempt))
     if host_terminal:
         try:
             _grant_path(path).unlink(missing_ok=True)
@@ -437,11 +450,19 @@ def _install_release(mod, release, operation, *, guard, downloader, progress, ap
         current = operation.current(mod)
         if check_original is not None:
             check_original(current)
-        if current.active:
-            from .mod_preload_review import require_candidate, tracked, is_buyers
-            if tracked(candidate) or is_buyers(candidate):
-                with acquire_mod_lifecycle_lock(packages.root):
-                    require_candidate(candidate, operation)
+        # A disabled loader must remain eligible to activate after the swap.
+        # Keep the user's pending OFF intent tied to the exact package contract.
+        disabled_loader = not current.active and candidate.activation_strategy == "loader_rename"
+        if current.active or disabled_loader:
+            from .mod_preload_review import require_candidate
+            with acquire_mod_lifecycle_lock(packages.root):
+                require_candidate(candidate, operation)
+                if disabled_loader:
+                    previous_contract = mod_contract_sha256(current)
+                    intent = read_mod_activation_state(packages.root).for_mod(mod_state_key(current))
+                    if intent and (intent.phase is not ActivationPhase.PENDING_RESTART or intent.desired
+                                   or intent.contract_sha256 != previous_contract):
+                        raise ModUpdateError("Resolve the pending activation error before replacing this mod.")
         if market_update:
             return install_enabled_release(current, candidate, stage, journal, packages, operation,
                     preserved, guard=guard, report=report, market_review=approved_host_release,
@@ -503,11 +524,20 @@ def _install_release(mod, release, operation, *, guard, downloader, progress, ap
                 raise ModUpdateError('Preservation changed the reviewed Docker host package.')
             data.update(phase='swapping', oldFingerprint=_fingerprint(current.path, packages.limits))
             _save(journal, data)
-            current.path.rename(backup)
+            _rename_package(current.path, backup)
             report("Installing mod update")
-            stage.rename(current.path)
+            _rename_package(stage, current.path)
             data['phase'] = 'installed'
+            if disabled_loader:
+                # The pending OFF request belongs to the old manifest. Persist
+                # the reverse transition before updating that request.
+                swapped = _current(packages.root, current.path)
+                if swapped.id != current.id or swapped.active or swapped.version != release.version:
+                    raise ModUpdateError('The installed mod changed during the update. Recover before retrying.')
+                data['newContract'] = mod_contract_sha256(swapped)
             _save(journal, data)
+            if disabled_loader:
+                rebind_pending_activation(swapped, previous_contract)
         replacement = _current(packages.root, current.path)
         if data['enabled']:
             guard()
@@ -760,8 +790,8 @@ def _recover_update(journal, operation, *, guard):
             if target.exists():
                 if host_helper and package_fingerprint(target, packages) != data['hostCandidate']:
                     raise ModUpdateError('The Docker candidate changed during cleanup. Recovery is pending.')
-                target.rename(journal.parent / ('failed-' + uuid.uuid4().hex))
-            backup.rename(target)
+                _rename_package(target, journal.parent / ('failed-' + uuid.uuid4().hex))
+            _rename_package(backup, target)
             data['phase'] = 'recovering'
             _save(journal, data)
     restored = _current(packages.root, target)
@@ -770,6 +800,13 @@ def _recover_update(journal, operation, *, guard):
     require_recovery_contract(restored.api_descriptor)
     if host_helper and package_fingerprint(target, packages) != data['hostOriginal']:
         raise ModUpdateError('The restored Docker helper package changed. Recovery is pending.')
+    if not data['enabled'] and 'newContract' in data:
+        with acquire_mod_lifecycle_lock(packages.root):
+            if (not sha256_hex(data['newContract']) or restored.active
+                    or _current(packages.root, target) != restored
+                    or _fingerprint(target, packages.limits) != data['oldFingerprint']):
+                raise ModUpdateError('The previous package changed during recovery.')
+            rebind_pending_activation(restored, data['newContract'])
     if data['enabled']:
         guard()
         if docker_identity:

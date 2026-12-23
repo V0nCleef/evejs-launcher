@@ -36,7 +36,7 @@ class Unavailable(RuntimeError):
     pass
 
 
-_VERSION = {"261126.2": 35, "261130.2": 36}
+_VERSION = {"261126.2": 35, "261130.2": 36, "261223.2": 36}
 _LIMIT = 24 * 1024 * 1024
 # Project the test-account predicate instead of reading usernames or authentication data.
 _SQL = """

@@ -307,7 +307,7 @@ def _linux_setup_copy(stage, target, installation, *, for_lu):
     source = installation.root
     recipes = RECIPES
     if installation.build == 3724492 and os.path.lexists(source / 'tools/ClientSETUP' / BLUE_RECIPE):
-        # Keep the release data on Classic copies for later Classic → LU copies.
+        # Both editions use the same release-provided 3724492 client setup.
         recipes += (BLUE_RECIPE,)
     for name, origin in {
         'config/version.json': source / 'config/version.json',
@@ -339,7 +339,11 @@ def _linux_setup_copy(stage, target, installation, *, for_lu):
         'EVEJS_PLATFORM_MODE': installation.platform_mode,
     }
     (stage / '.evejs-linux.conf').write_text(''.join(f'{k}={shlex.quote(str(v))}\n' for k,v in values.items()), encoding='utf-8')
-    prepare(stage, stage / 'tq', installation.build, installation.cdn_port, lu_copy=for_lu)
+    # A fresh Classic client also needs the complete 3724492 profile or Proton
+    # reports a missing manifest even when the file is intact. Only prepare the
+    # unpublished copy. Older builds retain their original setup.
+    prepare(stage, stage / 'tq', installation.build, installation.cdn_port,
+            lu_copy=for_lu or installation.build == 3724492)
 
 
 def create_client_copy(source, target, *, for_lu, certificate=None, progress=lambda _message: None,

@@ -19,7 +19,7 @@ def windows_image(root):
     from .mod_evejs_compatibility import installed_evejs_version
     root = Path(root).absolute()
     try:
-        if lu_source_registration(str(root)) is not None or installed_evejs_version(root) != VERSION:
+        if lu_source_registration(str(root)) is not None or installed_evejs_version(root) not in (VERSION, "261223.2"):
             return None
         image = _safe_path(root, PurePosixPath(WINDOWS_IMAGE), "Market executable", file=True)
         with image.open('rb') as stream:

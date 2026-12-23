@@ -180,6 +180,30 @@ def _sde(installation, scratch, env):
     return destination
 
 
+def refresh_classic_data(installation, env):
+    """Run on the uncommitted Classic copy only, before the Linux folder exchange."""
+    from .lu_docker_records import RECORDS, validate_records
+    root = installation.root
+    local = inspect_path(root, "_local", directory=True)
+    store = inspect_path(root, "_local/gameStore", directory=True)
+    script = inspect_path(root, "tools/Maintenance/refresh-static-data.js")
+    records = root / RECORDS / BUILD
+    with tempfile.TemporaryDirectory(dir=local, prefix=".refresh-classic-") as name:
+        work = Path(name)
+        sde = _sde(installation, work, env)
+        _check_plain(records.parent)
+        if not os.path.lexists(records):
+            records.parent.mkdir(mode=0o700, exist_ok=True)
+            export_records(root, installation, records, work)
+        validate_records(root, records, installation.client)
+        child = dict(env, EVEJS_CLIENT_RECORDS_ROOT=str(records.parent))
+        child.pop("EVEJS_DATABASE_CLIENT_ROOT", None)
+        args = [str(installation.node), "--max-old-space-size=8192", str(script),
+                "--store-root", str(store), "--sde-dir", str(sde)]
+        run_bounded([*args, "--force"], cwd=root, env=child, timeout=3600, limit=4*1024**2)
+        run_bounded([*args, "--check"], cwd=root, env=child, timeout=120)
+
+
 def prepare_world_data(installation, donor, env, progress):
     from .lu_docker_records import _linux_export, validate_records, RECORDS
     from .lu_docker import DockerClient

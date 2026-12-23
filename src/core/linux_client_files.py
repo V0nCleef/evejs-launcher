@@ -129,7 +129,7 @@ def require_lu_blue(tq):
     size, digest = _PREPARED_FILES[BLUE]
     _check(path.resolve() == path and path.is_file() and path.stat().st_nlink == 1
            and path.stat().st_size == size and file_sha256(path) == digest,
-           "The LU client needs the prepared blue.dll for EVE 3724492. "
+           "The client needs the prepared blue.dll for EVE 3724492. "
            "Create a new copy from extracted EVE files in the launcher.")
 
 
@@ -159,7 +159,7 @@ def _apply_files(root, tq, build, port, *, lu_copy, recipes):
         # Never change an installed client or add a fourth file to CDN recovery.
         _check(build == 3724492 and root.name == "client" and root.parent.name.startswith(".lu-client-")
                and tq == root / "tq" and root.resolve() == root,
-               "Prepare a dedicated LU copy of EVE 3724492 in a new folder.")
+               "Prepare a dedicated copy of EVE 3724492 in a new folder.")
         if recipes != root or os.path.lexists(recipes / "tools/ClientSETUP" / BLUE_RECIPE):
             profiles.append((BLUE, _recipe(recipes, build, BLUE_RECIPE, _BLUE_3724492), None))
         else:

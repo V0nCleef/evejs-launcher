@@ -8,6 +8,7 @@ const versionMetadata = new Map([
   ["261125.3", "b5d079c0ad77cac247c7ffeae2237d542c0562dccc43b6f45d05ade34e79558a"],
   ["261126.2", "c9bec0de76c0b9909335b965b5f8a15f5bdcfba65c7b1bb3346fb1e54497e773"],
   ["261130.2", "00830f2e01d1e91efc344ec3d36ab846ea6e3a90ea5fcf9ad4d02256e50a9bc8"],
+  ["261223.2", "9fbeec9c058ff91c49364576675978cdadf7c930a93ae7cfd9f15fe829dc51af"],
 ]);
 const applicationId = 0x45564744;
 const gameStore = "server/src/gameStore";
@@ -91,6 +92,25 @@ function sourceText(file) {
   return fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
 }
 
+// 261223.2 retains user_version 36. Adding the medal column to a played
+// save with ALTER TABLE leaves different SQL from a newly created world.
+const medalSchema = Object.freeze({
+  ...schema36,
+  sources: "d027831ff3b9cefa8a16e516b81704bc9b0a18bf95e2a003b97d0c04d800eaae",
+  sql: "e50983b0673b23ec49ae936c0dd162838911c9ca1ef29c2859847060a93c672f",
+  upgradedSql: "9813cef35ae50660ed326394d9d311812b95bf06bdc406da41a0f28bfaa71b83",
+  definitions: {
+    ...schema36.definitions,
+    [gameStore + "/index.js"]: "9670dbd10f3ca9452f086c864fb421d36fe93e5ab7fcb8a3ac155266b1385c77",
+    [gameStore + "/persistenceWorker.worker.js"]: "a75a38a8f0c23e59e3ab361de4d2d2176e7351045d87b422c4ed75fbc96aedcf",
+  },
+  characterOperations: {
+    ...schema36.characterOperations,
+    "server/src/services/character/characterState.js": "08b960cbeeba2724466b49e3aea19720e6a4b8c55bf27a4ecefc04749fa27a8f",
+    "server/src/services/character/characterDeletionRuntime.js": "a02a970c01f5dbbbe77efa9d5bd72572ab7641e75c5504c57a05e0a4b51c2856",
+  },
+});
+
 function supportsRelease(version) {
   return versionMetadata.has(version);
 }
@@ -101,7 +121,7 @@ function verifyRelease(root, { characterMaintenance = false } = {}) {
   if (!metadataHash || digest(sourceText(path.join(root, "config/version.json"))) !== metadataHash) {
     throw problem("UNSUPPORTED_RELEASE", "The shared GameStore release metadata could not be verified.");
   }
-  const schema = pkg.version === "261130.2" ? schema36 : schema35;
+  const schema = pkg.version === "261223.2" ? medalSchema : pkg.version === "261130.2" ? schema36 : schema35;
   const expected = characterMaintenance ? { ...schema.definitions, ...schema.characterOperations } : schema.definitions;
   for (const [relative, hash] of Object.entries(expected)) {
     if (digest(sourceText(path.join(root, relative))) !== hash) {
@@ -158,7 +178,8 @@ function assertSchema(connection, { legacyNames, schema }) {
       core.push(row);
     }
   }
-  if (!hasMigrations || digest(JSON.stringify(core)) !== schema.sql) throw invalid();
+  const actual = digest(JSON.stringify(core));
+  if (!hasMigrations || (actual !== schema.sql && actual !== schema.upgradedSql)) throw invalid();
   return new Set(rows.filter(row => row[0] === "table").map(row => row[1]));
 }
 

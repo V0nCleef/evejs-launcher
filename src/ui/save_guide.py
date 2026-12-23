@@ -30,10 +30,11 @@ class LaunchButton(QPushButton):
     def first_visit(self):
         page=self.page
         host=page.window()
+        prefs=getattr(host,"intro_prefs",None)
         if (not page.isVisible() or getattr(host,"_save_migration_page",None) is not page
-                or host._stack.currentWidget() is not page or host.tour_active
-                or getattr(host,"audit",False) or host._close_in_progress
-                or host.intro_prefs.value(SAVES_SEEN,False,type=bool)):
+                or host._stack.currentWidget() is not page or getattr(host,"tour_active",False)
+                or getattr(host,"audit",False) or getattr(host,"_close_in_progress",False)
+                or prefs is None or prefs.value(SAVES_SEEN,False,type=bool)):
             return
         self.open_guide()
 

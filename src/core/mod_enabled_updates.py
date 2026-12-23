@@ -6,8 +6,10 @@ folders and its durable commit decision; neither runs financial recovery.
 from dataclasses import replace
 import logging
 import json
+import os
 from pathlib import Path
 import shutil
+import time
 import uuid
 
 from .local_mod_packages import LocalModPackages, LocalModPackageError, _fingerprint, _ordinary
@@ -20,6 +22,24 @@ from .mod_loader_state import resolve_loader_state
 from .mod_manifest import scan_mods, set_mod_active_locked
 from .mod_settings import ModSettingsContext
 from .mod_update_source import ModUpdateError
+
+
+def _rename_package(source, target):
+    """Retry a short Windows lock without repeating a provider action."""
+    paths = (source, source.parent, target.parent)
+    identities = [_ordinary(p, directory=True) for p in paths]
+    for attempt in range(5):
+        try:
+            return source.rename(target)
+        except PermissionError as exc:
+            if attempt == 4 or getattr(exc, "winerror", None) not in (5, 32):
+                raise
+            time.sleep(0.025 * (2 ** attempt))
+            if os.path.lexists(target) or not all(
+                os.path.samestat(info, _ordinary(path, directory=True))
+                for path, info in zip(paths, identities)
+            ):
+                raise
 
 PHASES = frozenset({"prepared", "preparing", "handoff_ready", "quiescing", "swapping", "installed",
                     "applying", "applied", "enabling", "enabled", "committing", "complete",
@@ -122,6 +142,11 @@ def _load(packages, journal, data, operation):
     reviewed = isinstance(data,dict) and data.get("schemaVersion") == market.SCHEMA
     if reviewed:
         required.update({"marketApproval", "dockerImageBefore"})
+        if "disabledContract" in data:
+            from .managed_mod_update import sha256_hex
+            if data.get("enabled") is not False or not sha256_hex(data["disabledContract"]):
+                raise ModUpdateError("Invalid disabled loader contract in update recovery.")
+            required.add("disabledContract")
     if (not isinstance(data, dict) or not required <= data.keys() or data.keys() - required - {"rollbackFrom", "dockerImageBefore", "dockerImageTransaction"}
             or (not reviewed and data["schemaVersion"] != 2) or data["mode"] != ENABLED_UPDATE_PROTOCOL
             or data["phase"] not in PHASES or (data["enabled"] is not True and not (reviewed and data["enabled"] is False))):
@@ -232,6 +257,10 @@ def install_enabled_release(current, candidate, stage, journal, packages, operat
         image_spec = getattr(getattr(candidate,"docker",None),"image",None)
         if market_review is not None:
             market.bind(packages, data, market_review, approved_tree, provider, stage, current)
+            if not current.active:
+                # Include the old contract in the immutable managed update approval.
+                from .mod_runtime_state import mod_contract_sha256
+                data["disabledContract"] = mod_contract_sha256(current)
         if operation.backend == "docker" and image_spec is not None and current.active:
             data["dockerImageTransaction"] = data["update"]["transactionId"]
         if market_review is not None:
@@ -253,8 +282,8 @@ def install_enabled_release(current, candidate, stage, journal, packages, operat
         if data["enabled"]:
             set_mod_active_locked(current, False)
         _save(journal, data, "swapping")
-        current.path.rename(journal.parent / "previous")
-        stage.rename(current.path)
+        _rename_package(current.path, journal.parent / "previous")
+        _rename_package(stage, current.path)
         _save(journal, data, "installed")
         _save(journal, data, "applying")
         report("Applying enabled mod update")
@@ -284,6 +313,11 @@ def _finish_commit(packages, journal, data, operation, guard):
         guard()
         market.check_binding(packages.root, data)
     _save(journal, data, "committing")
+    if not data["enabled"] and "disabledContract" in data:
+        # Forward recovery can repeat this idempotently. Before the commit
+        # decision, rollback still has the original OFF intent untouched.
+        from .mod_activation_state import rebind_pending_activation
+        rebind_pending_activation(_installed(packages, target), data["disabledContract"])
     _call(packages, journal, data, operation, "commit_update", guard)
     if "dockerImageTransaction" in data:
         from .runtime.docker_mod_images import commit_image_transaction
@@ -333,8 +367,8 @@ def recover_enabled_release(journal, data, operation, *, guard):
                 if target.exists():
                     if failed.exists():
                         raise ModUpdateError("A failed package already occupies the recovery slot.")
-                    target.rename(failed)
-                backup.rename(target)
+                    _rename_package(target, failed)
+                _rename_package(backup, target)
             _package(packages, target, data, previous=True)
             if "dockerImageBefore" in data and data["enabled"]:
                 guard()

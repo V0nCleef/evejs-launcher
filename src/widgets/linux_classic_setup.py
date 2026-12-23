@@ -70,7 +70,7 @@ class ClassicSetupDialog(QDialog):
         self.backend.addItem("Managed Docker", True)
         self.backend.setCurrentIndex(int(docker))
         form.addRow("Server runtime", self.backend)
-        self.release, release_row = field("EveJS 261130.2 release", release=True)
+        self.release, release_row = field("EveJS Classic release (including 261223.2)", release=True)
         self.server, server_row = field("Server folder", root or Path.home() / "EveJS-Classic")
         if root:
             self.backend.setEnabled(False)
@@ -129,6 +129,9 @@ class ClassicSetupDialog(QDialog):
                 options = dict(source_client=read(self.source), extracted=ExtractedClient(
                     str(read(self.client)), str(read(self.steam)), str(read(self.proton))))
             docker = self.backend.currentData()
+            from ..core.new_playthrough import release_version
+            if not self.existing:
+                options["version"] = release_version(read(self.release))
             self.request = LinuxSetupRequest(
                 LinuxSetupMode.PREPARE if self.existing else LinuxSetupMode.INSTALL,
                 root, release=None if self.existing else read(self.release),

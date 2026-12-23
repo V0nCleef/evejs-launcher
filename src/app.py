@@ -1252,7 +1252,6 @@ class MainWindow(QMainWindow):
     def _on_evejs_update_requested(self) -> None:
         from .core.application_operations import running_runtime_components, update_blocked
         from .core.evejs_update_handoff import snapshot_target
-        from .core.host import IS_LINUX
         from .widgets.evejs_update_dialog import EveJSUpdateDialog
 
         title = "Update EveJS from ZIP"
@@ -1265,8 +1264,11 @@ class MainWindow(QMainWindow):
             return
         try:
             target = snapshot_target(self._cfg, self._docker_setup_draft() if self._docker_mode() else None)
-            if IS_LINUX and target.docker:
-                raise ValueError("This ZIP updater handles Native installations. For Docker on Linux, follow EveJS’s Docker update guide.")
+            if target.docker:
+                from .core.classic_docker_update import generated
+                from .core.host import IS_LINUX
+                if IS_LINUX and not generated(target):
+                    raise ValueError("This Linux Docker project uses a custom layout. Follow EveJS’s Docker update guide.")
         except (OSError, ValueError, RuntimeError) as exc:
             QMessageBox.warning(self, title, str(exc))
             return

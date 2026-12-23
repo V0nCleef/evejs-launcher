@@ -184,7 +184,12 @@ For **Classic**, use **Saves → Back Up Save** before an upgrade. For **Living 
 
 **Back up Game and Market together before using these tools.** They can change your saves. We’ve tested selected configurations, but we can’t guarantee a transfer or rebuild will work with every playthrough. Keep separate backups of client settings and mod data too.
 
-In **Classic**, choose **Playthrough** in the footer to open **Playthrough Manager**. Register an existing installation or choose **New from this version** to start a separate playthrough. Choose a fresh Market or copy an eligible one. Each playthrough keeps its own Market.
+Close your clients and stop Game and Market. Click **Playthrough** in the footer, then choose the button next to the edition you want. **Add** also offers a fresh start for the active edition.
+
+- **Start fresh EveJS Classic** creates a separate playthrough from the selected version. Choose a fresh Market or copy an eligible one.
+- **Start fresh Living Universe** opens the LU setup wizard. Choose a new, empty server folder. You can reuse a compatible LU client. Each world keeps its own saves and Market. If **Resume LU setup** appears, finish or discard that pending setup first.
+
+Keep the old server folder and Docker volumes in place. You can switch back to the original playthrough later.
 
 ![Playthrough Manager with two installed worlds and the active Market controls](screenshots/playthroughs.png)
 

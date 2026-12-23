@@ -9,6 +9,8 @@ from PyQt6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabe
 from .. import config
 from . import market_ui
 from ..core.installation_profiles import add_profile, sync_active_profile
+from ..core.edition_saves import living
+from .save_lessons import phrase
 from ..core.mod_evejs_compatibility import installed_evejs_version
 from ..core import pilot_transaction as tx
 from ..widgets.localized_dialogs import LocalizedMessageBox as Message, LocalizedFileDialog as Files
@@ -197,6 +199,16 @@ def run(w,fn,done):
     page._start_worker(job,finish)
 
 
+def _fresh_action(is_lu, ver):
+    if is_lu:
+        from ..core.lu_pending import pending
+        if pending():
+            return phrase("resume_lu"), phrase("resume_lu_body"), True
+        return phrase("fresh_lu"), phrase("fresh_lu_body"), True
+    help_text = phrase("fresh_classic_body") if ver else "Choose the current EveJS folder with Edit first."
+    return phrase("fresh_classic"), help_text, bool(ver)
+
+
 def manager(bar):
     from PyQt6.QtWidgets import QScrollArea, QWidget
     w=bar._launcher
@@ -230,7 +242,6 @@ def manager(bar):
         backend='Docker' if s['runtime_backend']=='docker_compose' else 'Native'
         info=('ACTIVE    /    ' if running else '') + name + '\n' + ('EveJS '+ver if ver else 'Setup needed')+'    ·    '+backend
         from ..core.pilot_roster import heading
-        from ..core.edition_saves import living
         info=("ACTIVE    /    " if running else "")+heading(entry).replace("  ·  ","\n")+"   ·   "+backend
         card=QPushButton(info.replace('&','&&'))
         card.setObjectName('worldChoice')
@@ -243,18 +254,17 @@ def manager(bar):
         card.setCursor(Qt.CursorShape.PointingHandCursor)
         card.clicked.connect(lambda _,key=entry['id']:select(key))
         layout.addWidget(card,1)
-        fork=QPushButton('New from this version…')
-        fork.setToolTip('Create an empty playthrough using this installation as the source.')
-        fork.clicked.connect(lambda _,key=entry['id']:select(('fork',key)))
-        if living(s):
-            fork.setText("Living Universe setup…")
-            fork.setToolTip("Open the Living Universe setup and Sandbox options.")
-            fork.clicked.disconnect()
-            fork.clicked.connect(lambda _: select("lu_setup"))
-            layout.addWidget(fork)
-        else:
-            fork.setEnabled(bool(ver))
-            layout.addWidget(fork)
+        is_lu = living(s)
+        title, detail, available = _fresh_action(is_lu, ver)
+        fork=QPushButton(title)
+        fork.setToolTip(detail)
+        fork.setAccessibleDescription(detail)
+        fork.setAutoDefault(False)
+        fork.setEnabled(available)
+        action = 'lu_setup' if is_lu else ('fork',entry['id'])
+        fork.clicked.connect(lambda _,key=action:select(key))
+        layout.addWidget(fork)
+        if not is_lu:
             market_ui.add_restore(layout,entry,select)
             if running:
                 market_ui.add_rebuild(layout,entry,select)
@@ -341,13 +351,18 @@ def choose(bar):
             picked.append(value)
             panel.accept()
         panel.option("Add existing installation","Choose a prepared EveJS folder. It can be an older or newer version.",lambda:pick('existing'))
-        new=panel.option("New playthrough  ·  EveJS "+(ver or 'unknown'),
-            "Start fresh using the selected version. Keep its saves, Market, accounts and mods separate." if ver else "Choose the current EveJS folder with Edit first.",lambda:pick('new'))
-        new.setEnabled(bool(ver))
+        is_lu = living(src['settings'])
+        title, detail, available = _fresh_action(is_lu, ver)
+        new=panel.option(title, detail, lambda:pick('new'))
+        new.setEnabled(available)
         ok=panel.exec()
         panel.deleteLater()
-        if not ok or not picked or active(w)[1]!=src:
+        if not ok or not picked or active(w)!=(cfg,src):
             return
+        if picked[0]=='new' and is_lu:
+            return w._open_lu_installer()
+        why=bar.rejection()
+        if why:return Message.information(w,'Playthroughs',why)
         create(bar,cfg,src,picked[0]=='new')
     except (OSError,ValueError,RuntimeError) as e:
         Message.warning(w,'Playthroughs',str(e))
@@ -361,7 +376,6 @@ def create(bar,cfg,src,fresh,preselect=None):
     if fresh:
         panel.box.addWidget(label("Use the EveJS version installed in"))
         donor=QComboBox()
-        from ..core.edition_saves import living
         for e in cfg['installation_profiles']:
             if living(e['settings']):continue
             root=e['settings'].get('evejs_root')
