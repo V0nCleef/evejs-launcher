@@ -301,6 +301,9 @@ class ConnectedSelector(SetupRoutes, SelectorScene):
         choose = notice.addButton(tr("Use existing LU setup" if side else "Choose EveJS folder"),
                                   QMessageBox.ButtonRole.ActionRole)
         add = notice.addButton(tr("Add installation"), QMessageBox.ButtonRole.ActionRole)
+        # The active entry cannot be removed; any other can, registration only.
+        remove = (notice.addButton(tr("Remove this entry"), QMessageBox.ButtonRole.DestructiveRole)
+                  if row[0] != previous else None)
         cancel = notice.addButton(QMessageBox.StandardButton.Cancel)
         notice.setDefaultButton(cancel)
         notice.exec()
@@ -316,6 +319,15 @@ class ConnectedSelector(SetupRoutes, SelectorScene):
             self.management(side=side, existing=True, **route)
         elif clicked is add:
             self.management(**route)
+        elif remove is not None and clicked is remove:
+            # Registration only; the dialog above says no files are touched.
+            bar = w._installation_bar
+            if not bar.rejection():
+                from src.core.installation_profiles import remove_profile, InstallationProfileError
+                try:
+                    bar._apply(remove_profile(w._cfg, row[0]))
+                except (InstallationProfileError, OSError):
+                    pass
 
     def finish(self):
         self.clock.stop()
