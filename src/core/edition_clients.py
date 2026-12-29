@@ -7,6 +7,7 @@ from .edition_saves import living
 from .host import IS_LINUX
 from .installation_profiles import ensure_profiles
 from .lu_client_guard import check_client, world_build
+from .lu_installation import same_directory
 
 
 @dataclass(frozen=True)
@@ -58,11 +59,11 @@ def choices(cfg, lu):
             if IS_LINUX:
                 from .linux_installation import LinuxInstallation
                 donor = LinuxInstallation.load(setup)
-                if not donor.client.samefile(client):
+                if not same_directory(donor.client, client):
                     continue
                 cache = donor.cache
             check_client(client, build, cache)
-            if not any(client.samefile(c.tq) for c in result):
+            if not any(same_directory(client, c.tq) for c in result):
                 result.append(Choice(row["name"], root, str(client), setup, build))
         except (ValueError, RuntimeError, TypeError, OSError, AttributeError):
             continue
@@ -79,12 +80,12 @@ def validate_reuse(choice, client, required, *, cache=None):
             selected, cache = setup.client, setup.cache
         else:
             selected = resolve_client_tq_path(choice.selection)
-        if not selected or not Path(selected).samefile(client):
+        if not selected or not same_directory(selected, client):
             raise ValueError("The LU client changed. Select it again.")
         check_client(client, required, cache)
         return
     if (type(choice) is not Choice or choice.build != required
-            or world_build(Path(choice.root)) != required or not Path(choice.tq).samefile(client)):
+            or world_build(Path(choice.root)) != required or not same_directory(choice.tq, client)):
         raise ValueError("The playthrough or EVE client changed. Select a matching client again.")
     check_client(client, required, cache)
 
@@ -95,6 +96,6 @@ def reject_other_edition(cfg, client, lu):
         if not settings['client_path'] or living(settings) == lu:
             continue
         path = resolve_client_tq_path(settings['client_path'], settings.get('evejs_root',''))
-        if path and Path(client).samefile(path):
+        if path and same_directory(client, path):
             from .lu_setup_hold import LinkLine
             raise ValueError(LinkLine("luCrossClient"))

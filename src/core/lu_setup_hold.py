@@ -606,6 +606,7 @@ def registry_review(visible):
 
 
 def link_available(visible, expected, root):
+    from .lu_installation import same_directory
     current, settings = registry_review(visible)
     if current != expected:
         raise ValueError(LinkLine("stale"))
@@ -619,7 +620,7 @@ def link_available(visible, expected, root):
         if not recorded:
             continue
         other = Path(recorded)
-        if other.resolve(strict=False) != canonical and not (other.exists() and folder.exists() and folder.samefile(other)):
+        if other.resolve(strict=False) != canonical and not (other.exists() and folder.exists() and same_directory(folder, other)):
             continue
         name = entry["name"]
         if values["installation_kind"] == "living_universe" and values["runtime_backend"] == "native":

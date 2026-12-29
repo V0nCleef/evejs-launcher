@@ -5,7 +5,7 @@ from pathlib import Path
 import uuid
 
 from .client_copy import CA_BUNDLES, CopySource, create_client_copy
-from .lu_installation import _check_plain
+from .lu_installation import _check_plain, same_directory
 from .lu_setup_pair import BUILD
 from .edition_clients import validate_reuse
 
@@ -72,7 +72,7 @@ def enroll(root, inputs, progress, *, new_client=None):
     choice = inputs.reuse
     if new_client is not None:
         from .edition_clients import SuppliedLUClient
-        require(choice is None and client and client.samefile(new_client),
+        require(choice is None and client and same_directory(client, new_client),
                 "The selected Windows client changed before certificate setup.")
         # Keep inputs.reuse unset so require_separate_client still rejects
         # every existing world. Never infer a previous server from this TQ.

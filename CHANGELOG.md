@@ -2,6 +2,12 @@
 
 ## Changelog
 
+## v2.1.10 · Living Universe client reuse
+
+- Fixed a Windows folder identity check that could reject a separate Living Universe client as already in use by Classic. A shared ResFiles cache is supported. Both editions still require separate TQ folders.
+- Already copied the client? Choose **Use an existing Living Universe TQ**, browse to the copied **tq** folder and click **Check files**. Keep the matching ResFiles cache in place.
+- Cancelling before the server download now offers to keep a completed client copy for later.
+
 ## v2.1.9 · Graphics settings and client copies
 
 - Pilots sharing a layout now keep their own anti-aliasing, shader quality, upscaling and frame generation settings between sessions. Changing them leaves the source pilot’s settings alone.

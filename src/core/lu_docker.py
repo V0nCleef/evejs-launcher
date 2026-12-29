@@ -14,7 +14,7 @@ from . import lu_docker_sandbox as sandbox
 from . import lu_docker_records as records
 from .client_copy import COPY_MARKER, require_windows_docker_copy, trust_copied_client
 from .lu_inputs import SetupCheck, check_install_inputs, require_separate_client
-from .lu_installation import _check_plain, load_download
+from .lu_installation import _check_plain, load_download, same_directory
 from .runtime.docker_cli import DockerCommandError, DockerCommandRunner
 from .runtime.docker_compose import ComposeInspector, ComposeTarget
 from .runtime.endpoints import probe_http_health, probe_endpoint
@@ -491,7 +491,7 @@ def _responsive_settings(report, path, project, client, *, inputs=None, progress
             from .lu_reuse import enroll
             from .discovery import resolve_client_tq_path
             selected = inputs and resolve_client_tq_path(inputs.client_path)
-            if not selected or not selected.samefile(client.path):
+            if not selected or not same_directory(selected, client.path):
                 raise ValueError("The selected LU client changed. Verify its TQ folder before continuing.")
             progress("Checking Windows trust and the selected LU client's certificate bundles…")
             if inputs.reuse:

@@ -415,7 +415,7 @@ class DestinationPage(QWizardPage):
             help_text = ("Choose the existing LU server folder, its parent or its prepared client folder. "
                          "To play that world instead of creating another, choose Use existing LU setup above." if IS_LINUX else
                          "Browse to your existing LU tq folder, including one used with a dev build.")
-            help_text += " Compatible LU worlds can reuse it. Saves and markets stay separate."
+            help_text += " Already copied from Classic? Select that copy and click Check files. Saves and markets stay separate."
         elif IS_LINUX:
             help_text = ("Choose the extracted EVE folder with tq, ResFiles and index_tranquility.txt, "
                          "or choose tq itself. No previous server or separate installer is required. "
@@ -1131,6 +1131,29 @@ class LUInstallWizard(QWizard):
         self.setup_page.status.setText('Recording setup and verifying the prepared LU files...')
         self._begin_setup_action('record', code)
 
+    def _client_exit_choice(self):
+        """Only completed copies made here, before a server download exists."""
+        from PyQt6.QtWidgets import QMessageBox
+        box = QMessageBox(self)
+        box.setWindowTitle("Living Universe setup")
+        box.setText("Keep the copied client for later?")
+        box.setInformativeText(
+            "Next time, choose Use an existing Living Universe TQ and browse to the copied tq folder. "
+            "Your Classic client and shared ResFiles will stay in place.")
+        box.setDetailedText("\n".join(map(str, self._created_artifacts)))
+        role = QMessageBox.ButtonRole
+        keep = box.addButton("Keep client copy", role.AcceptRole)
+        discard = box.addButton("Remove copied files", role.DestructiveRole)
+        back = box.addButton("Go back", role.RejectRole)
+        box.setDefaultButton(keep)
+        box.setEscapeButton(back)
+        box.exec()
+        if box.clickedButton() is keep:
+            self._created_artifacts.clear()
+            super().reject()
+            return False
+        return box.clickedButton() is discard
+
     def reject(self):
         if self._cleanup_thread is not None:
             return
@@ -1150,6 +1173,11 @@ class LUInstallWizard(QWizard):
         if self.download and not self._setup_started:
             self._cancel_pending = False
             if not self._pause_choice():
+                return
+        elif (not self._setup_started and self._created_artifacts
+              and all(item.shared_assets for item in self._created_artifacts.values())):
+            self._cancel_pending = False
+            if not self._client_exit_choice():
                 return
         if self._created_artifacts and not self._setup_started:
             self._cancel_pending = True

@@ -148,6 +148,7 @@ def living_universe_clients(settings: dict) -> tuple[tuple[str, str, str], ...]:
 
 def require_separate_client(client: Path, inputs: InstallationInputs) -> None:
     from .discovery import find_client_path, resolve_client_tq_path
+    from .lu_installation import same_directory
     from .lu_settings_import import normal_config_directory, read_normal_config
 
     from .public_context import check_location
@@ -159,7 +160,7 @@ def require_separate_client(client: Path, inputs: InstallationInputs) -> None:
     def uses_client(selection: str, root: str) -> bool:
         selected_path = selection or (find_client_path(root) if root else None)
         existing = resolve_client_tq_path(selected_path, root) if selected_path else None
-        return existing is not None and client.samefile(existing)
+        return existing is not None and same_directory(client, existing)
 
     for selection, root in dict.fromkeys(regular_clients):
         if uses_client(selection, root):

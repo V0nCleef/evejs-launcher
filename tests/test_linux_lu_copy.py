@@ -86,8 +86,9 @@ def stage(request, tmp_path, monkeypatch):
     monkeypatch.setattr(lu_linux_native, "inspect_path", lambda *a: None)
     monkeypatch.setattr(evejs_compatibility, "require_completed_evejs_setup", lambda _: None)
     monkeypatch.setattr(lu_docker, "IS_LINUX", True)
-    for module in (lu_inputs, lu_docker):
-        monkeypatch.setattr(module, "require_separate_client", lambda *a: None)
+    from src.core import lu_settings_import
+    monkeypatch.setattr(lu_settings_import, "normal_config_directory", lambda: tmp_path / "registry")
+    (client / "start.ini").touch()
 
     artifacts = []
     cancel = threading.Event()
@@ -96,9 +97,12 @@ def stage(request, tmp_path, monkeypatch):
         return lu_linux_client.prepare(lu_inputs.InstallationInputs(client_path=str(client)), backend,
                                        tmp_path / "world", src, lambda _: None, cancel, artifacts.append)
 
-    def verify():
+    def verify(classic=client):
         check = lu_docker.docker_client if backend == "docker" else lu_linux_native._donor
-        check(lu_inputs.InstallationInputs(client_path=str(dest)))
+        inputs = lu_inputs.InstallationInputs(client_path=str(dest), regular_evejs_clients=((str(classic), ""),))
+        check(inputs)
+        with pytest.raises(ValueError, match="regular EveJS"):
+            check(replace(inputs, client_path=str(classic.parent)))
 
     yield SimpleNamespace(root=tmp_path, source=src, dest=dest, setup=setup, prepare=prepare, verify=verify,
                           blue=binaries / profiles.BLUE, result=dest / "tq/bin64" / profiles.BLUE,
@@ -143,7 +147,7 @@ def test_new_classic_copy_can_later_supply_lu(stage):
     assert stage.blue.read_bytes() == RAW
     separate = copy.CopySource("Classic", tq, str(classic))
     copy.create_client_copy(separate, stage.dest, for_lu=True, on_created=stage.artifacts.append)
-    stage.verify()
+    stage.verify(tq)
     assert stage.result.read_bytes() == PREPARED
     assert (tq / "bin64/blue.dll").read_bytes() == PREPARED
     assert stage.blue.read_bytes() == RAW
