@@ -296,11 +296,16 @@ def prefill_username(
         import shutil
         shutil.copy2(template_yaml, yaml_path)
 
-    if yaml_path.exists() and template_yaml.exists():
-        existing_yaml = yaml_path.read_text(encoding="utf-8", errors="replace")
+    if not yaml_path.exists():
+        return
+    original = _read_preserving_newlines(yaml_path)
+    newline = _newline_for(original)
+    bom = "\ufeff" if original.startswith("\ufeff") else ""
+    text = original.removeprefix(bom).replace("\r\n", "\n")
+    if template_yaml.exists():
         template_text = template_yaml.read_text(encoding="utf-8", errors="replace")
-        repaired_yaml = _repair_core_public_yaml(existing_yaml, template_text)
-        if repaired_yaml != existing_yaml:
+        repaired_yaml = _repair_core_public_yaml(text, template_text)
+        if repaired_yaml != text:
             # Older launcher releases could leave a minimal YAML document that
             # makes EVE omit the password field and Login button. Preserve the
             # original once, then add only missing launcher-owned defaults.
@@ -308,17 +313,17 @@ def prefill_username(
             if not backup.exists():
                 import shutil
                 shutil.copy2(yaml_path, backup)
-            _atomic_write_text(yaml_path, repaired_yaml)
+            text = repaired_yaml
 
     import time
     ts = int(time.time() * 10_000_000)  # EVE uses 100-nanosecond intervals
     yaml_username = json.dumps(str(username), ensure_ascii=False)
 
     # Patch the username under the ``ui:`` section
-    if yaml_path.exists():
-        text = yaml_path.read_text(encoding="utf-8", errors="replace")
-        text = _patch_core_public_login(text, ts, yaml_username)
-        _atomic_write_text(yaml_path, text)
+    text = _patch_core_public_login(text, ts, yaml_username)
+    prepared = bom + text.replace("\n", newline)
+    if prepared != original:
+        _atomic_write_text(yaml_path, prepared)
 
 
 def _named_block_ranges(
@@ -354,7 +359,8 @@ def _join_yaml_lines(lines: list[str], *, final_newline: bool) -> str:
 def _repair_core_public_yaml(existing: str, template: str) -> str:
     """Merge missing required settings from the complete launcher template.
 
-    Existing values and unknown keys are retained. A required section whose
+    An existing device map belongs to EVE, including compact mappings and
+    profiles that omit some defaults. A required section whose
     header is a scalar/list instead of a mapping is replaced with that section's
     template block because EVE cannot consume its child settings in that shape.
     """
@@ -374,6 +380,15 @@ def _repair_core_public_yaml(existing: str, template: str) -> str:
 
         section_start, section_end = sections[section]
         header_value = lines[section_start].split(":", 1)[1].strip()
+        if section == "device":
+            # Never merge a launcher's graphics preset into a saved device.
+            # EVE also writes flow maps, e.g. device: {antiAliasing: [ts, 3]}.
+            value = header_value.split("#", 1)[0].strip()
+            if value.startswith("{") and value != "{}":
+                continue
+            if not value and any(line.startswith(" ") and ":" in line
+                                 for line in lines[section_start + 1:section_end]):
+                continue
         if header_value and not (section == "generic" and header_value == "{}"):
             lines[section_start:section_end] = template_block
             continue
@@ -422,6 +437,16 @@ def _patch_core_public_login(text: str, timestamp: int, yaml_username: str) -> s
         start=ui_start + 1,
         end=ui_end,
     )
+    # Leave an already prepared, matching profile alone on repeat launches.
+    # Never use a login-like string from another section as proof of identity.
+    if "username" in children and "usernames" in children:
+        start, stop = children["username"]
+        match = re.fullmatch(r"  username: \[([0-9]+), " + re.escape(yaml_username) + r"\]", lines[start])
+        first, last = children["usernames"]
+        if match and stop == start + 1 and lines[first:last] == [
+            "  usernames:", f"  - {match[1]}", f"  - [{yaml_username}]",
+        ]:
+            return text
     replacements = {
         "username": [f"  username: [{timestamp}, {yaml_username}]"],
         "usernames": [

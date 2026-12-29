@@ -277,7 +277,7 @@ def test_scoped_storage_tracks_docker_data_identity_and_keeps_runtime_root_valid
             storage_identity='installation-groups:' + 'a' * 64, **options)
 
 
-def test_only_source_edits_persist_even_with_public_preferences_and_same_account_characters(world, monkeypatch):
+def test_shared_layout_and_personal_aa_for_followers_and_same_account_characters(world, monkeypatch):
     current, source, _, _ = world
     root = current.parent.parent
     source_tq = root / source.username / "tq"
@@ -302,7 +302,7 @@ def test_only_source_edits_persist_even_with_public_preferences_and_same_account
     assert restarted.folder != follower.folder
     assert (restarted.folder / "core_char_90000002.dat").read_bytes() == baseline["core_char_90000001.dat"]
     assert (restarted.folder / "core_user_12.dat").read_bytes() == baseline["core_user_11.dat"]
-    assert (restarted.folder / "core_public__.yaml").read_bytes() == baseline["core_public__.yaml"]
+    assert (restarted.folder / "core_public__.yaml").read_text() == "device:\n  antiAliasing: [1, 0]\n"
     # Only edits saved by the selected main profile become the next baseline.
     (master.folder / "core_char_90000001.dat").write_bytes(b"\x7enew-master-layout")
     (master.folder / "core_user_11.dat").write_bytes(b"\x7enew-master-account")
@@ -311,7 +311,8 @@ def test_only_source_edits_persist_even_with_public_preferences_and_same_account
         character_id=90000002, evejs_root=source.evejs_root)
     assert (updated.folder / "core_char_90000002.dat").read_bytes() == b"\x7enew-master-layout"
     assert (updated.folder / "core_user_12.dat").read_bytes() == b"\x7enew-master-account"
-    assert (updated.folder / "core_public__.yaml").read_bytes() == b"device: {antiAliasing: [1, 3]}"
+    assert (updated.folder / "core_public__.yaml").read_bytes() == b"device: {antiAliasing: [1, 0]}"
+    assert (master.folder / "core_public__.yaml").read_bytes() == b"device: {antiAliasing: [1, 3]}"
 
 
 def test_source_relaunch_never_discards_its_updates_while_followers_are_open(world, monkeypatch):

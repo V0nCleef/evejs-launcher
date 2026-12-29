@@ -9,7 +9,7 @@ _CHANGED = "The destination changed. Choose an empty folder and check the paths 
 
 def empty_folder(path):
     """None means the name must stay absent. An existing empty folder is pinned."""
-    from .lu_installation import _check_plain
+    from .lu_installation import _check_plain, _directory_info
 
     if not path.is_absolute() or not path.name or ".." in path.parts:
         raise ValueError("Choose an absolute folder for this installation.")
@@ -17,8 +17,9 @@ def empty_folder(path):
         _check_plain(part)
     if not os.path.lexists(path):
         return None
-    info = path.lstat()
+    info = _directory_info(path)
     if (not stat.S_ISDIR(info.st_mode) or not info.st_ino or path.is_mount()
+            or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
             or path == Path.home() or next(path.iterdir(), None) is not None):
         raise ValueError("Choose a new or empty folder. Existing files and worlds are never overwritten.")
     return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_mode

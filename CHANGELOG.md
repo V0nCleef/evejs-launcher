@@ -2,7 +2,19 @@
 
 ## Changelog
 
-## v2.1.7 · Classic and AutoMining compatibility (unreleased)
+## v2.1.9 · Graphics settings and client copies
+
+- Pilots sharing a layout now keep their own anti-aliasing, shader quality, upscaling and frame generation settings between sessions. Changing them leaves the source pilot’s settings alone.
+- If anti-aliasing turns off on restart, set **Shader Quality** to **High** in **Esc → Display & Graphics** before choosing an anti-aliasing level. EVE build 3724492 disables it with Low or Medium shaders.
+- Windows client copies now retry temporary folder access failures during final verification. The launcher still stops if the folder really changed.
+- Linux Docker setup now distinguishes a Docker error from a Proton certificate mismatch and tells you when you can keep your client copy.
+
+## v2.1.8 · Mod compatibility updates
+
+- Mod authors can ship tested server file combinations with their mods. The launcher verifies them during Native and managed Docker updates. The How to Mod guide includes a profile generator and examples.
+- Added support for AutoMining 1.2.47 on Living Universe 261223.1.
+
+## v2.1.7 · Classic and AutoMining compatibility
 
 - Added **Start fresh EveJS Classic** and **Start fresh Living Universe** to Playthrough Manager. **Add** now opens the matching setup for your active edition. A paused LU installation still offers **Resume LU setup**.
 - Added support for the original EveJS Classic 261223.2 ZIP. It uses EVE client build 3724492 and requires a game data rebuild. Back up your world and Market together first.

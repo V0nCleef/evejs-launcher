@@ -262,15 +262,18 @@ class SettingsPage(QWidget):
         self.client_settings_mode_combo.addItem("Separate settings per account (default)", "separate")
         self.client_settings_mode_combo.addItem("Shared settings", "shared")
         client_form.addRow("EVE Settings:", self.client_settings_mode_combo)
+        client_form.addRow("", self._make_help_label(
+            "For anti-aliasing, set Shader Quality to High in EVE first. "
+            "Lower shader settings turn anti-aliasing off on restart."
+        ))
         self.shared_profile_source_combo = ScrollSafeComboBox()
         self.shared_profile_source_combo.addItem("First character launched (automatic)", {})
         self.shared_profile_source_label = QLabel("Shared profile:")
         client_form.addRow(self.shared_profile_source_label, self.shared_profile_source_combo)
         client_help = self._make_help_label(
-            "Choose a source character, or use the first character launched as the saved source. "
-            "Its settings and layout are copied at launch. "
-            "Only the source character's changes are shared; other characters' settings reset on their next launch. "
-            "Each client keeps its own auto-login. "
+            "Choose a source character or use the first character you launch. "
+            "Each launch copies the source layout. Each pilot keeps their own changes to anti-aliasing, "
+            "upscaling and frame generation. Auto-login stays separate. "
             "Close all EVE clients before changing the shared profile."
         )
         client_form.addRow("", client_help)

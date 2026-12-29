@@ -15,7 +15,7 @@ from . import lu_docker_records as records
 from .client_copy import COPY_MARKER, require_windows_docker_copy, trust_copied_client
 from .lu_inputs import SetupCheck, check_install_inputs, require_separate_client
 from .lu_installation import _check_plain, load_download
-from .runtime.docker_cli import DockerCommandRunner
+from .runtime.docker_cli import DockerCommandError, DockerCommandRunner
 from .runtime.docker_compose import ComposeInspector, ComposeTarget
 from .runtime.endpoints import probe_http_health, probe_endpoint
 
@@ -388,8 +388,14 @@ if (!tls.certificateAuthorityPemPairIsValid(read('cert'),read('key'))) process.e
                     "--volume", str(certs) + ":/mnt/certs:ro,Z", "--entrypoint", "node",
                     project + ":local", "-e", script), cwd=root, timeout=60)
     except RuntimeError as error:
-        raise ValueError("LU could not verify the Proton client's local certificate. "
-                         "Create a fresh, separate client copy in the launcher. "
+        # Only the validation script's explicit mismatch warrants a new copy.
+        if isinstance(error, DockerCommandError) and error.result.returncode == 23 and not error.result.timed_out:
+            raise ValueError("LU could not verify the Proton client's local certificate. "
+                             "Create a fresh, separate client copy in the launcher. "
+                             "No Docker world was created.") from error
+        detail = f" {error}" if isinstance(error, DockerCommandError) else ""
+        raise ValueError("Docker could not complete the Proton certificate check." + detail +
+                         " Keep your client copy. Check the Docker engine and retry setup. "
                          "No Docker world was created.") from error
 
 

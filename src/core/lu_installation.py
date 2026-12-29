@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -295,33 +296,87 @@ class _StagingChanged(ValueError):
     """Leave a replaced staging directory alone, including during cleanup."""
 
 
+def _directory_info(path):
+    """Get a consistent Windows file ID even when path stat lacks one."""
+    if os.name != 'nt':
+        return path.lstat()
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    # Metadata only, share read/write/delete. Open the link itself so the
+    # caller can reject reparse points. Never fall back to a timestamp alone.
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    open_file = kernel.CreateFileW
+    open_file.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                          ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    open_file.restype = wintypes.HANDLE
+    # OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+    handle = open_file(str(path), 0, 7, None, 3, 0x02200000, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_NOINHERIT)
+    except BaseException:
+        kernel.CloseHandle(wintypes.HANDLE(handle))
+        raise
+    try:
+        return os.fstat(fd)
+    finally:
+        os.close(fd)
+
+
 def _publication_identity(source, target):
     """Do not retry a busy Windows rename on a replacement folder."""
     stamps = []
-    for path in (source, source.parent, target.parent):
-        info = path.lstat()
-        if (not stat.S_ISDIR(info.st_mode) or not info.st_ino
+    for role, path in (("staged folder", source), ("temporary parent", source.parent),
+                       ("destination parent", target.parent)):
+        info = _directory_info(path)
+        if (not stat.S_ISDIR(info.st_mode)
                 or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-            raise _StagingChanged("The install folders changed. Check the paths and try again.")
+            raise _StagingChanged(f"The {role} is no longer a plain directory. Check the paths and try again.")
+        if not info.st_ino:
+            raise _StagingChanged(f"Windows could not identify the {role}. Choose a local NTFS folder and retry.")
         stamps.append((info.st_dev, info.st_ino, getattr(info, 'st_birthtime_ns', None)))
     return tuple(stamps)
 
 
-def _windows_publish(source, target, cancel):
+def _windows_stamp(source, target, cancel):
+    for delay in (.05, .1, .2, .4, None):
+        if cancel is not None:
+            _cancelled(cancel)
+        try:
+            return _publication_identity(source, target)
+        except OSError as error:
+            code = getattr(error, "winerror", None)
+            if delay is None or code not in {5, 32, 33}:
+                logging.getLogger(__name__).warning("Cannot verify installation folders before rename (Windows error %s)", code)
+                raise _StagingChanged(
+                    f"Cannot verify the install folders ({error.strerror or type(error).__name__}). "
+                    "Check folder access and retry."
+                ) from error
+            time.sleep(delay)
+
+
+def _check_windows_stamp(source, target, before, cancel=None):
+    current = _windows_stamp(source, target, cancel)
+    if before != current:
+        roles = ("staged folder", "temporary parent", "destination parent")
+        changed = next(role for role, a, b in zip(roles, before, current) if a != b)
+        raise _StagingChanged(f"The {changed} changed during setup. Nothing was overwritten.")
+
+
+def _windows_publish(source, target, cancel, *, before=None):
     # Releasing an empty destination or scanning a new client can leave a
     # brief sharing violation. Path.rename on Windows never replaces a target.
-    before = _publication_identity(source, target)
+    if before is None:
+        before = _windows_stamp(source, target, cancel)
     for delay in (.05, .1, .2, .4, None):
         if cancel is not None:
             _cancelled(cancel)
         if os.path.lexists(target):
             raise ValueError(_TAKEN)
-        try:
-            current = _publication_identity(source, target)
-        except OSError as error:
-            raise _StagingChanged("The install folders changed. Check the paths and try again.") from error
-        if before != current:
-            raise _StagingChanged("The install folders changed. Check the paths and try again.")
+        _check_windows_stamp(source, target, before, cancel)
         try:
             source.rename(target)
             return
@@ -333,7 +388,7 @@ def _windows_publish(source, target, cancel):
             time.sleep(delay)
 
 
-def _publish_new(source, target, identity, *, cancel=None):
+def _publish_new(source, target, identity, *, cancel=None, windows_stamp=None):
     if cancel is not None:
         _cancelled(cancel)
     if os.path.lexists(target):
@@ -342,7 +397,7 @@ def _publish_new(source, target, identity, *, cancel=None):
         if sys.platform.startswith("linux"):
             raise ValueError(_UNSUPPORTED_PUBLICATION)
         if os.name == 'nt':
-            return _windows_publish(source, target, cancel)
+            return _windows_publish(source, target, cancel, before=windows_stamp)
         source.rename(target)
         return
     from .lu_import_stage import _move_new

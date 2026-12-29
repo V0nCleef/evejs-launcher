@@ -257,6 +257,91 @@ def test_busy_windows_publish_never_overwrites_or_adopts_another_folder(tmp_path
     assert sum(delays) < 1 and (event != "unrelated" or not delays)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows handle and junction identity")
+def test_windows_copy_verifies_folder_even_if_path_stat_lacks_id(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from src.core import lu_installation as install
+    from src.core.platform import create_directory_link, remove_directory_link
+
+    parent = tmp_path / "Games" / "Living Universe"
+    stage = parent / ".lu-client-qa" / "client"
+    stage.mkdir(parents=True)
+    target = parent / "EveJS-LU-Client"
+    target.mkdir()
+    cache = parent / "ResFiles"
+    cache.mkdir()
+    original = Path.lstat
+
+    def missing_id(path):
+        info = original(path)
+        if path in (stage, stage.parent, parent, target):
+            return SimpleNamespace(st_mode=info.st_mode, st_ino=0, st_file_attributes=info.st_file_attributes)
+        return info
+
+    monkeypatch.setattr(Path, "lstat", missing_id)
+    empty = empty_folder(target)
+    before = install._publication_identity(stage, target)
+    (stage / "tq").mkdir()
+    create_directory_link(cache, stage / "ResFiles")
+    try:
+        with publish_name(target, empty):
+            install._windows_publish(stage, target, None, before=before)
+        assert (target / "ResFiles").samefile(cache)
+        assert (target / "tq").is_dir()
+        with pytest.raises(install._StagingChanged):
+            install._publication_identity(target / "ResFiles", stage)
+    finally:
+        for path in (stage, target):
+            if os.path.lexists(path / "ResFiles"):
+                remove_directory_link(path / "ResFiles")
+
+
+@pytest.mark.parametrize("event", ["transient", "replaced", "cancel", "unknown", "permanent"])
+def test_windows_identity_read_retry_never_adopts_another_folder(tmp_path, monkeypatch, event):
+    from threading import Event
+    from types import SimpleNamespace
+    from src.core import lu_installation as install
+
+    source = tmp_path / "work" / "client"
+    source.mkdir(parents=True)
+    target = tmp_path / "EveJS-LU-Client"
+    before = install._publication_identity(source, target)
+    reader = install._directory_info
+    cancel = Event()
+    delays = []
+
+    def read(path):
+        if event == "unknown":
+            return SimpleNamespace(st_mode=source.stat().st_mode, st_ino=0)
+        if not delays or event == "permanent":
+            error = PermissionError("scanner")
+            error.winerror = 32
+            raise error
+        return reader(path)
+
+    def retry(delay):
+        delays.append(delay)
+        if event == "replaced":
+            source.rename(source.with_name("old"))
+            source.mkdir()
+            (source / "keep").touch()
+        if event == "cancel":
+            cancel.set()
+
+    monkeypatch.setattr(install, "_directory_info", read)
+    monkeypatch.setattr(install.time, "sleep", retry)
+    if event == "transient":
+        install._windows_publish(source, target, cancel, before=before)
+        assert target.is_dir() and len(delays) == 1
+    else:
+        with pytest.raises(install.InstallCancelled if event == "cancel" else install._StagingChanged):
+            install._windows_publish(source, target, cancel, before=before)
+        assert source.is_dir() and not target.exists()
+        if event == "replaced":
+            assert (source / "keep").exists()
+    assert sum(delays) < 1
+
+
 def test_folder_collision_never_adopted(tmp_path):
     target = tmp_path / "server"
     planned = empty_folder(target)

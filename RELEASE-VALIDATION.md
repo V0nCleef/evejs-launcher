@@ -1,9 +1,11 @@
-# EveJS Launcher 2.1.8 validation
+# EveJS Launcher 2.1.9 validation
 
-The Windows and Linux packages opened in Native and Docker modes and switched between Classic and Living Universe. Disposable upgrades from 2.1.7 exercised rollback, retry and profile preservation. The Windows check ran the packaged updater worker in a harness. The Linux check interrupted startup before acknowledgement and verified the rollback relaunch.
+The Windows and Linux packages opened in Native and Docker modes and switched between Classic and Living Universe. Disposable upgrades from 2.1.8 exercised rollback and retry. Both preserved the selected playthrough, both installation entries, preferences, a sample save and an unmanaged file. Windows used the bundled updater worker in a harness. Linux used the bundled agent with an interrupted restart before acknowledgement.
 
-The mod checks exercised AutoMining 1.2.46 to 1.2.47, both enabled and disabled, on Classic 261223.2 and Living Universe 261223.1 server inputs. All eight cases on each operating system passed. The managed cases used Docker Desktop and a separate Linux engine, with networkless Compose fixtures. Each checked refusal while running, update when stopped, activation state, retained settings, helper actions and loader behavior inside a container. Native rollback after interruption and the previous Classic 261130.2 inputs were checked separately.
+Eight in-game restart checks on Windows and Linux covered Classic Native and Living Universe Docker. With Shader Quality set to High, anti-aliasing persisted at Medium with separate settings and Low with shared settings. These checks used the same graphics code as the packages. EVE build 3724492 disables anti-aliasing at startup with Low or Medium shaders.
 
-The focused launcher suites passed 252 tests on Windows and 251 on Linux. A PowerShell example runs only on Windows. The author guide was regenerated and checked.
+Separate installation tests used disposable public Living Universe 261219.2 worlds with cached inputs and client build 3724492. Game and Market started and stopped on Windows and Linux with Native and Docker. Stopped databases verified. Living Universe reported an unfinished economy calculation at its shutdown checkpoint. The checks do not establish whether that calculation persisted.
 
-These checks used local release metadata and isolated test data. They did not exercise a live character, a full mining session or changes to a played world. A successful file check confirms a match with the author’s declared inputs. It cannot certify third-party code or guarantee that a running container uses those files.
+Windows copy checks covered a temporary lock and a destination in a path containing spaces. The source client stayed unchanged. The reported failure on the original drive was not independently reproduced. The Windows Docker test runner refused to remove a client after setup created a lock file. A separate control reproduced the lock, verified the certificate changes and confirmed cleanup. Linux Docker failure messages were checked separately.
+
+The focused suites passed 220 checks on Windows and 269 on Linux. Upgrade and rollback checks used local archives and isolated settings. No played world was used.

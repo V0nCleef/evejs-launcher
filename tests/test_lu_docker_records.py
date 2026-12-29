@@ -12,6 +12,24 @@ from src.core.lu_installation import RECEIPT_FILE
 PORTS = dict(game=45240, image=45241, proxy=45242, monitor=45243, market=45244)
 
 
+@pytest.mark.parametrize("code", [23, 1, 125, 126, 127, None])
+def test_certificate_check_distinguishes_invalid_pair_from_docker_failure(tmp_path, code):
+    from src.core.runtime.docker_cli import DockerCommandError, DockerCommandResult
+    from unittest.mock import Mock
+
+    runner = Mock()
+    result = DockerCommandResult(("run",), code, "", "sensitive output", False, code is None)
+    runner.run.side_effect = DockerCommandError("run", result)
+    with pytest.raises(ValueError) as caught:
+        docker._check_proton_ca(tmp_path, "qa", runner)
+    message = str(caught.value)
+    assert "sensitive output" not in message and "No Docker world was created" in message
+    assert ("Create a fresh" in message) == (code == 23)
+    assert ("Keep your client copy" in message) == (code != 23)
+    if code != 23:
+        assert ("timed out" if code is None else f"code {code}") in message
+
+
 def layout(root):
     for sub in ("config", "_local/certs", "tools/DatabaseCreator"):
         (root / sub).mkdir(parents=True)

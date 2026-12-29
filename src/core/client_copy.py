@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import IntEnum
 import hashlib
+import logging
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -358,7 +359,9 @@ def create_client_copy(source, target, *, for_lu, certificate=None, progress=lam
     for item in (target, *target.parents):
         _check_plain(item)
     from .lu_destination import empty_folder, publish_name
-    from .lu_installation import _publish_new, _stage_identity, _StagingChanged
+    from .lu_installation import (
+        _publish_new, _stage_identity, _StagingChanged, _windows_stamp, _check_windows_stamp,
+    )
     empty = empty_folder(target)
 
     if IS_LINUX:
@@ -445,11 +448,15 @@ def create_client_copy(source, target, *, for_lu, certificate=None, progress=lam
     scan_progress(ClientCopyStage.FILES, 0, total)
     work = Path(tempfile.mkdtemp(prefix='.lu-client-', dir=target.parent))
     stage = None
+    original = None
     linked = False
     try:
         identity = _stage_identity(work)
         stage = work / 'client'
         stage.mkdir(mode=0o700)
+        # Remember the original directories before copying, not just when
+        # retrying a rename. A replacement must never become our baseline.
+        original = _windows_stamp(stage, target, cancel) if os.name == 'nt' else None
         tq = stage / 'tq'
         tq.mkdir()
         for copied, (name, item, digest) in enumerate(plan, 1):
@@ -476,6 +483,8 @@ def create_client_copy(source, target, *, for_lu, certificate=None, progress=lam
         if (stage / 'ResFiles').resolve(strict=True) != resfiles:
             raise ValueError('Could not verify the shared game asset link.')
         scan_progress(ClientCopyStage.VERIFY, total, total)
+        if original is not None:
+            _check_windows_stamp(stage, target, original, cancel)
         if windows_release is not None:
             from .linux_client_files import prepare_windows_copy
             progress("Preparing and verifying the new Living Universe client…")
@@ -491,18 +500,26 @@ def create_client_copy(source, target, *, for_lu, certificate=None, progress=lam
         if on_created is not None:
             from .lu_install_artifact import InstallArtifact
             artifact = InstallArtifact.capture(stage, target, shared_assets=True, restore_empty=empty is not None)
-        if _stage_identity(work) != identity or cancel.is_set():
-            raise ValueError("Client copy cancelled or staging folder changed.")
+        if _stage_identity(work) != identity:
+            raise _StagingChanged("The temporary folder changed during copying. Nothing was overwritten.")
+        if cancel.is_set():
+            raise ValueError("Client copy cancelled.")
+        if original is not None:
+            _check_windows_stamp(stage, target, original, cancel)
         with publish_name(target, empty):
-            _publish_new(stage, target, identity, cancel=cancel)
+            _publish_new(stage, target, identity, cancel=cancel, windows_stamp=original)
         stage = None
         if on_created is not None:
             on_created(artifact)
-    except _StagingChanged:
+    except _StagingChanged as error:
+        logging.getLogger(__name__).warning("Client copy stopped before final rename. %s", error)
         work = stage = None  # The old paths are no longer ours to clean up.
         raise
     finally:
         if stage is not None and stage.exists():
+            # A cancellation must not remove a replacement at this path.
+            if original is not None:
+                _check_windows_stamp(stage, target, original)
             if linked:
                 remove_directory_link(stage / 'ResFiles')
             shutil.rmtree(stage)

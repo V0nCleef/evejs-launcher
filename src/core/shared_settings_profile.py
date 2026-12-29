@@ -420,7 +420,7 @@ def prepare_shared_profile_launch(
     """Give the source a persistent profile and followers a fresh shared layout.
 
     A private named profile also isolates public preferences and other
-    characters on the source's account. Drone groups/favourites remain personal;
+    characters on the source's account. Drone groups and graphics overrides stay personal;
     no follower can write the baseline.
     """
     with platform.serialize_evejs_client_trust_and_spawn():
@@ -454,13 +454,15 @@ def prepare_shared_profile_launch(
         # A different destination gets a different alias, avoiding live rebinding
         # when other accounts (or another character on this account) are running.
         name = "EveJSLauncherShared_" + _digest(os.path.normcase(str(destination)).encode("utf-8"))[:16]
+        if not is_source:
+            baseline = _restore_session_graphics(storage, destination, account_id, character_id)
         result = _prepare_shared_settings_binding(profile_tq, destination, host=host, profile_name=name)
         if not is_source:
             personal_root = storage / "pilots"
             _safe_storage(personal_root)
             _atomic_bytes(personal_root / f"{account_id}-{character_id}.json", _json_bytes({
                 "schemaVersion": 1, "accountID": account_id, "characterID": character_id,
-                "session": destination.name,
+                "session": destination.name, "graphicsBaseline": baseline,
             }))
         if storage_identity is not None:
             from .native_drone_profiles import remember_personal_settings
@@ -469,21 +471,11 @@ def prepare_shared_profile_launch(
         return result
 
 
-def _previous_drone_settings(storage: Path, profile_tq: Path, main: Path,
-                             source: SharedSettingsSource, account_id: int, character_id: int,
-                             *, legacy_storages: tuple[Path, ...] = (), include_separate: bool = True) -> bytes | None:
-    """Read the pilot's prior file without writing a closed or running session.
-
-    A small pointer makes normal relaunch O(1). On the first fixed launch,
-    inspect old matching sessions and the pilot's Separate profile. Prefer an
-    actual personal grouping over a later session reset to the source template.
-    This also recovers pre-fix groups when that old session still exists.
-    """
+def _previous_session(storage: Path, account_id: int, character_id: int) -> tuple[Path, dict] | None:
     personal_root = storage / "pilots"
     if _path_entry_exists(personal_root) and _is_directory_link(personal_root):
         raise SharedSettingsError("The shared profile backup folder is redirected.")
     marker = personal_root / f"{account_id}-{character_id}.json"
-    user_name = f"core_user_{account_id}.dat"
     char_name = f"core_char_{character_id}.dat"
     if _path_entry_exists(storage / "sessions") and _is_directory_link(storage / "sessions"):
         raise SharedSettingsError("The shared profile backup folder is redirected.")
@@ -497,11 +489,44 @@ def _previous_drone_settings(storage: Path, profile_tq: Path, main: Path,
                     or not isinstance(session, str) or not re.fullmatch(r"[0-9a-f]{32}", session)):
                 raise ValueError("Invalid personal profile record")
             previous = storage / "sessions" / session
-            if _is_directory_link(previous) or not (previous / char_name).is_file():
+            if (_is_directory_link(previous) or not (previous / char_name).is_file()
+                    or _is_directory_link(previous / char_name)):
                 raise ValueError("Missing personal profile")
-            return _read_file(previous / user_name)
+            return previous, record
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise SharedSettingsError("The shared character settings could not be verified.") from exc
+    return None
+
+
+def _restore_session_graphics(storage: Path, destination: Path, account_id: int, character_id: int) -> dict:
+    from .profile_graphics import personal_graphics
+
+    public = destination / "core_public__.yaml"
+    if not public.exists() and (destination / "core_public__.dat").exists():
+        return {}
+    source = _read_file(public if public.exists() else Path(__file__).parent / "template_settings" / public.name)
+    previous = _previous_session(storage, account_id, character_id)
+    saved, baseline = b"", None
+    if previous:
+        folder, record = previous
+        baseline = record.get("graphicsBaseline")
+        if isinstance(baseline, dict) and (folder / public.name).is_file():
+            saved = _read_file(folder / public.name)
+    merged, defaults = personal_graphics(source, saved, baseline)
+    if merged != source:
+        _atomic_bytes(public, merged)
+    return defaults
+
+
+def _previous_drone_settings(storage: Path, profile_tq: Path, main: Path,
+                             source: SharedSettingsSource, account_id: int, character_id: int,
+                             *, legacy_storages: tuple[Path, ...] = (), include_separate: bool = True) -> bytes | None:
+    """Read the last session or recover pre-marker drone groups from older profiles."""
+    user_name = f"core_user_{account_id}.dat"
+    char_name = f"core_char_{character_id}.dat"
+    session = _previous_session(storage, account_id, character_id)
+    if session:
+        return _read_file(session[0] / user_name)
 
     for legacy in legacy_storages:
         if legacy == storage:

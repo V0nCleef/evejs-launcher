@@ -155,7 +155,9 @@ Search by character, account or ship. Select a pilot to inspect their details. *
 
 On an empty roster, choose **Create Character**. You can sign in to a local account and finish creation in EVE. Creating a new account during sign-in requires the server's `devAutoCreateAccounts` setting. If an existing pilot is missing, verify the selected playthrough, choose **Refresh** and check **Settings → Client & pilots** for hidden entries.
 
-Keep separate settings per account or choose a shared layout. With an automatic shared source, the first character you launch becomes the source. Close clients before changing it. Keep a backup of your client settings. Personal drone groups remain separate where recovery can verify their ownership.
+Keep separate settings per account or choose a shared layout. With an automatic shared source, the first character you launch becomes the source. Close clients before changing it. Other pilots can change anti-aliasing, shader quality, upscaling and frame generation without changing the source character’s settings. Keep a backup of your client settings. Personal drone groups remain separate where recovery can verify their ownership.
+
+**If anti-aliasing switches off after a restart**, open **Esc → Display & Graphics** in EVE. Set **Shader Quality** to **High** first, then choose your **Anti-Aliasing** level. Return to the game and quit normally. Client build 3724492 disables anti-aliasing on startup with Low or Medium shaders. This applies to both settings modes. The launcher leaves the choice of shader quality to you.
 
 ![Client and pilots showing the copied client, separate settings and launch delay](screenshots/client.png)
 
