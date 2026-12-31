@@ -589,7 +589,7 @@ class LivingUniverseLauncher(MainWindow):
         from src.widgets.lu_offline_dialog import edit
         edit(self, focus)
 
-    def _open_lu_world_update(self, *, offer=None):
+    def _open_lu_world_update(self, *, offer=None, advanced=False):
         if self._lu_preview or self._lu_world_update_dialog is not None:
             return
         entry = self._registered_lu()
@@ -603,6 +603,10 @@ class LivingUniverseLauncher(MainWindow):
 
         if self._data_load_active() or active_mutations(self) or self._lu_install_dialog is not None:
             QMessageBox.information(self, 'Update Living Universe', 'Finish the current launcher operation first.')
+            return
+        if not advanced:
+            from src.ui.lu_batch_controller import BatchController
+            BatchController(self).open()
             return
         try:
             root = Path(self._cfg['evejs_root'])
@@ -677,8 +681,13 @@ class LivingUniverseLauncher(MainWindow):
                 updater = LUWorldUpdater(root, self._cfg.get('runtime_backend', 'native'))
                 dialog = LUWorldUpdateDialog(
                     updater, can_change=permitted,
-                    check_status_on_open=offer is None, parent=self,
+                    check_status_on_open=True, parent=self,
                 )
+                from src.core.lu_batch import rollback_available, restore_native
+                if rollback_available(self._cfg):
+                    original_settings = config.load()
+                    dialog.previous_installation = lambda: restore_native(original_settings)
+                    dialog._render()
         except (OSError, ValueError, KeyError) as error:
             QMessageBox.warning(self, 'Update Living Universe', str(error))
             return
@@ -687,10 +696,8 @@ class LivingUniverseLauncher(MainWindow):
         self._cancel_data_loads()
         dialog.finished.connect(self._lu_world_update_closed)
         dialog.open()
-        if offer is not None and dialog.github_button.isEnabled():
-            dialog.review_github_offer(offer)
         if offer is not None:
-            dialog.refresh_status()
+            dialog.review_github_offer(offer)
 
     def _activate_lu_docker_world(self, profile, previous_root, change, *, updater=None):
         from src.core.installation_profiles import sync_active_profile
@@ -805,6 +812,15 @@ class LivingUniverseLauncher(MainWindow):
 
     def _lu_world_update_closed(self):
         dialog, self._lu_world_update_dialog = self._lu_world_update_dialog, None
+        if dialog is not None and not getattr(self, "_close_in_progress", False):
+            if getattr(dialog, "restored_installation", False):
+                self._on_settings_saved(config.load())
+                self._settings_page.load_settings()
+                self._installation_bar.refresh()
+            if dialog.next_page == "home":
+                self._switch_page(0)
+            elif dialog.next_page == "migration":
+                self._open_lu_installer(migration=dialog.updater.root, archive=dialog.local_archive)
         if dialog is not None:
             dialog.deleteLater()
         self._lu_page.refresh()
@@ -812,7 +828,7 @@ class LivingUniverseLauncher(MainWindow):
         self._refresh_characters()
 
 
-    def _open_lu_installer(self):
+    def _open_lu_installer(self, *, migration=None, archive=None):
         if self._lu_preview:
             return
         if self._lu_install_dialog is not None:
@@ -838,6 +854,10 @@ class LivingUniverseLauncher(MainWindow):
         candidates = tuple(c for c in choices(self._cfg, True) if c.build == BUILD)
         from src.core import lu_pending
         paused = lu_pending.pending()
+        if migration and paused:
+            QMessageBox.information(self, "Living Universe setup",
+                                    "Finish or discard the paused setup before starting a migration.")
+            return
         dialog=LUInstallWizard(self, inputs=source, copy_sources=client_copy_sources(self._cfg, 'evejs'),
                                clients=candidates, paused=paused)
         if paused:
@@ -855,6 +875,8 @@ class LivingUniverseLauncher(MainWindow):
                     except OSError as exc:
                         QMessageBox.warning(self, "Living Universe setup", str(exc))
                 return
+        if migration:
+            dialog.prepare_migration(migration, archive)
         self._lu_install_dialog=dialog
         baseline = config.load().get("installation_profiles")
         dialog.register_public = lambda: self._register_public(dialog, baseline)

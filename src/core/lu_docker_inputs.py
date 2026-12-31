@@ -32,10 +32,18 @@ def _mounts(root):
     return contents
 
 
-def mounted_identity(root: Path) -> str:
+def mounted_identity(root: Path, *, include_mods=True) -> str:
     try:
         folder = _identity(root)
         values = [os.path.normcase(str(root)), folder, _mounts(root)]
+        if include_mods:
+            # Preserve the exact digest format for unmodded legacy journals.
+            if (os.path.lexists(root / "mods") or os.path.lexists(root / "server/mods")
+                    or os.path.lexists(root / "_local/launcher-mods/registry.json")):
+                from .lu_docker_upgrade import mod_identity
+                identity = mod_identity(root)
+                if identity is not None:
+                    values.append(identity)
         for name in (COMPOSE_NAME, RECEIPT_FILE):
             data, _ = _read(root / name, 65536)
             values.append(hashlib.sha256(data).hexdigest())

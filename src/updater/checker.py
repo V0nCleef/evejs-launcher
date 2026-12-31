@@ -124,7 +124,7 @@ class UpdateChecker(QThread):
         if self.check_world:
             from src.core.lu_release_archive import latest_lu_offer
             try:
-                offer = latest_lu_offer(lambda message: None)
+                offer = latest_lu_offer(lambda message: None, for_update=True)
             except (OSError, ValueError, TypeError, KeyError, RuntimeError):
                 # The LU service and the regular launcher have independent feeds.
                 offer = None

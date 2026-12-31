@@ -1,22 +1,22 @@
-# EveJS Launcher 2.1.11 validation
+# EveJS Launcher 2.1.12 validation
 
-The installer, Sandbox and pairing checks covered both public LU releases on Windows and Linux with Native and managed Docker. LU 1.0.2 uses EveJS 261130.2 and world level 1. LU 1.0.3 uses EveJS 261223.2 and level 2. Both use EVE client 3724492.
+## Living Universe updates
 
-## Migration and gameplay
+We migrated disposable copies of a played LU 1.0.2 world (261223.1) and its matching Market to LU 1.0.3 (261229.3). The original remained separate. The migration comparison included 810 orders, 19,842 market types, 815,042 stock rows and 603 fill receipts. We checked the pilot, wallet, skills, ship, location and portraits. Live market counts can change when simulation resumes.
 
-We migrated copies of a played world with its matching Market to a clean 1.0.3 installation without launcher mods. We compared the pilot, wallet, skills, ship, location, portraits and Market contents before simulation. Checks included preservation of the source and integrity of the migrated databases.
-
-| Setup | Result |
+| Setup | Gameplay and data checks |
 | --- | --- |
-| Windows Native | Docked login, cargo, regional Market, live quote and clean stop passed. |
-| Linux Native | Proton login, cargo, regional Market, live quote and clean stop passed. |
-| Linux Docker Engine | Proton login, cargo, regional Market, live quote, clean shutdown and restart passed on SSD. |
-| Windows Docker Desktop | The earlier gameplay run reached the station and verified cargo and Market. After the restart fix, two service restarts, stops and database checks passed. The final client login was not repeated because the Windows certificate confirmation timed out. |
+| Windows Native | NPC readiness, docked login, Market quote, first-start confirmation and both database integrity checks passed. |
+| Windows Docker Desktop | Docked login, gateway, Market quote, shutdown, Game and Market pair and integrity checks passed. |
+| Linux Native | Proton showed the docked station. Market was available, both services exited cleanly and both database checks passed. |
+| Linux Docker Engine | The server confirmed the Proton client was docked for 106 seconds. Gateway, Market, pairing and integrity checks passed. The final client capture was black, so we could not verify the rendered hangar. |
 
-Linux ran under WSL. On slower storage LU sometimes exceeded its own shutdown deadlines and exited with code 78. The launcher refused to treat this as a clean shutdown. Use fast storage for large worlds. Combat and mod compatibility were outside these checks.
+Linux ran under WSL. Linux Docker used 10,000 pilots. The 15,000-pilot setting was checked separately. Windows Native logged a corporation receipt warning and drained its persistence queue. Windows Docker reported a pending economy pulse at shutdown and completed the final flush with no rejected writes. These runs did not qualify every third-party mod.
 
-## Installer and updates
+## Packaged interface and launcher upgrade
 
-Windows setup checks simulated missing folder IDs on the two release archives. They covered matching directories, mismatches and Sandbox preparation. The original reporter's filesystem was unavailable.
+Fourteen offscreen workflows used Qt and modules from the packaged executables. They covered a single world, two selected worlds alongside a current one, cancellation during download and retry on all four setups, plus pending Native first-start recovery on each OS. The multi-world test used one download and checked that Classic and the unselected world stayed unchanged. Release feeds, services and migration work used fixtures for these interface checks. We ran gameplay and real migrations separately.
 
-The focused suites passed 765 tests on Windows and 814 on Linux, with 56 and 7 skips respectively. Both packaged launchers opened in Native and Docker modes. Offline update rehearsals from 2.1.10 exercised rollback and retry with preserved profiles and settings. The archives and executable hashes matched their build records.
+Both packaged launchers opened and exited in Native and Docker modes. Isolated upgrades from 2.1.11 exercised interrupted installation, rollback, retry and successful startup. Both preserved the baseline profiles, settings and neighboring file. Archive members, executable hashes and bundled versions passed verification.
+
+The focused regression suites passed 295 tests on Windows and 294 on Linux. Linux skipped one Windows-only junction test.

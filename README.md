@@ -165,12 +165,13 @@ Keep separate settings per account or choose a shared layout. With an automatic 
 
 ## Saves
 
-### Moving from Living Universe 1.0.2 to 1.0.3
+### Update your Living Universe playthroughs
 
-You can keep playing **LU 1.0.2** (261223.1) or install **LU 1.0.3** (261229.3). Both use EVE client build 3724492. The newer release changes the world format. Close EVE, stop Game and Market and back up your world and Market together before moving.
+Close EVE and open the updater on the **Living Universe** tab. With one playthrough, click **Update**. With several, tick the worlds you want and click **Update selected**. The launcher shows both the public LU version and the build number. **LU 1.0.2** (261223.1) and **LU 1.0.3** (261229.3) use the same EVE client build 3724492.
 
-- **Native on Windows or Linux** — Make a separate copy of the complete stopped 1.0.2 server folder. Choose **Start fresh** for Living Universe, install 1.0.3 in a new folder and complete Native setup. Before starting Game, click **Bring over a world from LU 1.0.2**, select your backup folder and review the preview. If you've already finished setup, open **Update or roll back world** on the unplayed 1.0.3 installation and choose **Bring over a world** there.
-- **Launcher-managed Docker on Windows or Linux** — Choose **Update or roll back world** on the old installation and review the 1.0.3 package. The launcher copies the Docker volume, migrates Game and Market on the copy, rebuilds the game tables and checks startup before switching. Worlds with launcher mods and externally managed Docker projects are excluded from this flow.
+On Windows and Linux, the launcher downloads the release once and updates the selected worlds in order. It asks launcher-managed services to stop safely. Stop any services you started outside the launcher yourself. For the move from 1.0.2 to 1.0.3, the launcher keeps your original, copies Game and Market together and checks startup before switching. Native uses a separate server folder. Managed Docker uses a separate project and volume. Windows may ask you to trust a new local certificate.
+
+Wait for **Updated and verified**, then start your playthrough from Home. **Cancel safely** waits for a safe stopping point. If an update fails, earlier successful updates stay in place and the remaining worlds are skipped. Use **Local file, rollback or recovery…** for manual packages or recovery. Externally managed Docker projects and mods that require manual preparation need separate attention.
 
 Keep the original installation and backup until you've checked your pilots and Market. Changes made in the new world stay there if you return to the original.
 

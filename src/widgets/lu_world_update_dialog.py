@@ -2,21 +2,23 @@
 from __future__ import annotations
 
 from functools import partial
+from threading import Event
 import time
 from pathlib import Path
 
-from PyQt6.QtCore import QThread, Qt, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QThread, QTimer, Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout,
+    QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QVBoxLayout,
 )
 
 from src.core.host import IS_LINUX
 from src.utils import diagnostics
 from src.core.lu_review_workspace import ReviewWorkspace
-from src.core.lu_world_update import TOOL, read_world_version, recovery_pending
+from src.core.lu_world_update import NativeMoveRequired, TOOL, read_world_version, recovery_pending, release_label
+from src.core.lu_installation import InstallCancelled
 from src.core.lu_world_move import NativeWorldMove
 from src.core.lu_compatibility import supported
-from src.core.lu_release_archive import download_lu_release, latest_lu_offer
+from src.core.lu_release_archive import download_lu_release
 from src.i18n import translate_ui_phrase
 from src.translations_installations import recovery_detail
 from src.ui.motion import window_motion_enabled
@@ -27,6 +29,8 @@ from src.widgets.localized_dialogs import LocalizedFileDialog, LocalizedMessageB
 
 class _UpdateWorker(QThread):
     progress = pyqtSignal(str)
+    transfer = pyqtSignal(int, int)
+    offered = pyqtSignal(str)
 
     def __init__(self, operation, parent):
         super().__init__(parent)
@@ -35,11 +39,24 @@ class _UpdateWorker(QThread):
         self.action = parent.action or "status"
         self.result = None
         self.error = None
+        self.cancel = Event()
+        self.started_at = time.monotonic()
+
+    def checkpoint(self):
+        if self.cancel.is_set():
+            raise InstallCancelled("Review cancelled.")
+
+    def report(self, message):
+        self.checkpoint()
+        self.progress.emit(message)
 
     def run(self):
-        self.started_at = time.monotonic()
         try:
-            self.result = self.operation(self.progress.emit)
+            self.result = self.operation(self.report)
+        except InstallCancelled as error:
+            if not self.cancel.is_set():
+                self.error = str(error)
+                diagnostics.record(self.backend, self.action, self.started_at, error)
         except (OSError, ValueError) as error:
             self.error = str(error)
             diagnostics.record(self.backend, self.action, self.started_at, error)
@@ -177,6 +194,7 @@ class LUWorldUpdateDialog(QDialog):
         "return": "Checking the original Docker world…",
         "confirm": "Confirming first start",
         "close": "Cleaning up",
+        "previous": "Verifying the previous installation",
     }
     STATUS_LABELS = {"idle": "Choose an update package", "ready": "Ready to update",
                      "done": "Complete", "error": "Needs attention"}
@@ -189,6 +207,12 @@ class LUWorldUpdateDialog(QDialog):
         self._native_status = None
         self._status_error = ""
         self._checking_status = False
+        self._queued_offer = None
+        self._migration = None
+        self.local_archive = None
+        self.next_page = None
+        self.previous_installation = None
+        self.restored_installation = False
         self._recovery_release = None
         self.plan = None
         self.workspace = None
@@ -215,6 +239,8 @@ class LUWorldUpdateDialog(QDialog):
             QLabel#luUpdateCaption { color: #8dcbdc; font-size: 11px; font-weight: 600; }
             QLabel#luUpdatePath, QLabel#luUpdateNote { color: #a8becd; }
             QLabel#luUpdateVersion { color: #ecf5ff; font-size: 14px; font-weight: 600; }
+            QProgressBar#luUpdateProgress { background: #0a151e; border: 0; border-radius: 3px; }
+            QProgressBar#luUpdateProgress::chunk { background: #14d9f1; border-radius: 3px; }
             QPlainTextEdit#luUpdateDetails { background: #0c141c; color: #d0e1ec; border: 1px solid #294350; }
         """)
 
@@ -251,9 +277,22 @@ class LUWorldUpdateDialog(QDialog):
         status_layout.setContentsMargins(14, 10, 14, 10)
         status_layout.setSpacing(4)
         self.phase = self._label("", "luUpdateCaption")
-        self.status = self._label("Download the latest numbered LU archive or choose a local ZIP or TAR.GZ.", "luUpdateNote")
-        status_layout.addWidget(self.phase)
+        self.status = self._label("Check GitHub for a newer release or choose a local LU archive (.tar.zst).", "luUpdateNote")
+        activity = QHBoxLayout()
+        activity.addWidget(self.phase, 1)
+        self.elapsed = self._label("", "luUpdateCaption")
+        self.elapsed.setWordWrap(False)
+        activity.addWidget(self.elapsed)
+        status_layout.addLayout(activity)
         status_layout.addWidget(self.status)
+        self.progress_bar = QProgressBar(self)
+        self.progress_bar.setObjectName("luUpdateProgress")
+        self.progress_bar.setTextVisible(False)
+        self.progress_bar.setFixedHeight(6)
+        status_layout.addWidget(self.progress_bar)
+        self.clock = QTimer(self)
+        self.clock.setInterval(500)
+        self.clock.timeout.connect(self._tick)
         if self.BACKEND == "Native":
             startup_row = QHBoxLayout()
             self.startup_status = self._label("", "luUpdateNote")
@@ -263,10 +302,12 @@ class LUWorldUpdateDialog(QDialog):
             )
             status_layout.addLayout(startup_row)
         sources = self._sources = QHBoxLayout()
-        self.github_button = self._button(sources, "Download from GitHub", self.review_github, "signalSecondary")
+        self.github_button = self._button(sources, "Check for updates", self.review_github, "signalSecondary")
         self.review_button = self._button(sources, "Browse local archives…", self.review, "signalSecondary")
         if self.BACKEND == "Native":
             self.move_button = self._button(sources, "Bring over a world…", self.bring_over, "signalSecondary")
+            self.previous_button = self._button(sources, "Return to previous installation…",
+                                                self._previous, "signalSecondary")
         sources.addStretch()
         status_layout.addLayout(sources)
         layout.addWidget(status_panel)
@@ -291,6 +332,7 @@ class LUWorldUpdateDialog(QDialog):
         self.confirm_button = self._button(footer, "Confirm first start", self.confirm, "signalSecondary")
         footer.addStretch()
         self.close_button = self._button(footer, "Close", self.reject, "ghost")
+        self.next_button = self._button(footer, "Go to Home", self._continue, "signalPrimary")
         self.apply_button = self._button(footer, "Back up and update", self.apply, "signalPrimary")
         layout.addLayout(footer)
         self._render()
@@ -331,6 +373,34 @@ class LUWorldUpdateDialog(QDialog):
         layout.addWidget(button)
         return button
 
+    def _tick(self):
+        if self.worker is not None:
+            seconds = int(time.monotonic() - self.worker.started_at)
+            self.elapsed.setText(f"{translate_ui_phrase('Elapsed')}  {seconds // 60:02}:{seconds % 60:02}")
+
+    @pyqtSlot(str)
+    def _progress(self, message):
+        if self.sender() is self.worker and not self.worker.cancel.is_set():
+            self.progress_bar.setRange(0, 0)
+            self._show_status(message)
+
+    @pyqtSlot(int, int)
+    def _transfer(self, received, total):
+        if self.sender() is not self.worker:
+            return
+        percent = received * 100 // total
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(percent)
+        if not self.worker.cancel.is_set():
+            self.status.setText(f"{translate_ui_phrase('Downloading from GitHub')}  ·  {percent}%  ·  "
+                                f"{received / 1048576:.1f} / {total / 1048576:.1f} MiB")
+
+    @pyqtSlot(str)
+    def _offered(self, build):
+        if self.sender() is self.worker:
+            self._reviewed_candidate = f"{release_label(build)} · GitHub"
+            self.candidate_value.setText(self._reviewed_candidate)
+
     def _render(self):
         idle = self.worker is None
         interrupted = False
@@ -347,28 +417,57 @@ class LUWorldUpdateDialog(QDialog):
             current = str(error)
         self.versions.setText(current)
         candidate = translate_ui_phrase("Choose a package to compare versions")
+        if self.action == "review":
+            if self._reviewed_candidate:
+                candidate = self._reviewed_candidate
+            elif not idle:
+                candidate = translate_ui_phrase("Checking GitHub…" if self._source_label == "GitHub"
+                                                else "Checking local archive…")
         if self.plan:
             integrity = translate_ui_phrase("Checksum verified" if self.plan.checksum_verified else "No checksum supplied")
             source = translate_ui_phrase(self._source_label)
             self._reviewed_candidate = f"{self.plan.candidate.label}\n{source} · {integrity}"
             candidate = self._reviewed_candidate
         elif self.action.startswith("apply"):
-            candidate = translate_ui_phrase("Update applied") if self._result == "done" else self._reviewed_candidate
+            candidate = self._reviewed_candidate
+            if self._result == "done":
+                candidate = f"{current}\n{translate_ui_phrase('Update applied')}"
         self.candidate_value.setText(candidate)
         installed_tool = self.BACKEND == "Native" and (self.updater.root / TOOL).is_file()
-        self.review_button.setEnabled(idle and not interrupted)
-        self.github_button.setEnabled(idle and not interrupted)
-        self.apply_button.setEnabled(idle and self.plan is not None and not interrupted)
+        pending = bool(self._native_status and self._native_status.pending_backup)
+        can_review = idle and not interrupted and not pending
+        self.review_button.setEnabled(can_review)
+        self.github_button.setEnabled(can_review)
+        self.apply_button.setEnabled(can_review and self.plan is not None)
+        migrate = self._migration is not None and can_review
+        go_home = idle and not interrupted and (
+            (pending and not self._can_confirm()) or (self.action == "apply" and self._result == "done" and not pending)
+        )
+        self.next_button.setText(translate_ui_phrase("Set up migration…" if migrate else "Go to Home"))
+        self.next_button.setVisible(migrate or go_home)
+        self.apply_button.setVisible(not (migrate or go_home or pending))
         self.rollback_button.setEnabled(idle and installed_tool and not interrupted)
         self.recover_button.setVisible(interrupted)
         self.recover_button.setEnabled(idle)
         self.confirm_button.setEnabled(idle and installed_tool and not interrupted and self._can_confirm())
         if self.BACKEND == "Native":
-            self.move_button.setVisible(accepts_native_move(self.updater.root))
-            self.move_button.setEnabled(idle and self.plan is None)
+            self.previous_button.setVisible(self.previous_installation is not None)
+            self.previous_button.setEnabled(idle and not interrupted)
+            self.move_button.setVisible(self.previous_installation is None and accepts_native_move(self.updater.root))
+            self.move_button.setEnabled(can_review and self.plan is None)
             self.refresh_status_button.setEnabled(idle and installed_tool)
             self.startup_status.setText(self._startup_status_text())
-        self.close_button.setEnabled(idle)
+        reviewing = not idle and self.worker.action == "review"
+        self.close_button.setText(translate_ui_phrase("Cancel review" if reviewing else "Close"))
+        self.close_button.setEnabled(idle or reviewing and not self.worker.cancel.is_set())
+        self.progress_bar.setVisible(not idle)
+        self.elapsed.setVisible(not idle)
+        if idle:
+            self.clock.stop()
+        elif not self.clock.isActive():
+            self.progress_bar.setRange(0, 0)
+            self._tick()
+            self.clock.start()
         self.details_button.setEnabled(bool(self.details.toPlainText()))
         state = self._result if idle else "busy"
         if interrupted and idle:
@@ -376,11 +475,32 @@ class LUWorldUpdateDialog(QDialog):
             self._show_status("Recover the interrupted update before starting Game and Market.")
         if self._checking_status:
             phase = "Checking installed update"
+        elif migrate:
+            phase = "World migration needed"
+        elif pending and idle and not interrupted and state != "error":
+            phase = "Ready to confirm" if self._can_confirm() else "First start needed"
         else:
             phase = self.BUSY_LABELS[self.action] if state == "busy" else self.STATUS_LABELS[state]
         self.phase.setText(translate_ui_phrase(phase))
         self.phase.setStyleSheet(f"color: {UpdateDock.COLORS[state]};")
         self.dock.set_state(state)
+
+    def _continue(self):
+        if self.worker is not None or not self.next_button.isVisible():
+            return
+        if self._migration is not None and not self.can_change():
+            return
+        self.next_page = "migration" if self._migration is not None else "home"
+        self.reject()
+
+    def _previous(self):
+        if not self.previous_installation or self.worker or not self.can_change():
+            return
+        if self._ask("Return to previous installation",
+                     "Switch back to the world as it was before migration? Progress made since then stays "
+                     "in the newer folder. Neither folder will be deleted.") and self.can_change():
+            self.plan = None
+            self._start("previous", lambda _: self.previous_installation(), "Checking the previous Game and Market…")
 
     def bring_over(self):
         if self.worker or self.plan or not self.can_change():
@@ -412,6 +532,9 @@ class LUWorldUpdateDialog(QDialog):
             message = translate_ui_phrase("First start is verified. You can now confirm the update.")
         elif status.pending_backup is not None:
             message = status.startup_message or translate_ui_phrase("Waiting for a verified first start.")
+            message += "\n" + translate_ui_phrase(
+                "Close this window and use Start Stack on Home. Once your world is ready, return here and refresh first-start status."
+            )
         else:
             message = translate_ui_phrase("No update is waiting for first-start confirmation.")
         if status.pending_backup is not None:
@@ -440,8 +563,15 @@ class LUWorldUpdateDialog(QDialog):
         self._native_status = worker.result
         if worker.error:
             self._status_error = translate_ui_phrase("First-start status is unavailable.") + "\n" + recovery_detail(worker.error)
+        elif self._native_status.pending_backup and self._result != "error":
+            self._show_status("Verify your world before confirming. The pre-update backup stays protected until confirmation.")
+        elif self.action == "" and not self._status_error:
+            self._show_status("Check GitHub for a newer release or choose a local LU archive (.tar.zst).")
         worker.deleteLater()
         self._render()
+        offer, self._queued_offer = self._queued_offer, None
+        if offer is not None and self.github_button.isEnabled() and not self._status_error:
+            self.review_github_offer(offer)
 
     def _pick_archive(self):
         selection, _ = LocalizedFileDialog.getOpenFileName(
@@ -493,7 +623,9 @@ class LUWorldUpdateDialog(QDialog):
         self._result = "idle"
         self._show_status(status)
         self.worker = _UpdateWorker(operation, self)
-        self.worker.progress.connect(self.status.setText)
+        self.worker.progress.connect(self._progress)
+        self.worker.transfer.connect(self._transfer)
+        self.worker.offered.connect(self._offered)
         self.worker.finished.connect(self._finished)
         self._render()
         self.worker.start()
@@ -511,10 +643,16 @@ class LUWorldUpdateDialog(QDialog):
             self._begin_review(None)
 
     def review_github_offer(self, offer):
-        if self.can_change():
+        if self._checking_status:
+            self._queued_offer = offer
+        elif self.github_button.isEnabled() and self.can_change():
             self._begin_review(None, offer)
 
     def _begin_review(self, archive, offer=None):
+        if self.worker is not None or not self.review_button.isEnabled():
+            return
+        self._migration = None
+        self.local_archive = archive[0] if archive else None
         self.plan = None
         self._recovery_release = None
         self._pick_again = False
@@ -526,15 +664,37 @@ class LUWorldUpdateDialog(QDialog):
         self._start("review", partial(self._review_package, archive, offer), "Preparing the LU update archive…")
 
     def _review_package(self, archive, offer, progress):
+        try:
+            return self._preview(archive, offer, progress)
+        except NativeMoveRequired as move:
+            return move
+
+    def _preview(self, archive, offer, progress):
+        worker = self.worker
         release = self._stage_path()
         if archive is None:
-            if offer is None:
-                offer = latest_lu_offer(progress)
-            archive = download_lu_release(release.parent, progress=progress, offer=offer)
+            def accept(current):
+                nonlocal offer
+                worker.checkpoint()
+                offer = current
+                worker.offered.emit(current.version)
+                installed = read_world_version(self.updater.root)
+                if installed.lu == current.version and installed.commit == current.commit:
+                    return False
+                progress("Starting the GitHub download…")
+                return True
+
+            archive = download_lu_release(release.parent, progress=progress, offer=offer,
+                                          accept_offer=accept, transfer=worker.transfer.emit)
+            if archive is None:
+                self._cleanup()
+                return None
+            # Finish registering the download before honouring a queued cancellation.
             self._owner.downloaded(archive, offer)
-            return self.updater.preview(archive, release, progress=progress, offer=offer)
+            progress("Checking the downloaded package and checksum…")
+            return self.updater.preview(archive, release, progress=progress, offer=offer, cancel=worker.cancel)
         path, digest = archive
-        return self.updater.preview(path, release, progress=progress, trusted_digest=digest)
+        return self.updater.preview(path, release, progress=progress, trusted_digest=digest, cancel=worker.cancel)
 
     def _ask(self, title, message):
         box = LocalizedMessageBox
@@ -560,7 +720,8 @@ class LUWorldUpdateDialog(QDialog):
         if self.plan is plan and self.can_change():
             self.plan = None
             self._recovery_release = plan.release
-            self._start("apply", lambda _progress: self.updater.apply(plan), "Backing up and updating Living Universe…")
+            self._start("apply", lambda progress: self.updater.apply(plan, progress=progress),
+                        "Backing up and updating Living Universe…")
 
     def rollback(self):
         if self.worker is not None or not self.can_change():
@@ -700,8 +861,18 @@ class LUWorldUpdateDialog(QDialog):
         worker, self.worker = self.worker, None
         action = self.action
         worker.deleteLater()
+        if action == "previous" and not worker.error:
+            self.restored_installation = True
+            self.next_page = "home"
+            self.reject()
+            return
+        if action == "review" and worker.cancel.is_set() and worker.error is None:
+            self.plan = None
+            self.reject()
+            return
         if action == "close":
             if worker.error:
+                self.next_page = None
                 self.plan = None
                 self._recovery_release = None
                 self._result = "error"
@@ -721,6 +892,16 @@ class LUWorldUpdateDialog(QDialog):
             self._toggle_details(True)
             self._show_status(diagnostics.LEASE_HELP if diagnostics.reason(worker.error)[0] == "backup_lease_expired"
                               else "The LU operation stopped. See the details below.")
+        elif action == "review" and isinstance(worker.result, NativeMoveRequired):
+            self._migration = worker.result.candidate
+            self._reviewed_candidate = self._migration.label
+            self._result = "ready"
+            self.details.setPlainText(str(worker.result))
+            self._show_status("This version needs a separate folder. Keep a full copy of your stopped server. "
+                              "Choose Set up migration, then Bring over a world after Native setup. Your original stays in place.")
+        elif action == "review" and worker.result is None:
+            self._result = "done"
+            self._show_status("You already have the release marked Latest on GitHub. No download or update was needed.")
         elif action == "review":
             self._result = "ready"
             self.plan = worker.result
@@ -730,7 +911,8 @@ class LUWorldUpdateDialog(QDialog):
             self._result = "done"
             self.details.setPlainText(worker.result)
             self._show_status({
-                "apply": "Update complete. Start Game and Market from Home to verify the new version.",
+                "apply": ("Update applied. Check first-start status below." if self.BACKEND == "Native"
+                          else "Update complete. Start Game and Market from Home to verify the new version."),
                 "rollback": "Rollback complete. Start Game and Market from Home to verify the restored world.",
                 "resume": "The verified Docker world is selected.",
                 "return": "The original world and market are selected. Both copies were kept.",
@@ -765,6 +947,10 @@ class LUWorldUpdateDialog(QDialog):
 
     def reject(self):
         if self.worker is not None:
+            if self.worker.action == "review":
+                self.worker.cancel.set()
+                self.close_button.setEnabled(False)
+                self._show_status("Cancelling review. This window will close after the current step finishes safely.")
             return
         try:
             keep_release = recovery_pending(self.updater.root)
@@ -966,7 +1152,7 @@ class LUDockerUpdateDialog(LUWorldUpdateDialog):
 
     def reject(self):
         if self.worker is not None:
-            return
+            return super().reject()
         if self.workspace is None:
             QDialog.reject(self)
         else:

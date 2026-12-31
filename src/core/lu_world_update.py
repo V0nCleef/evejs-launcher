@@ -29,6 +29,15 @@ STATUS_TIMEOUT_SECONDS = 20
 POPULATION_STATUS_TIMEOUT_SECONDS = 180
 VERSION = re.compile(r"(?:[0-9]{6}\.[0-9]+|[0-9]+\.[0-9]+\.[0-9]+)")
 
+# GitHub release titles use a separate numbering scheme from the LU stamp.
+# These aliases are display-only. Never infer compatibility or order from them.
+_PUBLIC_NAMES = {"261219.2": "1.0", "261221.2": "1.0.1", "261223.1": "1.0.2", "261229.3": "1.0.3"}
+
+
+def release_label(build: str) -> str:
+    name = _PUBLIC_NAMES.get(build)
+    return f"LU {name} · {build}" if name else f"LU {build}"
+
 
 @dataclass(frozen=True)
 class WorldVersion:
@@ -42,7 +51,7 @@ class WorldVersion:
     @property
     def lu_label(self) -> str:
         if self.lu:
-            return f"LU {self.lu} (bundle {self.bundle})"
+            return f"{release_label(self.lu)} (bundle {self.bundle})"
         if self.commit:
             source = "GitHub release" if self.snapshot_source == GITHUB_SOURCE else "local archive"
             return f"LU {source} {self.commit[:12]}"
@@ -259,13 +268,19 @@ def _plan_option(release, report):
     return "--expect-plan", match[1]
 
 
-def _require_in_place(current, candidate):
-    if needs_move(current, candidate):
-        raise ValueError(
+class NativeMoveRequired(ValueError):
+    def __init__(self, candidate):
+        self.candidate = candidate
+        super().__init__(
             "This release needs a new Native folder. Stop Game and Market and keep a copy of the old "
             "server folder. Choose Start fresh for Living Universe and install the new package into "
             "a different folder. After Native setup, choose Bring over a world before starting Game."
         )
+
+
+def _require_in_place(current, candidate):
+    if needs_move(current, candidate):
+        raise NativeMoveRequired(candidate)
 
 
 class LUWorldUpdater:
@@ -353,11 +368,11 @@ class LUWorldUpdater:
         # breaks JSON decoding after the world is already in place.
         return report if status_command or command == "move-world" else report[-120000:]
 
-    def stage(self, archive: Path, release: Path, *, progress, offer=None, trusted_digest=None):
+    def stage(self, archive: Path, release: Path, *, progress, offer=None, trusted_digest=None, cancel=None):
         self._approved_plan = None
         self._reviewed_release = None
         self._archive_hash = None
-        staged = install_from_package(release, archive, progress=progress,
+        staged = install_from_package(release, archive, progress=progress, cancel=cancel,
                                       trusted_digest=trusted_digest, offer=offer,
                                       on_created=getattr(self, "review_created", None))
         # This is a source for the upstream updater, not an installation.
@@ -368,22 +383,27 @@ class LUWorldUpdater:
         if offer is not None:
             offer.check_contents(candidate, staged)
         inspect_path(release, TOOL)
+        progress("Verifying the extracted Living Universe files…")
         self._reviewed_release = ReviewedFiles.capture(release)
         self._archive_hash = staged.archive_sha256
         return candidate, staged.package_sha256_verified
 
-    def preview(self, archive: Path, release: Path, *, progress=lambda _message: None, offer=None, trusted_digest=None):
+    def preview(self, archive: Path, release: Path, *, progress=lambda _message: None, offer=None, trusted_digest=None,
+                cancel=None):
         self._approved_plan = None
         if recovery_pending(self.root):
             raise ValueError("Recover the interrupted LU operation before updating again.")
         current = read_world_version(self.root)
-        candidate, verified = self.stage(archive, release, progress=progress, offer=offer, trusted_digest=trusted_digest)
+        candidate, verified = self.stage(archive, release, progress=progress, offer=offer,
+                                         trusted_digest=trusted_digest, cancel=cancel)
         require_release_order(current, candidate)
         _require_in_place(current, candidate)
-        progress("Checking the update with the LU tool. Your world is not being updated yet.")
+        progress("Checking the installed LU files…")
         before = receipt_check.snapshot(self.root)
         installed = _installed_tool(self.root)
+        progress("Previewing changes with the LU tool. This can take several minutes. No update is being applied.")
         report = self._run(release, "update", "--dry-run")
+        progress("Verifying the update plan and rechecking the package…")
         option = _plan_option(release, report)
         if _installed_tool(self.root) != installed:
             raise ValueError(_REVIEW_AGAIN)
@@ -394,7 +414,7 @@ class LUWorldUpdater:
         self._approved_plan = (plan, installed, option)
         return plan
 
-    def apply(self, plan: UpdatePlan):
+    def apply(self, plan: UpdatePlan, *, progress=lambda _message: None):
         approval = getattr(self, "_approved_plan", None)
         self._approved_plan = None
         if not approval or approval[0] is not plan:
@@ -404,6 +424,7 @@ class LUWorldUpdater:
             raise ValueError("The installed or staged LU version changed. Review the update again.")
         require_release_order(plan.current, plan.candidate)
         _require_in_place(plan.current, plan.candidate)
+        progress("Rechecking the approved package before backup…")
         plan.verify_files()
         if recovery_pending(self.root):
             raise ValueError("Recover the interrupted LU operation before updating again.")
@@ -417,10 +438,12 @@ class LUWorldUpdater:
                 raise ValueError("The update review changed. Refresh the status and try again.")
             if _installed_tool(self.root) != installed:
                 raise ValueError(_REVIEW_AGAIN)
+            progress("LU is backing up, applying and checking the update. This can take several minutes. Keep the launcher open.")
             report = self._run(plan.release, "update", "--yes", *option)
         finally:
             if not recovery_pending(self.root):
                 claim.retire()
+        progress("Verifying the installed version and setup record…")
         if recovery_pending(self.root) or read_world_version(self.root) != plan.candidate:
             raise ValueError("The updater finished, but the installed version could not be verified. Check the LU update log.")
         receipt_check.after_apply(self.root, plan, previous, handoff)
@@ -458,6 +481,45 @@ class LUWorldUpdater:
         if claim is not None:
             claim.retire()
         return report
+
+    def moved_world_ready(self) -> bool:
+        """A world move can have a witness even when no in-place backup awaits confirmation."""
+        folder = "_local/lu-update/"
+        try:
+            inspect_path(self.root, folder + "world-upgrade-pending.json")
+        except FileNotFoundError:
+            return True
+        try:
+            inspect_path(self.root, folder + "world-upgrade-ready.json")
+        except FileNotFoundError:
+            return False
+        # Bind to this installation's database, never to a path supplied by a
+        # copied receipt. Let LU validate the population in one SQLite snapshot.
+        module = inspect_path(self.root, "tools/lu-update/worldReadiness.js")
+        game = inspect_path(self.root, "_local/gameStore/gamestore.sqlite")
+        env = external_process_environment()
+        env.pop("NODE_PATH", None)
+        env.pop("NODE_OPTIONS", None)
+        node = shutil.which(self._node(), path=env.get("PATH", ""))
+        if not node:
+            raise ValueError("The installed Node.js runtime could not be found.")
+        script = """
+          const result = require(process.argv[1]).checkReady(process.cwd(), {
+            snapshot: true, worldPath: process.argv[2]
+          });
+          if (result.ok !== true || result.ready !== true) process.exitCode = 1;
+        """
+        try:
+            result = subprocess.run(
+                [node, "-e", script, str(module), str(game)], cwd=self.root, env=env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=POPULATION_STATUS_TIMEOUT_SECONDS,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except subprocess.TimeoutExpired as error:
+            raise ValueError("LU timed out checking the migrated NPC population.") from error
+        if result.returncode:
+            raise ValueError("LU could not verify the migrated NPC population for this Game database.")
+        return True
 
     def status(self) -> NativeUpdateStatus:
         unfinished = False

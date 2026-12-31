@@ -2,6 +2,13 @@
 
 ## Changelog
 
+## v2.1.12 · Update Living Universe playthroughs together
+
+- Open **Update or roll back world** on the Living Universe tab. Click **Update** for one playthrough, or choose several and click **Update selected**. The launcher downloads the package once.
+- See the public LU version and build, download progress, elapsed time and what is happening to each playthrough. **Cancel safely** waits for a safe stopping point.
+- Moving from LU 1.0.2 to 1.0.3 keeps the original Game and Market together. The launcher prepares a separate Native folder or managed Docker volume and checks startup before switching. Compatible local mods and Sandbox settings carry over.
+- The launcher can finish a pending Native first start. **Local file, rollback or recovery** remains available. Close EVE first and stop services you started outside the launcher.
+
 ## v2.1.11 · Moving a Living Universe world
 
 - Play Living Universe 1.0.2 or install 1.0.3 on Windows and Linux. Both use EVE client build 3724492.

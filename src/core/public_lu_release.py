@@ -48,7 +48,22 @@ class Release:
     url:str
 
 def latest():
-    raw=_object(fetch(API+"/releases/latest"))
+    return _release(_object(fetch(API+"/releases/latest")))
+
+
+def update_target():
+    """The stable migration release was published before GitHub's Latest pointer moved."""
+    current = latest()
+    if current.version != "261223.1":
+        return current
+    from .public_install import KNOWN_ARCHIVES
+    migration = _release(_object(fetch(API + "/releases/tags/v261229.3")))
+    require(migration.version == "261229.3" and migration.digest == KNOWN_ARCHIVES.get(migration.name),
+            "The public LU migration release changed. Check its release notes before continuing.")
+    return migration
+
+
+def _release(raw):
     tag=raw["tag_name"]
     require(raw.get("draft") is False and raw.get("prerelease") is False and
             re.fullmatch(r"v(?:\d{6}\.\d+|\d+\.\d+\.\d+)",tag) and raw.get("html_url")==WEB+"/releases/tag/"+tag)
@@ -70,14 +85,34 @@ def latest():
     require(ref["type"]=="commit" and re.fullmatch("[a-f0-9]{40}",ref["sha"]))
     return Release(tag[1:],name,ref['sha'],digest,size,url)
 
-def download(release,path,progress,cancel):
+def download(release,path,progress,cancel, *, transfer=None):
+    # A cancelled transfer may be invisible to the review workspace. Retire
+    # only a partial file we exclusively created, never a later replacement.
+    created = None
+    try:
+        with response(release.url) as r, path.open("xb") as f:
+            created = os.fstat(f.fileno())
+            _receive(release, r, f, progress, cancel, transfer)
+    except Exception:
+        if created and created.st_ino:
+            try:
+                if os.path.samestat(created, path.lstat()):
+                    path.unlink()
+            except OSError:
+                pass
+        raise
+
+def _receive(release, r, f, progress, cancel, transfer):
     from .lu_installation import _cancelled
     digest=hashlib.sha256()
-    with response(release.url) as r, path.open("xb") as f:
-        while chunk:=r.read(512*1024):
-            _cancelled(cancel)
-            require(f.tell()+len(chunk)<=release.size)
-            f.write(chunk)
-            digest.update(chunk)
+    while chunk:=r.read(512*1024):
+        _cancelled(cancel)
+        require(f.tell()+len(chunk)<=release.size)
+        f.write(chunk)
+        digest.update(chunk)
+        if transfer is None:
             progress(f"Downloading LU {release.version}   ·   {f.tell()*100//release.size}%")
-        require(f.tell()==release.size and digest.hexdigest()==release.digest, "The LU archive failed checksum verification.")
+        else:
+            transfer(f.tell(), release.size)
+    _cancelled(cancel)
+    require(f.tell()==release.size and digest.hexdigest()==release.digest, "The LU archive failed checksum verification.")

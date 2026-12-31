@@ -43,18 +43,20 @@ class LUReleaseAsset:
         return not version or tuple(map(int, self.version.split("."))) > tuple(map(int, version.split(".")))
 
 
-def latest_lu_offer(progress):
+def latest_lu_offer(progress, *, for_update=False):
     progress("Checking the latest public Living Universe release…")
-    r = feed.latest()
+    r = feed.update_target() if for_update else feed.latest()
     return LUReleaseAsset(r.name, r.version, r.commit, r.url, r.size, "sha256:"+r.digest)
 
 
-def download_lu_release(directory, *, progress, offer=None):
+def download_lu_release(directory, *, progress, offer=None, accept_offer=None, transfer=None):
     current = latest_lu_offer(progress)
     feed.require(offer is None or offer == current, "A new release appeared. Check again before installing.")
     current.check_offer()
+    if accept_offer is not None and not accept_offer(current):
+        return None
     archive = directory / current.name
     release = feed.Release(current.version, current.name, current.commit, current.digest[7:], current.size, current.url)
-    feed.download(release, archive, progress, threading.Event())
+    feed.download(release, archive, progress, threading.Event(), transfer=transfer)
     archive.with_name(archive.name+".sha256").write_text(release.digest+"  "+current.name+"\n",encoding="ascii")
     return archive

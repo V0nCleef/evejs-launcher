@@ -809,6 +809,21 @@ class LUInstallWizard(QWizard):
         from .lu_setup_style import decorate
         decorate(self)
 
+    def prepare_migration(self, previous, archive):
+        """Preselect the Native route without reusing the old world's writable folders."""
+        page = self.destination_page
+        page.previous_world = Path(previous)
+        page.setTitle(translate_ui_phrase("Move your Living Universe world"))
+        page.setSubTitle(translate_ui_phrase(
+            "Keep a copy of the stopped server. Install into a different folder, then choose Bring over a world before playing."
+        ))
+        page.backend_combo.setCurrentIndex(page.backend_combo.findData("linux_native" if IS_LINUX else "native"))
+        if archive is not None:
+            page.source_combo.setCurrentIndex(page.source_combo.findData(PACKAGE_SOURCE))
+            page.package_edit.setText(str(archive))
+        target = page.previous_world.with_name(page.previous_world.name + "-new")
+        page.path_edit.setText("" if target.exists() else str(target))
+
     def restore_pending(self):
         from src.core import lu_pending
         lu_pending.restore(self)

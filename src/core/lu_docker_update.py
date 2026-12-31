@@ -320,7 +320,7 @@ def _copy_data(runner, source, candidate, image, transaction_id):
     candidate.require_offline(runner)
 
 
-def _local_files(source, candidate, *, migrating=False):
+def _local_files(source, candidate, *, migrating=False, mod_review=None):
     # Keep the export, settings and client trust inside the new project.
     if os.path.lexists(source / records.RECORDS):
         _check_plain(candidate / "_local")
@@ -341,7 +341,11 @@ def _local_files(source, candidate, *, migrating=False):
             # LU move-world preserves player LU settings, not the old server's
             # shipped schemas and defaults (notably npc.json and world.json).
             if migrating and rel == "config" and path.name not in {"xeve.json", sandbox.RECORD}:
-                continue
+                # Only carry extension-owned settings that passed the mod review.
+                if mod_review is None or f"config/{path.name}" not in dict(mod_review.files):
+                    continue
+                if os.path.lexists(new / path.name):
+                    raise ValueError("A mod setting conflicts with the new release. Your world was kept.")
             if not path.is_file():
                 raise ValueError(f"Review custom files in {rel} before updating this Docker world.")
             _check_plain(new / path.name)
@@ -385,7 +389,7 @@ def _population_revision(root):
     return int(match[1]) if match else None
 
 
-def _require_compatible(source, current, release, candidate):
+def _require_compatible(source, current, release, candidate, mod_review=None):
     # Public patch releases can share a bundle (261218.2 and .3 both use 31).
     if candidate.bundle < current.bundle:
         raise ValueError("This package would downgrade the installed LU bundle.")
@@ -416,7 +420,11 @@ def _require_compatible(source, current, release, candidate):
         raise ValueError("The package adds save migrations without raising the save format level.")
     from .mod_manifest import scan_mods
 
-    if scan_mods(source):
+    if mod_review is not None:
+        from .lu_upgrade_mods import review
+        if review(source, docker=True) != mod_review:
+            raise ValueError("The installed Docker mods changed. Check for updates again.")
+    elif scan_mods(source):
         raise ValueError("This Docker world has launcher mods. Updating modded Docker worlds is not supported yet.")
     return world_steps, market_steps
 
@@ -578,6 +586,9 @@ def _validate_boot(runner, world, *, image=None, on_boot=None):
 
 
 class DockerWorldUpdater:
+    # Only the managed batch flow owns a complete mod review and lifecycle lease.
+    mod_review = None
+
     def __init__(self, root, settings, *, profile_id: str, journal_dir: Path):
         self.root = resolve_linux_parent(Path(root))
         self.settings = settings
@@ -730,11 +741,11 @@ class DockerWorldUpdater:
         return _setup_lock(self.journal_dir)
 
 
-    def preview(self, archive, release, *, progress, offer=None, trusted_digest=None):
+    def preview(self, archive, release, *, progress, offer=None, trusted_digest=None, cancel=None):
         if self.interrupted:
             raise ValueError("Recover the interrupted Docker update first.")
         current = read_world_version(self.root)
-        downloaded = install_from_package(release, archive, progress=progress,
+        downloaded = install_from_package(release, archive, progress=progress, cancel=cancel,
                                           trusted_digest=trusted_digest, offer=offer,
                                           on_created=getattr(self, "review_created", None))
         candidate = read_world_version(release)
@@ -742,7 +753,8 @@ class DockerWorldUpdater:
             raise ValueError("Choose a numbered LU archive whose version stamp matches its Git commit.")
         if offer is not None:
             offer.check_contents(candidate, downloaded)
-        _, market_steps = _require_compatible(self.root, current, release, candidate)
+        progress("Checking Docker world and Market compatibility. No update is being applied.")
+        _, market_steps = _require_compatible(self.root, current, release, candidate, getattr(self, "mod_review", None))
         report = ("The launcher will copy this Docker world, including its market, into a separate volume "
                   "and check that Game and Market start. The current world stays available for rollback. "
                   "The launcher checks Docker free space for the world copy. The image, database migrations, "
@@ -752,9 +764,10 @@ class DockerWorldUpdater:
         if needs_move(current, candidate):
             if not (self.root / records.RECORDS).is_dir():
                 raise ValueError("Re-export the client records for this Docker installation before migrating.")
-            records.validate_records(self.root, self.root / records.RECORDS)
+            records.validate_records(self.root, records.records_dir(self.root))
             report += ("\n\nThis move also rebuilds the game tables. LU settings are kept. Other server "
                        "configuration uses the new release defaults. Your original project stays intact.")
+        progress("Verifying the extracted Living Universe files…")
         reviewed = ReviewedFiles.capture(release)
         return UpdatePlan(release, current, candidate, downloaded.package_sha256_verified, report, reviewed)
 
@@ -771,7 +784,8 @@ class DockerWorldUpdater:
         if (read_world_version(self.root) != plan.current or read_world_version(plan.release) != plan.candidate
                 or receipt.commit != plan.candidate.commit):
             raise ValueError("The installed or staged version changed. Review the package again.")
-        world_steps, market_steps = _require_compatible(self.root, plan.current, plan.release, plan.candidate)
+        world_steps, market_steps = _require_compatible(
+            self.root, plan.current, plan.release, plan.candidate, mod_review=self.mod_review)
         runner = _require_local(DockerCommandRunner(), self.root)
         self.world.require_offline(runner)
         sandbox_id = sandbox.profile(self.root)
@@ -792,6 +806,8 @@ class DockerWorldUpdater:
         _require_unused_project(runner, self.root, project)
         # Database and free-space checks may have taken a while.
         plan.verify_files()
+        if getattr(self, "before_reserve", None):
+            self.before_reserve(record)
         write_profile_record(self.journal_dir, record)
         root.mkdir()
         write_candidate_stamp(record)
@@ -803,11 +819,16 @@ class DockerWorldUpdater:
             if destination.exists():
                 raise ValueError("The reviewed package conflicts with the reserved Docker update folder.")
             item.rename(destination)
+        if getattr(self, "review_transferred", None):
+            self.review_transferred()
         (root / RECEIPT_FILE).write_text(json.dumps(asdict(replace(receipt, target=str(root)))), encoding="utf-8")
         if sandbox.inherit_seed(self.root, root) != sandbox_id:
             raise ValueError(sandbox.PROBLEM)
         migrating = needs_move(plan.current, plan.candidate)
-        _local_files(self.root, root, migrating=migrating)
+        _local_files(self.root, root, migrating=migrating, mod_review=self.mod_review)
+        if migrating:
+            from .lu_upgrade_sandbox import carry_docker
+            carry_docker(self.root, root)
         if sandbox.profile(root) != sandbox_id:
             raise ValueError(sandbox.PROBLEM)
         document = compose_document(root, self.world.ports, cdn_port=self.world.ports["cdn"],
@@ -851,6 +872,15 @@ class DockerWorldUpdater:
         if _image_id(runner, candidate) != image or _image_id(runner, self.world) != previous_image:
             raise ValueError("A Docker image changed during the update. Both worlds were kept.")
         self._require_inputs(record)
+        if self.mod_review is not None and self.mod_review.has_mods:
+            # Keep third-party code out of the stock image build and database trial.
+            # The normal launcher still owns compatibility approval on first play.
+            from .lu_docker_upgrade import carry_mods
+            progress("Checking mods and preparing the new Docker loader settings.")
+            carry_mods(self.world, candidate, self.mod_review)
+            if mounted_identity(root, include_mods=False) != record.candidate_mount_digest:
+                raise ValueError("The copied Docker configuration changed before activation.")
+            record = bind_inputs(record, source_inputs)
         record = replace(record, state="ready", candidate_image=image)
         write_profile_record(self.journal_dir, record)
         return self._activation_settings(record, candidate)
@@ -973,17 +1003,21 @@ class DockerWorldUpdater:
                 "lu_docker_previous_image": _image_id(runner, self.world), "lu_docker_transaction_id": "",
             }
 
-    def recover(self):
+    def recover(self, *, expected=None):
         # A missing candidate does not grant permission to create files under
         # its name. Verification must succeed before clearing either interlock.
         if self._matches_selected_copy(self._opened_record):
             with self._journal_lock():
                 record = self._require_selected()
+                if expected is not None and record != expected:
+                    raise ValueError("The Docker update review changed. Both worlds were kept.")
                 self.world = self._candidate(record)
                 self._finalize(record, self.root, self.settings.get("lu_docker_transaction_id", ""))
                 return "The verified Docker update was already selected. Recovery is complete."
         with self._journal_lock(), _setup_lock(self.root):
             record = self._record()
+            if expected is not None and record != expected:
+                raise ValueError("The Docker update review changed. Both worlds were kept.")
             if record is None:
                 return self._recover_legacy()
             if canonical_key(self.root) == canonical_key(record.candidate_root):
