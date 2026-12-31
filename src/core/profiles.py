@@ -13,6 +13,7 @@ from pathlib import Path
 import uuid
 
 from ..config import CONFIG_DIR
+from .path_identity import same_directory
 from .platform import create_directory_link, get_eve_settings_path, remove_directory_link
 
 PROFILES_ROOT = CONFIG_DIR / "Profiles"
@@ -76,7 +77,7 @@ def _is_directory_link(path: Path) -> bool:
 def _same_directory_target(link: Path, target: Path) -> bool:
     """Compare a directory link and target using filesystem identity."""
     try:
-        return os.path.samefile(link, target)
+        return same_directory(link, target)
     except OSError:
         return False
 

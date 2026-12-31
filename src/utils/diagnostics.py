@@ -62,6 +62,12 @@ def count_problem(record):
 
 
 def reason(error):
+    from ..core.lu_sandbox import SandboxPreparationError
+    if isinstance(error, SandboxPreparationError):
+        cause = error.__cause__
+        if isinstance(cause, OSError) or isinstance(getattr(cause, "__cause__", None), OSError):
+            return "sandbox_access", "Could not read or write the staged Sandbox files. Check folder access and free space."
+        return "sandbox_validation", "Sandbox verification failed before creating the world. Check the release, folder and selected options."
     text = str(error).casefold()
     for code, matches, help_text in _REASONS:
         if any(match in text for match in matches):

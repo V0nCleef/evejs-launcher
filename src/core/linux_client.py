@@ -22,6 +22,7 @@ from .linux_process import ProtonClientProcess, run_bounded
 _LOCK = threading.RLock()
 _LOCAL = threading.local()
 _CHECKED: dict[str, tuple] = {}
+LU_CLIENT_REPLY_SECONDS = 12.0
 
 
 @contextmanager
@@ -260,14 +261,18 @@ def require_backend_tls(
             raise LinuxSetupError("The prepared Linux backend readiness check timed out.")
         return min(limit, remaining)
 
-    if not http_health(40110, timeout=timeout(1)) or not http_health(26002, timeout=timeout(1)):
+    # The LU simulation and these listeners share a busy game thread. The
+    # background service monitor still has its own shorter absolute deadline.
+    lu = (installation.root / "config/lu-version.json").is_file()
+    proxy_wait = LU_CLIENT_REPLY_SECONDS if lu else 1
+    if not http_health(40110, timeout=timeout(1)) or not http_health(26002, timeout=timeout(proxy_wait)):
         raise LinuxSetupError("The prepared Linux Market/proxy health endpoint is unavailable.")
     ca = installation.root / "_local/certs/xmpp-ca-cert.pem"
     context = local_ca_context(ca)
     for port, host in ((5222, "localhost"), (26003, "dev-public-gateway.evetech.net"), (installation.cdn_port, "localhost")):
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=timeout(3)) as connection:
-                connection.settimeout(timeout(3))
+                connection.settimeout(timeout(LU_CLIENT_REPLY_SECONDS if lu else 3))
                 with context.wrap_socket(connection, server_hostname=host):
                     pass
         except (OSError, ssl.SSLError) as exc:

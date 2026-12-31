@@ -1,9 +1,22 @@
-# EveJS Launcher 2.1.10 validation
+# EveJS Launcher 2.1.11 validation
 
-The Windows setup test reproduced the Classic conflict message from 2.1.9 by simulating missing path-based folder IDs. The new check accepted the separate Living Universe TQ and blocked the original Classic client. The reported PC's file IDs were unavailable.
+The installer, Sandbox and pairing checks covered both public LU releases on Windows and Linux with Native and managed Docker. LU 1.0.2 uses EveJS 261130.2 and world level 1. LU 1.0.3 uses EveJS 261223.2 and level 2. Both use EVE client 3724492.
 
-In the Windows Native wizard, the automatic file check passed after copying. Keeping and reopening the client preserved all 231 files. A separate recovery test used the 2.1.9 copy and cancel code. It verified that temporarily renaming the new client folder before cancellation and restoring its name afterwards preserved the TQ contents and shared ResFiles link. Setup accepted that existing folder. Discarding the staged server left the client intact.
+## Migration and gameplay
 
-Windows Docker client validation accepted both copies. On Linux, Native and Docker client checks accepted an existing TQ with a separate Proton profile and shared read-only assets. The focused suites passed 242 tests on Windows and 245 on Linux, with 14 and 2 skips respectively. These checks covered the installer and client validation. They did not start game servers or Docker containers.
+We migrated copies of a played world with its matching Market to a clean 1.0.3 installation without launcher mods. We compared the pilot, wallet, skills, ship, location, portraits and Market contents before simulation. Checks included preservation of the source and integrity of the migrated databases.
 
-Both packaged launchers opened in Native and Docker modes and switched between Classic and Living Universe. Offline upgrade rehearsals from 2.1.9 covered interruption, rollback and retry. Settings, profiles and a sample save survived both paths. The Windows test used the bundled worker in a harness. The Linux test used the bundled agent with an interrupted restart before acknowledgement. A repeat check waited for the old Linux launcher to finish writing its first-start preferences before comparing files.
+| Setup | Result |
+| --- | --- |
+| Windows Native | Docked login, cargo, regional Market, live quote and clean stop passed. |
+| Linux Native | Proton login, cargo, regional Market, live quote and clean stop passed. |
+| Linux Docker Engine | Proton login, cargo, regional Market, live quote, clean shutdown and restart passed on SSD. |
+| Windows Docker Desktop | The earlier gameplay run reached the station and verified cargo and Market. After the restart fix, two service restarts, stops and database checks passed. The final client login was not repeated because the Windows certificate confirmation timed out. |
+
+Linux ran under WSL. On slower storage LU sometimes exceeded its own shutdown deadlines and exited with code 78. The launcher refused to treat this as a clean shutdown. Use fast storage for large worlds. Combat and mod compatibility were outside these checks.
+
+## Installer and updates
+
+Windows setup checks simulated missing folder IDs on the two release archives. They covered matching directories, mismatches and Sandbox preparation. The original reporter's filesystem was unavailable.
+
+The focused suites passed 765 tests on Windows and 814 on Linux, with 56 and 7 skips respectively. Both packaged launchers opened in Native and Docker modes. Offline update rehearsals from 2.1.10 exercised rollback and retry with preserved profiles and settings. The archives and executable hashes matched their build records.

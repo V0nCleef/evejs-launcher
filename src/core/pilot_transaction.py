@@ -167,16 +167,19 @@ def locked_worlds(*entries, template=False):
         for e,root in zip(entries,roots):
             s=e['settings']
             from .edition_saves import require_stock, living
-            if template and len(entries)==1 and living(s):
+            lu_template = template and len(entries) == 1 and living(s)
+            if lu_template:
+                from .lu_compatibility import supported
                 from .lu_world_update import read_world_version
                 stamp=read_world_version(root)
                 need(s.get("installation_kind")=="living_universe" and
-                     (stamp.evejs,stamp.world_data_level)==("261130.2",1) and stamp.lu,
-                     "Use a registered Living Universe release with a verified level 1 world and EveJS 261130.2.")
+                     supported(stamp.evejs, stamp.world_data_level) and stamp.lu,
+                     "Use a registered Living Universe release with a matching EveJS version and world level.")
             else:
                 require_stock(s)
             v=installed_evejs_version(root)
-            need(v in VERSIONS, f"{e['name']} • EveJS {v or 'unknown'} has no verified pilot transfer adapter.")
+            need(v == stamp.evejs if lu_template else v in VERSIONS,
+                 f"{e['name']} • EveJS {v or 'unknown'} has no verified pilot transfer adapter.")
             if s.get('runtime_backend')=='docker_compose':
                 need(s.get('docker_control_policy')=='managed',"Connect-only installations cannot receive or send pilots.")
                 from .pilot_docker_store import PilotDockerStore

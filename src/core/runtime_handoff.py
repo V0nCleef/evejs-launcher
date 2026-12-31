@@ -176,7 +176,8 @@ def _restore_market_console(process, record: dict, cfg: dict) -> None:
         from .lu_authors import is_lu_installation
         from .mod_evejs_compatibility import installed_evejs_version
         root = Path(cfg["evejs_root"])
-        if is_lu_installation(cfg, root) and installed_evejs_version(root) == "261130.2":
+        from .lu_compatibility import EVEJS_VERSIONS
+        if is_lu_installation(cfg, root) and installed_evejs_version(root) in EVEJS_VERSIONS:
             process.lu_market_console = None
         return
     from .stock_market_stop import WINDOWS_HASH, windows_image

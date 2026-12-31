@@ -55,6 +55,11 @@ def _create_client_cache(client_tq: Path) -> Path:
 
 
 def _accept_fixture_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These direct launch_client tests supply a Windows TQ tree without a
+    # Proton setup. Keep Linux trust and profile tests in test_linux_client_launch.
+    from src.core.host import IS_LINUX
+    if IS_LINUX:
+        monkeypatch.setattr(launcher, "prepare_evejs_client_certificate_trust", lambda *_: False)
     monkeypatch.setattr(
         launcher,
         "_validate_client_resource_cache_contents",
@@ -292,6 +297,24 @@ def test_client_endpoint_gate_fails_closed_when_proxy_never_becomes_ready() -> N
         )
 
 
+@pytest.mark.parametrize("delay,ready", [(6.9, True), (11.0, False)])
+def test_final_health_check_allows_a_busy_proxy_before_fresh_tcp_probe(monkeypatch, delay, ready):
+    events = []
+    def health(url, *, timeout):
+        events.append(("proxy", timeout))
+        return delay < timeout
+    def tcp(host, port):
+        events.append(("game", port))
+        return True
+    monkeypatch.setattr(launcher, "_probe_proxy_health", health)
+    if ready:
+        launcher.require_client_endpoints_ready(ClientLaunchContext.native(), game_probe=tcp)
+    else:
+        with pytest.raises(launcher.ClientEndpointsUnavailable):
+            launcher.require_client_endpoints_ready(ClientLaunchContext.native(), game_probe=tcp)
+    assert events == [("proxy", 10.0), ("game", 26000)]
+
+
 def test_final_client_endpoint_check_is_fail_closed_without_retry() -> None:
     context = ClientLaunchContext.native()
     game_calls: list[tuple[str, int]] = []
@@ -474,6 +497,52 @@ def _prepared_copy(root: Path, client: Path, monkeypatch: pytest.MonkeyPatch) ->
         binary.name: (len(original), hashlib.sha256(original).hexdigest()),
     })
     return binary
+
+
+@pytest.mark.parametrize("docker", [False, True])
+@pytest.mark.parametrize("wrong_target", [False, True])
+def test_prepared_profile_verifies_actual_target_even_with_partial_path_ids(
+    tmp_path, monkeypatch, docker, wrong_target,
+):
+    import os
+    from types import SimpleNamespace
+    from src.core import profiles
+    from src.core.platform import create_directory_link, remove_directory_link
+
+    _accept_fixture_cache(monkeypatch)
+    root = tmp_path / "EveJS-261223.2"
+    client = tmp_path / "Games" / "Living Universe" / "Lu-Client" / "tq"
+    _prepared_copy(root, client, monkeypatch)
+    other = tmp_path / "other" / "tq"
+    (other / "bin64").mkdir(parents=True)
+    (other / "bin64" / "exefile.exe").touch()
+    link = tmp_path / "profile" / "tq"
+    link.parent.mkdir()
+    create_directory_link(other if wrong_target else client, link)
+    try:
+        if os.name == "nt":
+            real = Path.stat
+
+            def partial(path, **kw):
+                result = real(path, **kw)
+                if path == client or (wrong_target and path == link):
+                    return SimpleNamespace(st_mode=result.st_mode, st_dev=result.st_dev, st_ino=0)
+                return result
+
+            monkeypatch.setattr(Path, "stat", partial)
+            assert client.samefile(link) == wrong_target  # Reproduce both old misclassifications.
+        assert profiles._same_directory_target(link, client) == (not wrong_target)
+
+        def reached_firewall(*a, **k):
+            raise RuntimeError("reached the next check")
+
+        monkeypatch.setattr(launcher, "check_stock_firewall", reached_firewall)
+        expected = "different EVE client" if wrong_target else "reached the next check"
+        with pytest.raises(RuntimeError, match=expected):
+            launcher.launch_client(str(root), link, client_path=str(client),
+                launch_context=_docker_context(_docker_endpoints()) if docker else None)
+    finally:
+        remove_directory_link(link)
 
 
 def test_2611253_accepts_only_a_prepared_copy_before_profile_work(tmp_path, monkeypatch):

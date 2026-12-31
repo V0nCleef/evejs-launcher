@@ -22,6 +22,16 @@ def events(monkeypatch):
     return diag._events
 
 
+@pytest.mark.parametrize("cause,code", [(PermissionError, "sandbox_access"), (ValueError, "sandbox_validation")])
+def test_sandbox_diagnostic_survives_translation_without_logging_private_paths(cause, code, events, caplog):
+    from src.core.lu_sandbox import SandboxPreparationError
+    error = SandboxPreparationError("Private localized message")
+    error.__cause__ = cause("Private path")
+    diag.record("native", "download", 0, error)
+    assert events[-1]["reason"] == code
+    assert "Sandbox" in caplog.text and "Private" not in caplog.text
+
+
 @pytest.mark.parametrize("backend", ["Docker", "Native"])
 def test_worker_and_settings_export(qapp, tmp_path, monkeypatch, caplog, backend, events):
     parent = QObject()

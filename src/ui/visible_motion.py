@@ -34,7 +34,10 @@ class VisibleMotion(QObject):
     def eventFilter(self, watched, event):
         # QWidget teardown can deliver Hide after SIP marks its wrapper dead.
         # Never call back into that widget from its remaining child filter.
-        if sip.isdeleted(self.widget):
+        # During teardown SIP can also clear the filter's Python attributes
+        # while Qt still has a final window event queued.
+        widget = getattr(self, "widget", None)
+        if widget is None or sip.isdeleted(widget):
             return False
         if event.type() == QEvent.Type.DynamicPropertyChange:
             # Qt also changes private animation properties during destruction.

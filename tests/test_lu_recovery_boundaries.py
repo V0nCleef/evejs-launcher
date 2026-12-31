@@ -275,6 +275,56 @@ def test_docker_host_rechecks_the_stopped_market_digest(tmp_path, second):
             assert str(failure.value) == gate._MARKET_IN_USE
 
 
+@pytest.mark.parametrize("change", ["compact", "multi", "replace", "bad-map", "bad-header", "wal", "game",
+                                     "two-regions", "same-size", "no-replay"])
+def test_verified_init_may_compact_only_a_valid_index(tmp_path, docker_reader, change):
+    _, game, book = make_pair(tmp_path)
+    root = tmp_path / "volume"
+    with closing(sqlite3.connect(game, isolation_level=None)) as db:
+        db.execute("PRAGMA wal_autocheckpoint=0")
+        db.execute("CREATE TABLE payload(x)")
+        if change == "multi":
+            page_size = db.execute("PRAGMA page_size").fetchone()[0]
+            db.execute("INSERT INTO payload VALUES (zeroblob(?))", (page_size * 8300,))
+        shutil.copytree(game.parent, root / "gameStore")
+    shutil.copytree(book.parent, root / "market")
+    game = root / "gameStore" / game.name
+    shm = Path(str(game) + "-shm")
+    data = bytearray(shm.read_bytes())
+    assert len(data) == (3 if change == "multi" else 1) * 32768
+    # A previous large transaction left unused index regions behind.
+    shm.write_bytes(data + bytes(2 * 32768))
+    # Force the image's Node branch to avoid SQLite rewriting reader marks
+    # on this writable host fixture. Still run the actual WAL and map checks.
+    docker_reader["sqlite3"] = SimpleNamespace(**{**vars(sqlite3), "sqlite_version_info": (3, 40, 1)})
+    docker_reader["_modern"] = lambda *args: nullcontext()
+    bound = docker_reader["bound"]
+    before = bound(root, False, None)
+    if change == "replace":
+        shm.rename(shm.with_suffix(".old"))
+    if change == "bad-map":
+        data[136] ^= 1
+    if change == "bad-header":
+        data[1] ^= 1
+    if change in ("wal", "game"):
+        part = game if change == "game" else Path(str(game) + "-wal")
+        prior = part.stat()
+        os.utime(part, ns=(prior.st_atime_ns, prior.st_mtime_ns + 2_000_000_000))
+    if change == "two-regions":
+        data.extend(bytes(32768))
+    if change == "same-size":
+        data.extend(bytes(2 * 32768))
+        data[-1] ^= 1
+    shm.write_bytes(data)
+    if change in ("compact", "multi"):
+        current = bound(root, True, before)
+        assert current[0] != before[0] and current[3] == before[3]
+        assert current[2] == "live"
+    else:
+        with pytest.raises(ValueError):
+            bound(root, True, before[:3] if change == "no-replay" else before)
+
+
 @pytest.mark.parametrize("change", ["index-time", "index-contents", "game-time", "wal-time"])
 def test_docker_init_only_allows_a_time_change_on_an_identical_game_index(tmp_path, docker_reader, change):
     from test_lu_install_recovery import readonly

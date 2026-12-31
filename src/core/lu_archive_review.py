@@ -11,6 +11,7 @@ import stat
 
 from .host import config_directory
 from .living_universe import inspect_path
+from .path_identity import entry_info
 
 
 _STATE = "_backup/lu-data/.lu-update-state.json"
@@ -33,7 +34,7 @@ def _identity(folder):
     if not folder.is_absolute() or ".." in folder.parts:
         raise ValueError(_INVALID)
     for directory in (*reversed(folder.parents), folder):
-        info = directory.lstat()
+        info = entry_info(directory)
         if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
             raise ValueError(_INVALID)
     if not info.st_ino:
@@ -50,7 +51,7 @@ def _directory(create):
         current = current / name
         if create:
             current.mkdir(mode=0o700, exist_ok=True)
-        s = current.lstat()
+        s = entry_info(current)
         if not stat.S_ISDIR(s.st_mode) or getattr(s, "st_file_attributes", 0) & 0x400:
             raise ValueError(_INVALID)
     return current
@@ -72,7 +73,7 @@ def _unique(pairs):
 
 
 def _read(path, limit):
-    initial = path.lstat()
+    initial = entry_info(path)
     if (not stat.S_ISREG(initial.st_mode) or initial.st_nlink != 1 or initial.st_size > limit
             or getattr(initial, "st_file_attributes", 0) & 0x400):
         raise ValueError(_INVALID)
@@ -82,7 +83,7 @@ def _read(path, limit):
         data = stream.read(limit + 1)
         final = os.fstat(stream.fileno())
         if (len(data) != initial.st_size or final.st_size != initial.st_size or final.st_nlink != 1
-                or initial.st_mtime_ns != final.st_mtime_ns or not os.path.samestat(final, path.lstat())):
+                or initial.st_mtime_ns != final.st_mtime_ns or not os.path.samestat(final, entry_info(path))):
             raise ValueError(_INVALID)
     return data, (initial.st_dev, initial.st_ino)
 

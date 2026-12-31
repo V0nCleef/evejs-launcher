@@ -84,9 +84,9 @@ def test_alias_to_classic_stays_blocked(clients, monkeypatch):
 
 
 def test_missing_handle_id_never_authorizes_a_client(clients, monkeypatch):
-    from src.core import lu_installation
+    from src.core import path_identity
     classic, copied, _ = clients
-    monkeypatch.setattr(lu_installation, "_directory_info", lambda p, **kw:
+    monkeypatch.setattr(path_identity, "handle_info", lambda p, **kw:
                         SimpleNamespace(st_mode=p.stat().st_mode, st_ino=0))
     with pytest.raises(ValueError, match="Cannot verify"):
         lu_inputs.require_separate_client(copied, lu_inputs.InstallationInputs(

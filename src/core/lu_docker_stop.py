@@ -13,7 +13,7 @@ from .runtime.docker_compose import docker_container_runtime_identity
 # No shell, environment dump, writable files or signal through PID 1. The
 # second exec must find the same namespace, init, wrapper and World process.
 _PROGRAM = rb"""
-import hashlib, os, signal, sys
+import hashlib, os, signal, stat, sys, time
 from pathlib import Path
 
 def need(ok):
@@ -63,9 +63,51 @@ def identify(expected):
     pins.extend((game, stamp))
     return game, hashlib.sha256(repr(pins).encode()).hexdigest()
 
+def warm_store(store, deadline):
+    # A cold multi-GB database on rotating storage can leave the LU writer
+    # faulting random pages throughout its entire bounded shutdown window.
+    # Read regular files sequentially, before that window starts. Never
+    # open SQLite, take a lock, change a file or rely on any data we read.
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+    budget = 8192 * 1024**2
+    for name in ('gamestore.sqlite', 'gamestore.sqlite-wal'):
+        fd = os.open(name, flags, dir_fd=store)
+        try:
+            s = os.fstat(fd)
+            if not stat.S_ISREG(s.st_mode) or s.st_nlink != 1 or s.st_uid != os.geteuid():
+                return
+            if name == 'gamestore.sqlite' and s.st_size < 1024**3:
+                return
+            left = min(budget, s.st_size)
+            while left > 0 and time.monotonic() < deadline:
+                block = os.read(fd, min(left, 1024**2))
+                if not block:
+                    return
+                left -= len(block)
+                budget -= len(block)
+        finally:
+            os.close(fd)
+
+def prepare_stop():
+    flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
+    root = os.open('/var/lib/evejs', flags)
+    try:
+        store = os.open('gameStore', flags, dir_fd=root)
+        try:
+            warm_store(store, time.monotonic() + 150)
+        finally:
+            os.close(store)
+    finally:
+        os.close(root)
+
 def main(expected, previous):
     game, token = identify(expected)
     if previous == 'probe':
+        try:
+            prepare_stop()
+        except OSError:
+            pass  # Optional cache hint. All process and exit checks still apply.
+        need(identify(expected) == (game, token))
         print(token)
         return
     need(previous == token)
@@ -139,7 +181,7 @@ def stop_lu_game(runner, target, binding, *, target_matches, pinned=False):
         def execute(previous):
             result = runner.run_with_input(
                 ("exec", "-i", cid, "/usr/bin/python3", "-I", "-S", "-B", "-", fingerprint, previous),
-                cwd=target.project_directory, input_bytes=_PROGRAM, timeout=10)
+                cwd=target.project_directory, input_bytes=_PROGRAM, timeout=175 if previous == "probe" else 10)
             _need(result.ok and not result.truncated)
             return result.stdout.strip()
 
@@ -151,15 +193,29 @@ def stop_lu_game(runner, target, binding, *, target_matches, pinned=False):
     except (DockerCommandError, OSError, ValueError, TypeError, KeyError, AttributeError):
         raise ValueError(_UNVERIFIED) from None
 
-    deadline = time.monotonic() + 120
+    # The first synchronous pass alone can take 5s per dirty table before
+    # LU starts its storage retries, worker drain and final hooks.
+    deadline = time.monotonic() + 600
+    detail = "Timed out waiting for the save to finish."
     while time.monotonic() < deadline:
         try:
             state, code = inspect()
-        except (DockerCommandError, OSError, ValueError):
+        except DockerCommandError as error:
+            if error.result.timed_out:
+                # The engine can miss a single inspect deadline during heavy
+                # writes. Only repeat the read. Never signal the process twice.
+                detail = "Docker timed out checking the Game process."
+                time.sleep(.5)
+                continue
+            detail = "Docker could not inspect the Game process."
+            break
+        except (OSError, ValueError):
+            detail = "The original Game process could no longer be verified."
             break
         if state == "exited":
             if code == 0 and target_matches():
                 return
+            detail = f"Game exited with code {code}." if code else "The selected project changed."
             break
         time.sleep(.5)
-    raise ValueError(_UNCLEAN)
+    raise ValueError(f"{_UNCLEAN} {detail}")

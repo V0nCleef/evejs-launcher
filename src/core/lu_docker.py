@@ -20,6 +20,9 @@ from .runtime.docker_compose import ComposeInspector, ComposeTarget
 from .runtime.endpoints import probe_http_health, probe_endpoint
 
 COMPOSE_NAME = "compose.lu-public.json"
+# Give slow migrated worlds time to preload. Compose can return immediately
+# on an unhealthy result, even if --wait-timeout has not elapsed.
+BOOT_WAIT_SECONDS = 1200
 DATA_ROOT = "/var/lib/evejs"
 SERVICES = ("init", "market-tools", "content-tools", "maintenance", "market", "server")
 
@@ -99,21 +102,46 @@ def check_docker_inputs(inputs) -> SetupCheck:
         return SetupCheck(False, str(error)[:500])
 
 
+_LU_102_RECIPE = "71f7d7b44edf2cd160e8128d0775e5e73a9136b9869da1a958a21d7f66a83621"
+_LU_103_RECIPE = "577223ccdf8b4cdc0cbdcdd625537c7165abf927032ad76ce51dce805a7e5bb5"
+_LIVE_EVENTS = "server/src/gameStore/data/liveEventDefinitions/data.json"
+_LIVE_EVENTS_HASH = "1c9d372b1e50402b59aec02401ab16459752a80e4f427df58c57635459814ff9"
+_LU_IGNORE_HASH = "71b962a5b9dcf740d5238dd2a1edf2d88d94fb066b31a143c6665d357baf5a24"
+
+
 @contextmanager
 def build_options(root: Path):
-    """Supply the omitted hash helper only for the affected upstream Dockerfile."""
+    """Keep upstream release files untouched while building the two affected images."""
     import tempfile
     from .living_universe import inspect_path
     source = inspect_path(root, "Dockerfile").read_bytes()
-    if hashlib.sha256(source).hexdigest() != "71f7d7b44edf2cd160e8128d0775e5e73a9136b9869da1a958a21d7f66a83621":
+    digest = hashlib.sha256(source).hexdigest()
+    if digest not in (_LU_102_RECIPE, _LU_103_RECIPE):
         yield ()
         return
-    inspect_path(root, "tools/lu-update/fileHash.js")
-    recipe = source.replace(b"atomicFile.js ./tools/lu-update/",
-                            b"atomicFile.js tools/lu-update/fileHash.js ./tools/lu-update/")
+    recipe = source
+    if digest == _LU_102_RECIPE:
+        inspect_path(root, "tools/lu-update/fileHash.js")
+        recipe = source.replace(b"atomicFile.js ./tools/lu-update/",
+                                b"atomicFile.js tools/lu-update/fileHash.js ./tools/lu-update/")
+    # LiveEvents reads this shipped catalogue directly, outside the generated
+    # table store. Preserve every other exclusion, especially player data.
+    if os.path.lexists(root / "Dockerfile.dockerignore"):
+        raise ValueError("Unexpected LU Docker build exclusions. Verify the release before building.")
+    ignore = inspect_path(root, ".dockerignore").read_bytes()
+    include_events = hashlib.sha256(ignore).hexdigest() == _LU_IGNORE_HASH
+    if include_events:
+        catalog = inspect_path(root, _LIVE_EVENTS)
+        if catalog.stat().st_size > 65536 or hashlib.sha256(catalog.read_bytes()).hexdigest() != _LIVE_EVENTS_HASH:
+            raise ValueError("The LU live event catalogue differs from the release. Check your installation.")
+    elif digest == _LU_103_RECIPE:
+        yield ()
+        return
     with tempfile.TemporaryDirectory(prefix="evejs-lu-build-") as folder:
         path = Path(folder) / "Dockerfile"
         path.write_bytes(recipe)
+        if include_events:
+            path.with_name("Dockerfile.dockerignore").write_bytes(ignore + b"\n!" + _LIVE_EVENTS.encode() + b"\n")
         override = path.with_name("build.json")
         override.write_text(json.dumps({"services": {"init": {"build": {
             "dockerfile": path.as_posix()}}}}), encoding="utf-8")
@@ -194,6 +222,12 @@ def compose_document(root: Path, ports: dict, *, cdn_port: int, trading: bool, s
                      "interval": "15s", "timeout": "5s", "retries": 40, "start_period": "2m"},
         stop_grace_period="45s",
     )
+    if not legacy:
+        # LU's default eight-second retry window can close the worker with
+        # pending writes on a migrated world. Only retry storage stalls.
+        server["environment"]["EVEJS_SHUTDOWN_FLUSH_RETRY_MS"] = "300000"
+        server["stop_grace_period"] = "600s"
+        server["healthcheck"]["start_period"] = "12m"
     if client_records and not legacy:
         # The export belongs to this project. Never bind or relabel TQ or ResFiles.
         for role in ("init", "market-tools", "maintenance"):
@@ -280,6 +314,12 @@ def _compose_file(root, client, trading, *, existing_only=False):
                 records.records_dir(root)
             expected = compose_document(root, ports, cdn_port=client.cdn_port, trading=setting == "1",
                                         sandbox_id=sandbox_id, client_records=has_records)
+            # Recognise the exact earlier pair without rewriting a played
+            # installation or accepting arbitrary environment overrides.
+            if "EVEJS_SHUTDOWN_FLUSH_RETRY_MS" not in saved["services"]["server"]["environment"]:
+                expected["services"]["server"]["environment"].pop("EVEJS_SHUTDOWN_FLUSH_RETRY_MS")
+                expected["services"]["server"]["stop_grace_period"] = "45s"
+                expected["services"]["server"]["healthcheck"]["start_period"] = "2m"
             from .lu_offline_settings import apply_compose, overrides
             apply_compose(expected, overrides(saved), sandbox_id)
         except (KeyError, TypeError, ValueError, IndexError) as error:
@@ -468,8 +508,8 @@ check(file);"""
                 "market-tools", "-e", script, expected), cwd=root, timeout=120)
     progress("Starting the game server and market, then checking readiness.")
     _require_bind_sources(root, client_records=True)
-    runner.run((*prefix, "up", "-d", "--no-build", "--wait", "--wait-timeout", "600", "market", "server"),
-               cwd=root, timeout=630)
+    runner.run((*prefix, "up", "-d", "--no-build", "--wait", "--wait-timeout",
+                str(BOOT_WAIT_SECONDS), "market", "server"), cwd=root, timeout=BOOT_WAIT_SECONDS + 30)
     ready = inspector.preflight(target)
     if not ready.ok or ready.config is None:
         raise ValueError("The LU stack started, but the launcher could not verify its Docker status.")

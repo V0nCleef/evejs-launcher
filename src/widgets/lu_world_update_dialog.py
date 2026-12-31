@@ -5,7 +5,7 @@ from functools import partial
 import time
 from pathlib import Path
 
-from PyQt6.QtCore import QThread, Qt, pyqtSignal
+from PyQt6.QtCore import QThread, Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout,
 )
@@ -14,6 +14,8 @@ from src.core.host import IS_LINUX
 from src.utils import diagnostics
 from src.core.lu_review_workspace import ReviewWorkspace
 from src.core.lu_world_update import TOOL, read_world_version, recovery_pending
+from src.core.lu_world_move import NativeWorldMove
+from src.core.lu_compatibility import supported
 from src.core.lu_release_archive import download_lu_release, latest_lu_offer
 from src.i18n import translate_ui_phrase
 from src.translations_installations import recovery_detail
@@ -48,6 +50,118 @@ class _UpdateWorker(QThread):
             # Docker still has to activate the verified result on the UI thread.
             if self.backend != "Docker" or self.action not in {"apply", "resume", "rollback", "return"}:
                 diagnostics.record(self.backend, self.action, self.started_at)
+
+
+def accepts_native_move(root):
+    try:
+        version = read_world_version(root)
+        return (version.world_data_level == 2 and supported(version.evejs, version.world_data_level)
+                and (root / "tools/lu-update/moveWorld.js").is_file())
+    except (OSError, ValueError):
+        return False
+
+
+class WorldMoveDialog(QDialog):
+    BACKEND = "Native"
+
+    def __init__(self, target, parent, can_change=lambda: True):
+        super().__init__(parent)
+        self.setWindowTitle("Bring over a Living Universe world")
+        self.resize(690, 480)
+        self.target = target
+        self.can_change = can_change
+        self.worker = self.plan = self.mover = None
+        self.attempted = self.moved = False
+        layout = QVBoxLayout(self)
+        hint = QLabel("Stop Game, Market and EVE first. Choose a backup copy of the complete LU 1.0.2 "
+                      "Native server folder. Keep the original as a fallback. The destination must be "
+                      "a new LU 1.0.3 installation you have never played.\n\nDestination  " + str(target))
+        hint.setWordWrap(True)
+        hint.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(hint)
+        self.pick = QPushButton("Choose backup and preview…")
+        self.pick.clicked.connect(self.choose)
+        layout.addWidget(self.pick)
+        self.details = QPlainTextEdit()
+        self.details.setReadOnly(True)
+        layout.addWidget(self.details)
+        buttons = QHBoxLayout()
+        layout.addLayout(buttons)
+        self.run_button = QPushButton("Bring over world and market")
+        self.run_button.setEnabled(False)
+        self.run_button.clicked.connect(self.apply)
+        buttons.addWidget(self.run_button)
+        self.close_button = QPushButton("Close")
+        self.close_button.clicked.connect(self.reject)
+        buttons.addWidget(self.close_button)
+
+    def choose(self):
+        if self.worker or not self.can_change():
+            return
+        folder = LocalizedFileDialog.getExistingDirectory(self, "Choose the backup of your old LU server folder")
+        if not folder:
+            return
+        self.plan = None
+        target = self.target
+        def preview(_progress):
+            mover = NativeWorldMove(target)
+            return mover, mover.preview(Path(folder))
+        self._start("preview", preview, "Checking the old world and the new installation…")
+
+    def apply(self):
+        plan = self.plan
+        if self.worker or not plan or not self.can_change():
+            return
+        box = LocalizedMessageBox
+        if not plan.verify_only and box.question(self, "Confirm world migration",
+                        f"Bring the world and market from {plan.source} into {plan.target}?\n\n"
+                        "This changes the new folder. Keep both folders until you verify your pilots and market.",
+                        box.StandardButton.Yes | box.StandardButton.No, box.StandardButton.No) != box.StandardButton.Yes:
+            return
+        if self.can_change():
+            self.attempted = True
+            self.plan = None
+            mover = self.mover
+            self._start("move-world", lambda _: mover.apply(plan),
+                        "Copying and verifying the world and market. Keep both installations stopped…")
+
+    def _start(self, action, operation, status):
+        self.action = action
+        for button in (self.pick, self.close_button, self.run_button):
+            button.setEnabled(False)
+        self.details.setPlainText(status)
+        self.worker = _UpdateWorker(operation, self)
+        self.worker.finished.connect(self._finished)
+        self.worker.start()
+
+    @pyqtSlot()
+    def _finished(self):
+        worker, self.worker = self.worker, None
+        worker.wait()
+        worker.deleteLater()
+        self.close_button.setEnabled(True)
+        if worker.error:
+            self.details.setPlainText(worker.error)
+        elif self.action == "preview":
+            self.mover, self.plan = worker.result
+            self.details.setPlainText(f"Source  {self.plan.source}\n\n{self.plan.report}")
+            self.run_button.setText("Verify completed move" if self.plan.verify_only else
+                                    "Resume move" if self.plan.resume else "Bring over world and market")
+            self.run_button.setEnabled(True)
+        else:
+            self.moved = True
+            self.details.setPlainText("World and market verified.\n\n" + worker.result)
+        self.pick.setEnabled(not self.moved)
+
+    def reject(self):
+        if self.worker is None:
+            super().reject()
+
+    def closeEvent(self, event):
+        if self.worker:
+            event.ignore()
+        else:
+            super().closeEvent(event)
 
 
 class LUWorldUpdateDialog(QDialog):
@@ -151,6 +265,8 @@ class LUWorldUpdateDialog(QDialog):
         sources = self._sources = QHBoxLayout()
         self.github_button = self._button(sources, "Download from GitHub", self.review_github, "signalSecondary")
         self.review_button = self._button(sources, "Browse local archives…", self.review, "signalSecondary")
+        if self.BACKEND == "Native":
+            self.move_button = self._button(sources, "Bring over a world…", self.bring_over, "signalSecondary")
         sources.addStretch()
         status_layout.addLayout(sources)
         layout.addWidget(status_panel)
@@ -248,6 +364,8 @@ class LUWorldUpdateDialog(QDialog):
         self.recover_button.setEnabled(idle)
         self.confirm_button.setEnabled(idle and installed_tool and not interrupted and self._can_confirm())
         if self.BACKEND == "Native":
+            self.move_button.setVisible(accepts_native_move(self.updater.root))
+            self.move_button.setEnabled(idle and self.plan is None)
             self.refresh_status_button.setEnabled(idle and installed_tool)
             self.startup_status.setText(self._startup_status_text())
         self.close_button.setEnabled(idle)
@@ -263,6 +381,17 @@ class LUWorldUpdateDialog(QDialog):
         self.phase.setText(translate_ui_phrase(phase))
         self.phase.setStyleSheet(f"color: {UpdateDock.COLORS[state]};")
         self.dock.set_state(state)
+
+    def bring_over(self):
+        if self.worker or self.plan or not self.can_change():
+            return
+        dialog = WorldMoveDialog(self.updater.root, self, self.can_change)
+        dialog.exec()
+        if dialog.attempted:
+            self.details.setPlainText(dialog.details.toPlainText())
+            self.details_button.setChecked(True)
+            self.refresh_status()
+        dialog.deleteLater()
 
     def _can_confirm(self):
         return self._native_status is not None and self._native_status.can_confirm

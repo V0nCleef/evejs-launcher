@@ -60,6 +60,32 @@ def prepared(tmp_path):
     return root, docker.DockerClient(client)
 
 
+def test_shutdown_retry_budget_is_bounded_and_keeps_old_projects(prepared):
+    root, client = prepared
+    doc = docker.compose_document(root, PORTS, cdn_port=443, trading=False)
+    server = doc["services"]["server"]
+    key = "EVEJS_SHUTDOWN_FLUSH_RETRY_MS"
+    assert server["environment"][key] == "300000"
+    assert server["stop_grace_period"] == "600s"
+    health = server["healthcheck"]
+    assert health["start_period"] == "12m"
+    assert 12 * 60 + int(health["interval"][:-1]) * health["retries"] > docker.BOOT_WAIT_SECONDS
+    path = root / docker.COMPOSE_NAME
+    server["environment"][key] = "90000000"
+    path.write_text(json.dumps(doc))
+    with pytest.raises(ValueError):
+        docker._compose_file(root, client, False, existing_only=True)
+    del server["environment"][key]
+    path.write_text(json.dumps(doc))
+    with pytest.raises(ValueError):
+        docker._compose_file(root, client, False, existing_only=True)
+    server["stop_grace_period"] = "45s"
+    server["healthcheck"]["start_period"] = "2m"
+    path.write_text(json.dumps(doc))
+    assert docker._compose_file(root, client, False, existing_only=True) == path
+    assert json.loads(path.read_bytes()) == doc
+
+
 @pytest.mark.parametrize("linux", [False, True])
 def test_read_only_template_and_legacy(prepared, monkeypatch, linux):
     monkeypatch.setattr(docker, "IS_LINUX", linux)

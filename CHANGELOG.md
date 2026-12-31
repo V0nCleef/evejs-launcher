@@ -2,6 +2,13 @@
 
 ## Changelog
 
+## v2.1.11 · Moving a Living Universe world
+
+- Play Living Universe 1.0.2 or install 1.0.3 on Windows and Linux. Both use EVE client build 3724492.
+- Move a stopped 1.0.2 world and its Market together. Native setup imports a backup into a new, unplayed 1.0.3 folder. Launcher-managed Docker migrates a copy of the volume and checks startup before switching. Keep your original until you have checked your pilots and Market.
+- Improved checks for large worlds, slow startup, Docker restarts and shutdown. An incomplete save still blocks a successful migration.
+- Fixed Windows folder checks that could interrupt Sandbox preparation or reject a matching TQ folder at Play. If you have already made your separate LU client, choose **Use an existing Living Universe TQ** and select that copy.
+
 ## v2.1.10 · Living Universe client reuse
 
 - Fixed a Windows folder identity check that could reject a separate Living Universe client as already in use by Classic. A shared ResFiles cache is supported. Both editions still require separate TQ folders.

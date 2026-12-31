@@ -672,10 +672,29 @@ class AuthorSetupPage(QWizardPage):
         self.log_button.setEnabled(False)
         self.log_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.owner.target/'_local/lu-launcher-setup/latest.log'))))
         layout.addWidget(self.log_button)
+        self.move_button = QPushButton("Bring over a world from LU 1.0.2…")
+        self.move_button.hide()
+        self.move_button.clicked.connect(self.bring_over)
+        layout.addWidget(self.move_button)
         self.status = label('Setup has not run yet.')
         layout.addWidget(self.status)
         layout.addWidget(label("Finish adds the installation to Home."))
         layout.addStretch()
+
+    def bring_over(self):
+        from .lu_world_update_dialog import WorldMoveDialog
+        if self.owner.busy or self.owner.backend == "docker":
+            return
+        dialog = WorldMoveDialog(self.owner.target, self)
+        dialog.exec()
+        if dialog.attempted:
+            self.start_button.setEnabled(False)
+            self.owner.setup_succeeded = dialog.moved
+            self.move_button.setVisible(not dialog.moved)
+            self.status.setText("World and market verified. Choose Finish to add this installation." if dialog.moved
+                                else "Move incomplete. Keep both folders. Choose Bring over a world again to retry.")
+            self.completeChanged.emit()
+        dialog.deleteLater()
 
     def initializePage(self):
         docker = self.owner.backend == "docker"
@@ -1117,6 +1136,9 @@ class LUInstallWizard(QWizard):
             self.setup_page.start_button.setEnabled(True)
         if not self.busy:
             self.setup_page.skip_firewall.setEnabled(True)
+            from .lu_world_update_dialog import accepts_native_move
+            self.setup_page.move_button.setVisible(self.setup_succeeded and self.backend != "docker"
+                                                   and accepts_native_move(self.target))
         self._page_changed(self.currentId())
         self.setup_page.completeChanged.emit()
 

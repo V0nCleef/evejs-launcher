@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import socket
 
-from .linux_client import local_ca_context
+from .linux_client import LU_CLIENT_REPLY_SECONDS, local_ca_context
 from .linux_installation import LinuxSetupError
 from .runtime.docker_autologin import _select_server
 from .runtime.docker_cli import DockerCommandRunner
@@ -35,7 +35,9 @@ def require_docker_runtime(request, installation, *, inspector=None):
            and endpoint.port == installation.cdn_port and endpoint.target in (443, 8443)]
     if len(cdn) != 1:
         raise LinuxSetupError(f'Publish the selected Docker server CDN on 127.0.0.1:{installation.cdn_port}, matching the selected EVE client.')
-    if not probe_http_health(endpoints.market) or not probe_http_health(endpoints.proxy):
+    lu = (probe.target.project_directory / "config/lu-version.json").is_file()
+    proxy_wait = LU_CLIENT_REPLY_SECONDS if lu else 0.5
+    if not probe_http_health(endpoints.market) or not probe_http_health(endpoints.proxy, timeout=proxy_wait):
         raise LinuxSetupError('The selected Docker Market/proxy health endpoint is unavailable.')
     if not probe_endpoint(endpoints.image):
         raise LinuxSetupError('The selected Docker image endpoint is unavailable.')
@@ -45,6 +47,8 @@ def require_docker_runtime(request, installation, *, inspector=None):
                                 (endpoints.assets, 'dev-public-gateway.evetech.net'), (cdn[0], 'localhost')):
         try:
             with socket.create_connection((endpoint.host, endpoint.port), timeout=3) as connection:
+                if lu:
+                    connection.settimeout(LU_CLIENT_REPLY_SECONDS)
                 with trust.wrap_socket(connection, server_hostname=hostname):
                     pass
         except OSError as exc:

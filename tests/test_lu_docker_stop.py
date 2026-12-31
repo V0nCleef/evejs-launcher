@@ -90,6 +90,61 @@ def test_process_tree_only_signals_world(sandboxed):
     script.os.close.assert_called_once_with(112)
 
 
+@pytest.mark.parametrize("kind", ["regular", "linked", "other-owner", "pipe", "small", "deadline", "unreadable"])
+def test_large_store_read_ahead_is_bounded_and_read_only(kind):
+    script, _, _, _ = program(False)
+    calls = []
+    def open_file(name, flags, *, dir_fd=None):
+        calls.append((name, flags, dir_fd))
+        return len(calls)
+    page = b"x" * 1024**2
+    def read_file(fd, size):
+        assert 0 < size <= 1024**2
+        if kind == "unreadable":
+            raise OSError("permission denied")
+        return page
+    api = script.os
+    api.O_DIRECTORY, api.O_RDONLY, api.O_NOFOLLOW, api.O_NONBLOCK = 16, 1, 2, 4
+    api.open = open_file
+    api.read = Mock(side_effect=read_file)
+    api.fstat = lambda fd: SimpleNamespace(
+        st_mode=0o010600 if kind == "pipe" else 0o100600,
+        st_nlink=2 if kind == "linked" else 1,
+        st_uid=2000 if kind == "other-owner" else 1000,
+        st_size=512 if kind == "small" else (1024**3 if fd == 3 else 1024**2))
+    if kind == "deadline":
+        script.prepare_stop.__globals__["time"] = SimpleNamespace(monotonic=iter([0,151,152]).__next__)
+    if kind == "unreadable":
+        with pytest.raises(OSError):
+            script.prepare_stop()
+    else:
+        script.prepare_stop()
+    assert calls[:3] == [("/var/lib/evejs", 19, None), ("gameStore", 19, 1), ("gamestore.sqlite", 7, 2)]
+    assert api.read.call_count == {"regular": 1025, "unreadable": 1}.get(kind, 0)
+    if kind == "regular":
+        assert calls[3] == ("gamestore.sqlite-wal", 7, 2)
+    assert sorted(x.args[0] for x in api.close.call_args_list) == list(range(1, len(calls)+1))
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_read_ahead_never_signals_or_masks_replacement(changed, capsys):
+    script, signature, tree, _ = program(True)
+    _, token = script.identify(signature)
+    def prepare():
+        if changed:
+            path = "/proc/12/stat"
+            tree[path] = tree[path].replace(b"200", b"201")
+        raise OSError("cache unavailable")
+    script.main.__globals__["prepare_stop"] = prepare
+    if changed:
+        with pytest.raises(ValueError):
+            script.main(signature, "probe")
+    else:
+        script.main(signature, "probe")
+        assert capsys.readouterr().out.strip() == token
+    script.signal.pidfd_send_signal.assert_not_called()
+
+
 @pytest.mark.parametrize("fault", ["wrong-init", "wrapper", "wrong-parent", "ambiguous", "image",
                                     "cwd", "namespace", "argv", "uid", "after-pin", "changed"])
 def test_tree_drift_never_signals_a_process(fault):
@@ -127,7 +182,8 @@ def test_tree_drift_never_signals_a_process(fault):
 
 @pytest.mark.parametrize("sandboxed", [True, False])
 @pytest.mark.parametrize("fault", [None, "role", "pid-mode", "project", "label", "restart", "nonzero",
-                                    "changed", "bad-probe", "refused", "timeout"])
+                                    "changed", "bad-probe", "refused", "timeout", "slow-inspect",
+                                    "slow-inspect-replaced", "inspect-failed"])
 def test_only_the_same_clean_runtime_permits_completion(tmp_path, monkeypatch, sandboxed, fault):
     target = ComposeTarget(tmp_path / "compose.lu-public.json", tmp_path, "lu-public-test")
     argv = command(sandboxed)
@@ -135,13 +191,19 @@ def test_only_the_same_clean_runtime_permits_completion(tmp_path, monkeypatch, s
     binding = (cid, docker_container_runtime_identity(cid, when, expected_short_id=cid[:12]))
     monkeypatch.setattr(stop, "_entrypoint", lambda t: argv)
     calls = []
+    inspected = []
 
     def inspect(args, *, cwd, timeout, parser):
         assert args == ("inspect","--type","container","--format",stop._INSPECT,cid)
         state = "exited" if len(calls)==2 else "running"
+        if state == "exited":
+            inspected.append(cid)
+            if len(inspected) == 1 and fault in ("slow-inspect", "slow-inspect-replaced", "inspect-failed"):
+                raise stop.DockerCommandError("inspect", SimpleNamespace(
+                    timed_out=fault != "inspect-failed", returncode=1))
         row = [cid, when, state, int(fault=="nonzero"), False, "node", "/app", "", False, "no",
                argv[0], argv[1:], "server", target.project_name, "False", str(tmp_path), str(target.compose_file)]
-        if fault == "restart" and calls:
+        if (fault == "restart" and calls) or (fault == "slow-inspect-replaced" and inspected):
             row[1] = "2026-12-19T12:31:01Z"
         for name, pos, value in [("role",12,"market"), ("pid-mode",7,"host"),
                                  ("project",13,"other"), ("label",14,"True")]:
@@ -161,14 +223,18 @@ def test_only_the_same_clean_runtime_permits_completion(tmp_path, monkeypatch, s
     pin = Mock(return_value=runner)
     monkeypatch.setattr(stop, "pin_local", pin)
     if fault == "timeout":
-        monkeypatch.setattr(stop, "time", SimpleNamespace(monotonic=iter([0,121]).__next__))
+        monkeypatch.setattr(stop, "time", SimpleNamespace(monotonic=iter([0,601]).__next__))
     def attempt():
         stop.stop_lu_game(runner, target, binding, target_matches=lambda: fault!="changed")
-    if fault is None:
+    if fault in (None, "slow-inspect"):
         attempt()
     else:
         with pytest.raises(ValueError):
             attempt()
     pin.assert_called_once_with(runner, target)
+    if fault in ("slow-inspect", "slow-inspect-replaced"):
+        assert inspected == [cid, cid]
+    if fault == "inspect-failed":
+        assert inspected == [cid]
     assert len(calls) == (0 if fault in {"role","pid-mode","project","label"}
                           else 1 if fault in {"restart","changed","bad-probe"} else 2)

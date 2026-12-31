@@ -1,5 +1,6 @@
 """Identity and mandatory Windows launch gates for the reviewed stock client."""
 
+from contextlib import contextmanager
 import hashlib
 import logging
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import tempfile
 from urllib.parse import urlsplit
 
 from .evejs_compatibility import SHARED_STORE_EVEJS_VERSIONS
@@ -16,6 +18,7 @@ from .platform import get_hidden_process_flags
 
 log = logging.getLogger(__name__)
 STOCK_CLIENT_BUILD = "3724492"
+_LU_OFFLINE_CHECK_SHA256 = "a0f5fc8c834bedb18ce0c4670d684a150e957be9ab8384aff3f84ce66e27ac15"
 # Known prepared variants from this release's three client patch recipes.
 _PREPARED_FILES = {
     "blue.dll": (12068352, "fd73c0ebd68dcd8fd30471e85cdc984ad92c5653a7f03903ae99db14ee33e545"),
@@ -93,6 +96,23 @@ def stock_client_proxy_port(url: str, game_host: str) -> int:
     return parsed.port
 
 
+@contextmanager
+def _offline_probe_script(root: Path, script: Path):
+    """Keep the installed checker intact. LU freight planning can block both listeners for >7s."""
+    if script.name == "Test-EvEJSOfflineServer.ps1" and (root / "config/lu-version.json").is_file():
+        with script.open("rb") as stream:
+            data = stream.read(65536)
+        # These exact scripts receive an explicit RepoRoot. Only extend their two
+        # request timeouts. Future scripts and all certificate checks run as shipped.
+        if hashlib.sha256(data).hexdigest() == _LU_OFFLINE_CHECK_SHA256:
+            with tempfile.TemporaryDirectory(prefix="evejs-lu-health-") as folder:
+                probe = Path(folder) / script.name
+                probe.write_bytes(data.replace(b"Timeout = 4000", b"Timeout = 12000"))
+                yield probe, 35
+                return
+    yield script, 20
+
+
 def _run_stock_check(root: Path, name: str, *arguments: str) -> subprocess.CompletedProcess:
     script = root / "tools/ClientSETUP/scripts" / name
     if not script.is_file() or not script.resolve().is_relative_to(root.resolve()):
@@ -108,10 +128,12 @@ def _run_stock_check(root: Path, name: str, *arguments: str) -> subprocess.Compl
            if key.upper() not in {"EVEJS_DATA_ROOT", "PSMODULEPATH"}}
     env["PSModulePath"] = str(executable.parent / "Modules")
     try:
-        return subprocess.run(command, cwd=root, capture_output=True, text=True, errors="replace",
-                              stdin=subprocess.DEVNULL, timeout=180 if enroll else 20,
-                              env=env, **({"creationflags": subprocess.CREATE_NEW_CONSOLE} if enroll
-                                          else get_hidden_process_flags()))
+        with _offline_probe_script(root, script) as (probe, timeout):
+            command[command.index("-File") + 1] = str(probe)
+            return subprocess.run(command, cwd=root, capture_output=True, text=True, errors="replace",
+                                  stdin=subprocess.DEVNULL, timeout=180 if enroll else timeout,
+                                  env=env, **({"creationflags": subprocess.CREATE_NEW_CONSOLE} if enroll
+                                              else get_hidden_process_flags()))
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"Could not run the EveJS build 3724492 launch check '{name}': {exc}") from exc
 

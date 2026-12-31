@@ -2,6 +2,8 @@
 from pathlib import Path
 import tomllib
 
+from .path_identity import entry_info
+
 # The current first startup can discard the initial orders and price history.
 # Neither a successful builder nor a source hash proves first-boot preservation.
 HELD = False
@@ -439,7 +441,7 @@ def require_managed_pair(root: Path):
             paths.append(Path("_local/gameStore/gamestore.sqlite"))
         for part in paths:
             path = inspect_path(root, part.as_posix())
-            status = path.stat()
+            status = entry_info(path)
             if status.st_nlink != 1 or status.st_size < 512:
                 raise ValueError()
             with path.open("rb") as stream:
@@ -524,7 +526,7 @@ def link_stamp(root, client):
         check_world(folder, copy, cache=cache)
         client_files = []
         for rel in ("start.ini", "bin64/exefile.exe"):
-            stat = inspect_path(copy, rel).stat()
+            stat = entry_info(inspect_path(copy, rel))
             if not stat.st_ino or not stat.st_size:
                 raise ValueError()
             client_files.append((stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns))
@@ -571,7 +573,7 @@ def registry_review(visible):
         _check_plain(config.CONFIG_DIR)
         _check_plain(path)
         if os.path.lexists(path):
-            stat = path.stat()
+            stat = entry_info(path)
             if stat.st_nlink != 1 or not stat.st_ino or not path.is_file():
                 raise ValueError()
             with path.open("rb") as f:

@@ -26,6 +26,7 @@ from .mod_lifecycle_lock import acquire_mod_lifecycle_lock
 from .mod_client_notifications import start_client_notifications
 from .mod_manifest import scan_mods
 from .overview_state import OverviewBridgeLaunch
+from .path_identity import same_directory
 from .shared_client_settings import SharedClientSettings
 from .stock_client_3724492 import (
     check_stock_certificate,
@@ -303,15 +304,18 @@ def require_client_endpoints_ready(
 ) -> None:
     """Fail unless both immutable client endpoints are ready right now."""
     probe_game = game_probe or _probe_game_endpoint
-    probe_proxy = proxy_probe or _probe_proxy_health
+    # A busy LU economy tick can delay a healthy proxy for several seconds.
+    # Allow one response on the worker, then check TCP immediately before launch.
+    # Keep the short per-poll timeout in wait_for_client_endpoints.
+    try:
+        proxy_ready = bool(proxy_probe(context.proxy_url) if proxy_probe is not None
+                           else _probe_proxy_health(context.proxy_url, timeout=10.0))
+    except Exception:  # noqa: BLE001 - injected/HTTP adapters can vary
+        proxy_ready = False
     try:
         game_ready = bool(probe_game(context.game_host, context.game_port))
     except Exception:  # noqa: BLE001 - injected/socket adapters can vary
         game_ready = False
-    try:
-        proxy_ready = bool(probe_proxy(context.proxy_url))
-    except Exception:  # noqa: BLE001 - injected/HTTP adapters can vary
-        proxy_ready = False
     if game_ready and proxy_ready:
         return
 
@@ -469,7 +473,7 @@ def launch_client(
         certificate_client_path = Path(selected_client_path)
         stock_client = verify_stock_client_pair(evejs_root, certificate_client_path)
         if stock_client:
-            if not certificate_client_path.samefile(profile_tq_path):
+            if not same_directory(certificate_client_path, profile_tq_path):
                 raise RuntimeError("The launcher profile points to a different EVE client. Select the prepared 3724492 copy again.")
             stock_proxy_port = stock_client_proxy_port(effective_proxy, effective_context.game_host)
             validate_stock_client_files(certificate_client_path)

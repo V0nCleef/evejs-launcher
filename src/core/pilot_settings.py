@@ -160,7 +160,7 @@ def _ready(stores):
 
 
 def _rows(store, version):
-    schema = {"261126.2": 35, "261130.2": 36}[version]
+    schema = {"261126.2": 35, "261130.2": 36, "261223.2": 36}[version]
     if store.storage.runner:
         from .inventory_read import _QUERY_SCRIPT, _READER
         # The existing query-only helper verifies the immutable DB, project,

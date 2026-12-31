@@ -26,6 +26,13 @@ def test_account_only_launch_uses_real_isolated_profile_preparation(
     monkeypatch.setattr(profiles, "PROFILES_ROOT", profile_root)
     monkeypatch.setattr(application, "PROFILES_ROOT", profile_root)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
+    # This is the Windows profile workflow (junction, LOCALAPPDATA, DX12).
+    # A Linux test host needs a path adapter instead of a real Proton prefix.
+    from src.core import host
+    if host.IS_LINUX:
+        monkeypatch.setattr(host, "IS_LINUX", False)
+        monkeypatch.setattr(profiles, "get_eve_settings_path",
+                            lambda client_path: tmp_path / "localappdata" / Path(client_path).parent.name / "settings")
 
     source_settings = profiles.get_eve_settings_path(str(client))
     source_settings.mkdir(parents=True)

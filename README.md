@@ -165,6 +165,17 @@ Keep separate settings per account or choose a shared layout. With an automatic 
 
 ## Saves
 
+### Moving from Living Universe 1.0.2 to 1.0.3
+
+You can keep playing **LU 1.0.2** (261223.1) or install **LU 1.0.3** (261229.3). Both use EVE client build 3724492. The newer release changes the world format. Close EVE, stop Game and Market and back up your world and Market together before moving.
+
+- **Native on Windows or Linux** — Make a separate copy of the complete stopped 1.0.2 server folder. Choose **Start fresh** for Living Universe, install 1.0.3 in a new folder and complete Native setup. Before starting Game, click **Bring over a world from LU 1.0.2**, select your backup folder and review the preview. If you've already finished setup, open **Update or roll back world** on the unplayed 1.0.3 installation and choose **Bring over a world** there.
+- **Launcher-managed Docker on Windows or Linux** — Choose **Update or roll back world** on the old installation and review the 1.0.3 package. The launcher copies the Docker volume, migrates Game and Market on the copy, rebuilds the game tables and checks startup before switching. Worlds with launcher mods and externally managed Docker projects are excluded from this flow.
+
+Keep the original installation and backup until you've checked your pilots and Market. Changes made in the new world stay there if you return to the original.
+
+### Backups
+
 For **Classic**, use **Saves → Back Up Save** before an upgrade. For **Living Universe**, keep a separate backup of your complete world and its matching Market before changing versions. Stop the relevant services and close clients first. The verified `.evejs-save.zip` pairs Game and Market and includes saved portraits and ship skin designs when present. Keep the matching EveJS release, external mod data and client settings separately.
 
 <details>

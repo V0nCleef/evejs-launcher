@@ -4,9 +4,10 @@ import json
 import re
 from .living_universe import inspect_path
 from .mod_evejs_compatibility import installed_evejs_version
+from .lu_compatibility import EVEJS_VERSIONS
 
 BUILD = "3724492"
-VERSION = "261130.2"
+VERSION = EVEJS_VERSIONS[0]  # baseline for a standalone Linux client, before selecting a world
 
 
 def client_build(client):
@@ -15,7 +16,7 @@ def client_build(client):
         raise ValueError("Invalid EVE client settings.")
     values = re.findall(r"(?im)^[ \t]*build[ \t]*=[ \t]*([^\r\n]*)", ini.read_text(encoding="utf-8-sig"))
     if len(values) != 1 or values[0].strip() not in ("3396210", BUILD):
-        raise ValueError("Choose a supported EVE client copy (3724492 for LU 261130.2).")
+        raise ValueError("Choose a supported EVE client copy (3724492 for current LU releases).")
     return values[0].strip()
 
 
@@ -27,7 +28,7 @@ def require_pair(root, client):
     new = expected == BUILD
     if actual != expected:
         raise ValueError(LinkLine("luClientMismatch", actual=actual, expected=expected))
-    if new and installed_evejs_version(root) != VERSION:
+    if new and installed_evejs_version(root) not in EVEJS_VERSIONS:
         raise ValueError("The LU release metadata is inconsistent.")
     return new
 

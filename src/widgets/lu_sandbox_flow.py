@@ -62,10 +62,10 @@ class Selection:
             raise ValueError(line("changed"))
         if self.backend not in ("docker", "native", "linux_native"):
             raise ValueError(line("changed"))
-        from src.core.lu_sandbox import apply_fresh
+        from src.core.lu_sandbox import SandboxPreparationError, apply_fresh
         from src.core.public_lu_release import STAMP, _object
         if _object((source / STAMP).read_bytes()).get("commit") != commit:
-            raise ValueError(line("failed"))
+            raise SandboxPreparationError(line("failed"))
         try:
             values = dict(self.changes)
             if validate(values) != values:
@@ -77,7 +77,7 @@ class Selection:
             else:
                 apply_fresh(source, values)
         except (ValueError, KeyError, TypeError, OSError, RuntimeError) as error:
-            raise ValueError(line("failed")) from error
+            raise SandboxPreparationError(line("failed")) from error
 
 
 def _label():

@@ -384,7 +384,7 @@ def test_empty_index_implementation_matches_container():
     assert inspect.getsource(offline.check_idle_index).strip() in payload
     assert 'check_idle_index(stream.read(100), database.read(100))' in payload
     assert "market_family=_family(market)" in payload
-    prior = ("f"*64, "recorded-attempt", "f"*64, "f"*64)
+    prior = ("f"*64, "recorded-attempt", "f"*64, "f"*64+"."+"e"*64)
     prefix = ("NONCE=%r\nACTIVE=False\nPRIOR=%r\n" % ("a"*32, prior)).encode("ascii")
     assert len(_PROGRAM) + len(prefix) <= 16 * 1024
     compile(prefix + _PROGRAM, 'docker-stdin', 'exec')

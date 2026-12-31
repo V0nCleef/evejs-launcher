@@ -348,7 +348,7 @@ class Gate:
             _need(new==self._retained_init,_BUSY)
             return False
         # A normal Compose "up market" replays init on stopped stacks.
-        # Allow its timestamp-only SHM touch across this one handoff.
+        # Permit a validated SQLite index refresh across this one handoff.
         old=self._last.service("init") if self._last else None
         return bool(old and new and not self._last.active_market and old[:3]==new[:3]
                     and old[2]=="exited" and old[5] and new[5]
@@ -403,7 +403,7 @@ class Gate:
             _need(status==0 and tag=="VERIFIED" and job==nonce and re.fullmatch("[a-f0-9]{64}",key)
                   and kind in ("other-seed","prior-economy","prior-policy","preserved","recorded-attempt"))
             _need(market_digest=="live" if active else re.fullmatch("[a-f0-9]{64}",market_digest))
-            _need(re.fullmatch("[a-f0-9]{64}",handoff))
+            _need(re.fullmatch(r"[a-f0-9]{64}(?:\.[a-f0-9]{64})?",handoff))
             return key,kind,market_digest,handoff
         args=("run","--rm","-i","--pull","never","--network","none","--read-only","--cap-drop","ALL",
               "--security-opt","no-new-privileges","--pids-limit","32","--memory","256m","--cpus","1",

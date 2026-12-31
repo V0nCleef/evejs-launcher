@@ -1053,11 +1053,12 @@ def start_market_server(evejs_root: str) -> subprocess.Popen:
 
     from .lu_authors import lu_source_registration
     from .mod_evejs_compatibility import installed_evejs_version
+    from .lu_compatibility import EVEJS_VERSIONS
     # Cargo is a compiler/wrapper, not the retained Market executable.
     private_market = (
         cmd[0] != "cargo"
         and lu_source_registration(str(Path(evejs_root).absolute())) is not None
-        and installed_evejs_version(Path(evejs_root)) == "261130.2"
+        and installed_evejs_version(Path(evejs_root)) in EVEJS_VERSIONS
     )
     if private_market:
         from .living_universe import inspect_path

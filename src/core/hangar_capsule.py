@@ -135,7 +135,7 @@ def _validate(body):
         "items", "ships", "skills", "skill_points", "wallet_cents", "move", "digest"
     }, _INVALID)
     pid, owner = d["pilot_id"], d["source_account_id"]
-    _check(d["version"] == d["origin_version"] and d["version"] in mapping.GAME
+    _check(d["version"] == d["origin_version"] and (d["version"] in mapping.GAME or d["version"] == "261223.2")
            and all(mapping._positive(d[k]) for k in
                    ("pilot_id", "account_id", "source_account_id", "items", "ships", "skills"))
            and d["account_id"] == owner and d["move"] is True and _is_digest(d["digest"])
@@ -200,7 +200,8 @@ def describe(capsule: bytes) -> dict:
 
 @_safe
 def store(game: Path, market: Path, *, version: str, pilot_id: int, account_id: int, lu_template=False) -> tuple[dict, bytes]:
-    _check(version in mapping.GAME and mapping._positive(pilot_id) and mapping._positive(account_id),
+    _check((version in mapping.GAME or (lu_template and version == "261223.2"))
+           and mapping._positive(pilot_id) and mapping._positive(account_id),
            "Select an existing pilot and account in a supported playthrough.")
     with ExitStack() as stack:
         game, market = mapping._paths(game, market)
@@ -227,7 +228,8 @@ def store(game: Path, market: Path, *, version: str, pilot_id: int, account_id: 
 
 @_safe
 def restore(game: Path, market: Path, capsule: bytes, *, version: str, lu_template=False) -> dict:
-    _check(version in mapping.GAME, "Select a supported destination playthrough.")
+    _check(version in mapping.GAME or (lu_template and version == "261223.2"),
+           "Select a supported destination playthrough.")
     body = _read(capsule)
     d = body["details"]
     origin, owner, pilot = d["origin_version"], d["source_account_id"], d["pilot_id"]

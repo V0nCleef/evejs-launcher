@@ -240,7 +240,7 @@ def check_install_inputs(inputs, *, require_node=True):
         if build == BUILD:
             modern = re.fullmatch(r"v26\.(\d+)\.(\d+)",result.stdout.strip())
             if result.returncode or not modern or tuple(map(int,modern.groups())) < (13,1):
-                raise ValueError("LU 261130.2 needs Node.js 26.13.1 or later in the 26.x series.")
+                raise ValueError("Living Universe needs Node.js 26.13.1 or later in the 26.x series.")
         if result.returncode or match is None or int(match.group(1))<24:
             raise ValueError('Node.js 24 or newer is required by this LU release.')
         return SetupCheck(True,'Copied EVE client build '+build+' and Node verified. LU will perform first-time setup in its own folder.')

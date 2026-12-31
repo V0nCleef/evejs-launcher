@@ -397,14 +397,26 @@ def bound(root, active, prior):
     def key(files):
         return sha256(repr((_identity(root,True)[:2],files,mid[:2])).encode()).hexdigest()
     signature=key(family)
-    # A verified Compose init opens Game SQLite and may touch only the
-    # index timestamps. Keep its file ID, length, permissions and full hash.
+    # A verified init can touch index timestamps or rebuild an oversized
+    # index to fit the committed frames. Both reads validate the WAL and
+    # complete page map. Keep the same inode, mode, owner and durable bytes.
     handoff=signature
     if family[3]:
         ident,digest=family[3]
         info=_side(game,"-shm").lstat()
         marker=(ident[:3],digest,info.st_mode,info.st_uid,info.st_gid)
         handoff=key((*family[:3],marker,family[4]))
+        if family[2] and family[2][0][2]>32:
+            with _opened(_side(game,"-shm"),ident) as index:
+                frames=struct.unpack_from("=I",index.read(20),16)[0]
+            # First region has 4062 usable slots, each subsequent one 4096.
+            required=((frames+34+4095)//4096)*32768
+            compact=key((*family[:3],(ident[:2],frames,*marker[2:]),family[4]))
+            if frames and ident[2]>required:
+                handoff+="."+compact
+            elif (frames and ident[2]==required and active and prior and len(prior)==4
+                  and prior[3].partition(".")[2]==compact):
+                handoff=prior[3]
     if prior:
         _need(prior[0]==signature or (active and len(prior)==4 and prior[3]==handoff))
     market_digest='live'

@@ -187,19 +187,44 @@ def test_native_verification_deadline_has_bounded_disk_allowance(monkeypatch):
     stop = Event()
     tick = offline.budget(stop.is_set)
     tick.include_files(800 << 20, 64 << 20)
-    now[0] = 45
+    now[0] = 185
     tick()
     tick.include_files(800 << 20, 64 << 20)
-    now[0] = 49
-    with pytest.raises(ValueError):
+    now[0] = 186
+    with pytest.raises(offline.SnapshotTimeout):
         tick()
     now[0] = 0
     tick = offline.budget(stop.is_set)
     tick.include_files(1 << 42, 1 << 31)
-    now[0] = 148
-    with pytest.raises(ValueError):
+    now[0] = 1220
+    with pytest.raises(offline.SnapshotTimeout):
         tick()
     tick = offline.budget(stop.is_set)
     stop.set()
     with pytest.raises(ValueError):
         tick()
+
+
+def test_large_world_copy_includes_readback_and_honours_cancel(monkeypatch):
+    from src.core import lu_game_snapshot as offline
+    now = [0.0]
+    monkeypatch.setattr(offline, "monotonic", lambda: now[0])
+    stop = Event()
+    tick = offline.budget(stop.is_set)
+    tick.include_files(4_049_010_688, 0)
+    for now[0] in (145, 300, 450):
+        tick()
+    stop.set()
+    with pytest.raises(ValueError) as error:
+        tick()
+    assert not isinstance(error.value, offline.SnapshotTimeout)
+
+
+@pytest.mark.parametrize("role", ["Game", "Market"])
+def test_private_snapshot_timeout_identifies_the_slow_store(role):
+    from src.core import lu_game_snapshot as offline, lu_playthrough_gate as gate
+    def timeout():
+        gate._STAGE.set(role + " snapshot")
+        raise offline.SnapshotTimeout()
+    with pytest.raises(ValueError, match=role + " database took too long"):
+        gate._guard(timeout, native=True)

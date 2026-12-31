@@ -25,7 +25,7 @@ def runtime(tmp_path, monkeypatch):
     inspector.container_tcp_publications = lambda *args: tuple(actual)
     request = SimpleNamespace(docker_auto_login_probe=probe, launch_context=context)
     installation = SimpleNamespace(root=tmp_path, cdn_port=8443)
-    monkeypatch.setattr(docker_client, 'probe_http_health', lambda *args: True)
+    monkeypatch.setattr(docker_client, 'probe_http_health', lambda *args, **kwargs: True)
     monkeypatch.setattr(docker_client, 'probe_endpoint', lambda *args: True)
     class Connection:
         def __enter__(self): return self
@@ -40,6 +40,29 @@ def test_exact_container_publications_and_tls_are_required(runtime):
     request, installation, inspector, _ = runtime
     docker_client.require_docker_runtime(request, installation, inspector=inspector)
     assert inspector.preflight_calls == 2
+
+
+def test_busy_lu_allows_slow_proxy_and_tls_without_changing_endpoint_identity(runtime, monkeypatch):
+    request, installation, inspector, _ = runtime
+    root = request.docker_auto_login_probe.target.project_directory
+    (root / "config").mkdir(exist_ok=True, parents=True)
+    (root / "config/lu-version.json").write_text("{}")
+    waits = []
+
+    def health(endpoint, **kwargs):
+        waits.append(kwargs.get("timeout"))
+        return True
+
+    class Connection:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def settimeout(self, value): waits.append(value)
+
+    monkeypatch.setattr(docker_client, 'probe_http_health', health)
+    monkeypatch.setattr(docker_client.socket, 'create_connection', lambda *args, **kwargs: Connection())
+    docker_client.require_docker_runtime(request, installation, inspector=inspector)
+    assert inspector.preflight_calls == 2
+    assert waits == [None, 12, 12, 12, 12]
 
 
 def test_missing_cdn_publication_cannot_use_an_unrelated_native_listener(runtime):

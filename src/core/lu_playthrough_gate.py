@@ -14,6 +14,7 @@ import tomllib
 from time import time
 
 from .lu_economy_evidence import verify_economy
+from .path_identity import entry_info
 
 _MARKET = "externalservices/market-server"
 _GAME = "_local/gameStore/gamestore.sqlite"
@@ -38,7 +39,7 @@ def _need(ok):
 
 
 def _identity(path, directory=False):
-    info = path.lstat()
+    info = entry_info(path)
     _need(info.st_ino and not getattr(info, "st_file_attributes", 0) & 0x400)
     if directory:
         _need(stat.S_ISDIR(info.st_mode))
@@ -330,6 +331,12 @@ def _guard(operation, *, native=False, market_path=None):
     marker = _STAGE.set("configuration")
     try:
         return operation()
+    except offline.SnapshotTimeout:
+        name = "Game" if _STAGE.get().startswith("Game") else "Market"
+        logging.getLogger(__name__).warning("LU %s database verification timed out at %s", name, _STAGE.get())
+        raise ValueError(f"Checking the Living Universe {name} database took too long. "
+                         "Keep Game and Market stopped and retry when the drive is less busy. "
+                         "Keep all database files together.") from None
     except offline.StoreInUse:
         name = "Game" if _STAGE.get().startswith("Game") else "Market"
         raise ValueError(f"The Living Universe {name} database is open in another process or launcher task. "

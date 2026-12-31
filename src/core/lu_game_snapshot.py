@@ -4,12 +4,21 @@ from hashlib import sha256
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import stat
 import tempfile
 from time import monotonic
 
+from .path_identity import entry_info
+
 _SECONDS = 20
 _BLOCK = 1024 * 1024
+_DISK_BYTES_PER_SECOND = 16 * _BLOCK
+_MAX_DISK_SECONDS = 20 * 60
+
+
+class SnapshotTimeout(ValueError):
+    """A slow private copy is distinct from a missing or invalid store."""
 
 
 class _Budget:
@@ -19,13 +28,17 @@ class _Budget:
         self.cancelled = cancelled
 
     def include_files(self, database_size, log_size):
-        # Native copies and hashes the entire database and then checks it
-        # again. Keep one absolute deadline even for a slow or large disk.
+        # Account for the source read, private write and second source read.
+        # The WAL also needs an independent pass over its committed frames.
+        # Base the limit on the start time, never on the latest progress.
         self()
-        self.limit = self.base + min(128, (database_size >> 25) + (log_size >> 24))
+        traffic = 3 * database_size + 4 * log_size
+        self.limit = self.base + min(_MAX_DISK_SECONDS, traffic / _DISK_BYTES_PER_SECOND)
 
     def __call__(self):
-        _wal_check(monotonic() < self.limit and (self.cancelled is None or not self.cancelled()))
+        _wal_check(self.cancelled is None or not self.cancelled())
+        if monotonic() >= self.limit:
+            raise SnapshotTimeout("The private database check exceeded its time limit.")
 
 
 def budget(cancelled):
@@ -46,12 +59,12 @@ def _stamp(info, folder=False):
 
 def _parents(path):
     _wal_check(path.is_absolute() and ".." not in path.parts)
-    return tuple(_stamp(folder.lstat(), True) for folder in reversed(path.parents))
+    return tuple(_stamp(entry_info(folder), True) for folder in reversed(path.parents))
 
 
 def _maybe(path):
     try:
-        info = path.lstat()
+        info = entry_info(path)
     except FileNotFoundError:
         return None
     return _stamp(info)
@@ -147,12 +160,12 @@ def _open(path, stamp):
 
 def read_config(path):
     parents = _parents(path)
-    stamp = _stamp(path.lstat())
+    stamp = _stamp(entry_info(path))
     _wal_check(stamp[2] <= 65536)
     with _open(path, stamp) as f:
         data = f.read(65537)
         _wal_check(len(data) == stamp[2] and _stamp(os.fstat(f.fileno())) == stamp)
-    _wal_check(_parents(path) == parents and _stamp(path.lstat()) == stamp)
+    _wal_check(_parents(path) == parents and _stamp(entry_info(path)) == stamp)
     return (stamp, sha256(data).digest(), parents), data
 
 
@@ -229,7 +242,14 @@ def snapshot(path, poll, *, app_id=0x45564744):
                 committed = wal_committed(f,wal_size,page_size,poll,index_header=head)
         poll()
         _wal_check(stamp() == (folders, markers))
-        yield clone, (folders, markers, tuple(hashes)), page_size, committed
+        try:
+            yield clone, (folders, markers, tuple(hashes)), page_size, committed
+        except sqlite3.OperationalError as error:
+            # SQLite translates exceptions in the progress callback into
+            # SQLITE_INTERRUPT. Recover the reason if the check timed out.
+            if isinstance(poll, _Budget) and getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+                poll()
+            raise
         for source,item,expected in zip(streams,markers,hashes):
             if item:
                 _wal_check(_stream(source,item,None,poll) == expected)

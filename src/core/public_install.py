@@ -15,16 +15,16 @@ import threading
 from . import lu_installation as base
 from . import public_lu_release as feed
 from .public_lu_release import require, MARKET, STAMP
+from .lu_compatibility import EVEJS_VERSIONS, WORLD_LEVELS, supported
 
 BOOK = "externalservices/market-server/data/generated/market.sqlite"
-# Range of release declarations (config/lu-version.json) this launcher build can run.
-# The release declares evejsVersion / worldDataLevel; the launcher accepts what lies
-# inside this range and refuses everything else with a clear message. To support a
-# newer base, widen the range here (one place) after the launcher itself is ready.
-SUPPORTED_EVEJS = ("261130.2", "261130.2")        # (oldest, newest) EveJS version
-SUPPORTED_WORLD_LEVELS = (1, 1)                    # (lowest, highest) worldDataLevel
+# Bounds are diagnostic only. Never accept an unreviewed combination inside them.
+SUPPORTED_EVEJS = (EVEJS_VERSIONS[0], EVEJS_VERSIONS[-1])
+SUPPORTED_WORLD_LEVELS = (min(WORLD_LEVELS.values()), max(WORLD_LEVELS.values()))
 # Public releases previously verified against the GitHub asset and tag.
 KNOWN_ARCHIVES = {
+    "LU-261223.1.tar.zst": "993cfb664b6f7e4e24fcaef341a2e47ced2ed934f69d6e4dfdc18bfe1ef6a253",
+    "LU-261229.3.tar.zst": "d8e8c2cc57ef050bb4b914b638a7ccbe2af4d13cc7ec9979bd59e1acc174de13",
     "LU-261219.1.tar.zst": "ab153dc77f1c9320331a76dd2ca7a812bb378998f6ad49bcd64a5a0f78df2f6b",
     "LU-261219.2.tar.zst": "b7d0eeb8970548dc23305352bedc658731e9ee799c846c552da444bfee809800",
 }
@@ -63,7 +63,7 @@ def compatibility_problem(stamp):
         return ("This release is older than this launcher supports (EveJS %s, world level %s; supported: EveJS %s to %s, "
                 "world level %s to %s). Nothing was installed."
                 % (version, level, SUPPORTED_EVEJS[0], SUPPORTED_EVEJS[1], *SUPPORTED_WORLD_LEVELS))
-    return None
+    return None if supported(version, level) else DIFFERENT
 
 
 DIFFERENT = "The public release needs a different launcher or game client."
@@ -78,6 +78,8 @@ def check_package(root, release):
             and type(stamp.get("bundle")) is int and stamp["bundle"] > 0, DIFFERENT)
     problem = compatibility_problem(stamp)
     require(problem is None, problem)
+    require(feed._object((root / "config/version.json").read_bytes()).get("evejsVersion")
+            == stamp["evejsVersion"], "The bundled EveJS version differs from the LU release stamp.")
     check_market(root)
     return stamp["commit"]
 

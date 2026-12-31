@@ -10,6 +10,7 @@ import shutil
 import subprocess
 
 from .lu_reviewed_files import ReviewedFiles
+from .lu_compatibility import needs_move
 from . import lu_numbered_receipt as receipt_check
 from .lu_archive_review import Review, verify_interruption, read_interruption
 from .host import IS_LINUX, IS_WINDOWS, external_process_environment
@@ -258,6 +259,15 @@ def _plan_option(release, report):
     return "--expect-plan", match[1]
 
 
+def _require_in_place(current, candidate):
+    if needs_move(current, candidate):
+        raise ValueError(
+            "This release needs a new Native folder. Stop Game and Market and keep a copy of the old "
+            "server folder. Choose Start fresh for Living Universe and install the new package into "
+            "a different folder. After Native setup, choose Bring over a world before starting Game."
+        )
+
+
 class LUWorldUpdater:
     def __init__(self, root: Path, backend: str):
         if backend != "native":
@@ -313,7 +323,9 @@ class LUWorldUpdater:
         node = shutil.which(node, path=env.get("PATH", ""))
         if node is None:
             raise ValueError("Install the Node.js version required by this LU release or use the runtime saved for this world.")
-        args = [command, *options, "--install", str(self.root)]
+        args = [command, *options]
+        if command != "move-world":  # move-world only accepts the current folder as destination
+            args.extend(["--install", str(self.root)])
         entry = [str(script)]
         if command == "update":
             self._check_update_receipt()
@@ -329,7 +341,7 @@ class LUWorldUpdater:
         result = subprocess.run(
             [node, *entry, *args],
             cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE if status_command else subprocess.STDOUT,
+            stderr=subprocess.PIPE if status_command or command == "move-world" else subprocess.STDOUT,
             encoding="utf-8", errors="replace", check=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             **({"timeout": status_timeout} if status_command else {}),
@@ -337,7 +349,9 @@ class LUWorldUpdater:
         report = result.stdout.strip()
         if result.returncode:
             raise WorldUpdateError(result.returncode, (report or result.stderr or "")[-120000:])
-        return report if status_command else report[-120000:]
+        # A successful move includes the full backup manifest. Truncating it
+        # breaks JSON decoding after the world is already in place.
+        return report if status_command or command == "move-world" else report[-120000:]
 
     def stage(self, archive: Path, release: Path, *, progress, offer=None, trusted_digest=None):
         self._approved_plan = None
@@ -365,6 +379,7 @@ class LUWorldUpdater:
         current = read_world_version(self.root)
         candidate, verified = self.stage(archive, release, progress=progress, offer=offer, trusted_digest=trusted_digest)
         require_release_order(current, candidate)
+        _require_in_place(current, candidate)
         progress("Checking the update with the LU tool. Your world is not being updated yet.")
         before = receipt_check.snapshot(self.root)
         installed = _installed_tool(self.root)
@@ -388,6 +403,7 @@ class LUWorldUpdater:
         if read_world_version(self.root) != plan.current or read_world_version(plan.release) != plan.candidate:
             raise ValueError("The installed or staged LU version changed. Review the update again.")
         require_release_order(plan.current, plan.candidate)
+        _require_in_place(plan.current, plan.candidate)
         plan.verify_files()
         if recovery_pending(self.root):
             raise ValueError("Recover the interrupted LU operation before updating again.")

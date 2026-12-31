@@ -38,7 +38,7 @@ def stage(request, tmp_path, monkeypatch):
     (src / "index_tranquility.txt").write_bytes(b"index")
     (client / "manifest.dat").write_bytes(b"manifest")
     (src / "config").mkdir()
-    (src / "config/version.json").write_text("{}")
+    (src / "config/version.json").write_text('{"evejsVersion":"261130.2"}')
     (src / "server").mkdir()
     (src / "server/index.js").write_text("")
     recipes = src / "tools/ClientSETUP"
@@ -114,8 +114,12 @@ def stage(request, tmp_path, monkeypatch):
     assert not list(tmp_path.glob(".lu-client-*"))
 
 
-def test_raw_copy_then_existing_client_recheck_and_rollback(stage):
+@pytest.mark.parametrize("version", ["261130.2", "261223.2"])
+def test_raw_copy_then_existing_client_recheck_and_rollback(stage, version):
+    (stage.source / "config/version.json").write_text(json.dumps({"evejsVersion": version}))
     assert stage.prepare().client_path == str(stage.dest)
+    assert f"EVEJS_VERSION={version}" in (stage.dest / ".evejs-linux.conf").read_text().splitlines()
+    assert json.loads((stage.dest / "config/version.json").read_bytes())["evejsVersion"] == version
     assert stage.blue.read_bytes() == RAW
     assert stage.result.read_bytes() == PREPARED
     assert not stage.result.samefile(stage.blue)
@@ -123,6 +127,14 @@ def test_raw_copy_then_existing_client_recheck_and_rollback(stage):
     artifact = stage.artifacts.pop()
     artifact.remove()
     assert not list(stage.dest.iterdir())
+
+
+def test_reject_conflicting_linux_release_before_copy(stage):
+    (stage.source / "package.json").write_text('{"version":"261223.2"}')
+    with pytest.raises(ValueError, match="metadata is inconsistent"):
+        stage.prepare()
+    assert not list(stage.dest.iterdir())
+    assert not stage.artifacts
 
 
 @pytest.mark.parametrize("prepared", [False, True])

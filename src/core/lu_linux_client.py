@@ -151,14 +151,20 @@ def prepare(inputs, backend, server, release, progress, cancel, publish):
     from .lu_linux_native import _donor
     from .lu_docker import docker_client
     from .lu_installation import _cancelled
+    from .lu_compatibility import EVEJS_VERSIONS
+    from .mod_evejs_compatibility import installed_evejs_version
 
     setup, destination = plan(inputs, backend, server)
     _cancelled(cancel)
     require_pair(release, setup.client)
     generated_inputs(release)
+    # Preflight runs before the chosen archive is available. The new client's
+    # config/version.json and .evejs-linux.conf must describe the same release.
+    version = installed_evejs_version(release)
+    _check(version in EVEJS_VERSIONS, "The LU release metadata is inconsistent.")
     progress("Preparing the separate EVE client in the launcher…")
     folder = create_client_copy(CopySource("Extracted EVE", setup.client), destination,
-                                for_lu=True, raw_setup=replace(setup, root=release),
+                                for_lu=True, raw_setup=replace(setup, root=release, version=version),
                                 cancel=cancel, progress=progress, on_created=publish)
     current = replace(inputs, client_path=str(folder), extracted=None)
     _cancelled(cancel)

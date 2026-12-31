@@ -94,10 +94,13 @@ def _open(stack, path, *, writer=False, market=False, version=None, lu_template=
         schema = db.execute("PRAGMA user_version").fetchone()[0]
         if version is None:
             version = {v[0]: k for k,v in GAME.items()}.get(schema)
-        _require(version in GAME and schema == GAME[version][0]
+        # Both reviewed LU releases use typed store 36. Never grant the
+        # Classic transfer adapter on the strength of the LU schema.
+        adapter = "261130.2" if lu_template and version == "261223.2" else version
+        _require(adapter in GAME and schema == GAME[adapter][0]
                  and db.execute("PRAGMA application_id").fetchone()[0] == 0x45564744,
                  "Use matching stock Game files for 261126.2 or 261130.2.")
-        expected = GAME[version][1]
+        expected = GAME[adapter][1]
     # Verify tables, indexes, views and their entire write programs before invoking any.
     h = hashlib.sha256(b"[")
     runtime = set()
@@ -124,14 +127,24 @@ def _open(stack, path, *, writer=False, market=False, version=None, lu_template=
         fingerprint = hashlib.sha256(_json(definitions).encode()).hexdigest()
         expected_lu = ("52481bae47be7d2b51847a754da87ff999b6d23783163937a186d5e82d251398" if market else
                        "c1d64f88f51bfd1d6e8b5fa63426c0ab797493d15080b9f6fb248013a213edeb")
-        _require(fingerprint == expected_lu,
+        allowed = {expected_lu}
+        if not market:
+            # The pristine typed store has no upgrade history. Both releases
+            # create the same definitions, with a different level row below.
+            allowed.add("9d01371b528d7c65a0febaf8bc1c62d36b77821cdbfbea169cce55cd2d5c60ac")
+        if not market and version == "261223.2":
+            # Verified level-2 move-world result, including _lu_world_upgrades.
+            allowed.add("bdd8abf8c216aea67af331a7544e1f21e08eb352c429efff0f24215abce555a2")
+        _require(fingerprint in allowed,
                  "Unverified Living Universe save format. Keep the template in the Hangar.")
         if market:
             _require(not writer and not db.execute("SELECT 1 FROM _persistence_owners "
                      "WHERE active IS NOT 0 OR lease_expires_at IS NOT 0 OR released_at IS NULL").fetchone(),
                      "Stop Living Universe Market cleanly before using a template.")
         else:
-            _require(version == "261130.2" and db.execute("SELECT id,level FROM _lu_world_level").fetchall()==[(1,1)],
+            from .lu_compatibility import WORLD_LEVELS
+            _require(version in WORLD_LEVELS and db.execute("SELECT id,level FROM _lu_world_level").fetchall()
+                     == [(1, WORLD_LEVELS[version])],
                      "This Living Universe world needs a supported data level.")
         verified=True
     elif market and not verified:

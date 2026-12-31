@@ -11,6 +11,8 @@ import re
 import stat
 import uuid
 
+from .path_identity import entry_info
+
 REVISION = "28db1d85fc11fd50aca823baadff24bee020fc61"
 PROFILE = "evejs.config.x-eve.local.json"
 SHIPPED = "evejs.config.x-eve.json"
@@ -128,13 +130,17 @@ _REFUSE = "Sandbox options require a new, unchanged Living Universe download."
 _BOUND = 1024 * 1024
 
 
+class SandboxPreparationError(ValueError):
+    """Keep the failed wizard step identifiable even when the message is translated."""
+
+
 def _check(ok):
     if not ok:
         raise ValueError(_REFUSE)
 
 
 def _identity(path, *, directory=False):
-    st = path.lstat()
+    st = entry_info(path)
     _check(not (getattr(st, "st_file_attributes", 0) & 1024) and st.st_ino)
     if directory:
         _check(stat.S_ISDIR(st.st_mode))
@@ -234,7 +240,7 @@ def _write(path, data):
         return snap
     except BaseException:
         if opened is not None and os.path.lexists(path):
-            current = path.lstat()
+            current = entry_info(path)
             if os.path.samestat(opened, current) and current.st_nlink == 1 and path.resolve() == path:
                 path.unlink()
         raise

@@ -12,7 +12,7 @@ from uuid import uuid4
 from .living_universe import inspect_path
 from .lu_docker import (
     COMPOSE_NAME, DATA_ROOT, SERVICES, DockerClient, _check_volume_ownership, _compose_file, _project,
-    _setup_lock, compose_document,
+    _setup_lock, compose_document, BOOT_WAIT_SECONDS,
 )
 from .lu_installation import (
     RECEIPT_FILE, _check_plain, install_from_package, load_download, resolve_linux_parent,
@@ -23,11 +23,12 @@ from .lu_docker_update_journal import (
     sync_directory, write_candidate_stamp, write_profile_record,
 )
 from .lu_reviewed_files import ReviewedFiles
+from .lu_compatibility import needs_move
 from . import lu_docker_sandbox as sandbox
 from . import lu_docker_records as records
 from .lu_docker_inputs import bind_inputs, mounted_identity, require_inputs, require_original
 from .lu_world_update import STAMP, VERSION, UpdatePlan, _read_json, read_world_version, require_release_order
-from .runtime.docker_cli import DockerCommandRunner, redact_docker_diagnostic
+from .runtime.docker_cli import DockerCommandError, DockerCommandRunner, redact_docker_diagnostic
 from .runtime.docker_compose import ComposeInspector, ComposeTarget
 from .runtime.endpoints import probe_endpoint, probe_http_health
 from .save_migration_storage import SaveStorage, StorageMount, _mount_string, _require_local
@@ -40,6 +41,7 @@ _MARKET_STEPS = _UPDATE_TOOLS + "/market-steps"
 _STEP_NAME = re.compile(r"[0-9]{4}-[A-Za-z0-9][A-Za-z0-9_-]*\.js")
 _MIGRATION_LABEL = "evejs.lu.migration.project"
 _COPY_LABEL = "evejs.lu.copy.project"
+_VERIFY_LABEL = "evejs.lu.verify.project"
 _TRANSACTION_LABEL = "evejs.lu.update.transaction"
 _NPC_RUNTIME = "server/src/space/npc/ambientTraffic/livingUniverseRuntime.js"
 _POPULATION_REVISION = re.compile(r"const\s+POPULATION_REVISION\s*=\s*([0-9]+)\s*;")
@@ -110,12 +112,30 @@ const {DatabaseSync} = require('node:sqlite');
 const fs = require('node:fs');
 const expected = Number(process.argv[1]);
 const marketSteps = JSON.parse(process.argv[2]);
+// quick_check visits B-tree pages out of order. A cold virtual disk can take
+// minutes per 100 MiB of random reads. Warm large stores sequentially first.
+function readAhead(path) {
+    const stat = fs.lstatSync(path);
+    if (!stat.isFile()) throw Error('Invalid database file');
+    if (stat.size < 64 * 1024 * 1024) return;
+    const block = Buffer.alloc(1024 * 1024);
+    const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try {
+        for (let left = stat.size; left > 0;) {
+            const n = fs.readSync(fd, block, 0, Math.min(block.length, left), null);
+            if (!n) throw Error('Database shortened during verification');
+            left -= n;
+        }
+    } finally { fs.closeSync(fd); }
+}
 for (const rel of ['gameStore/gamestore.sqlite', 'market/market.sqlite']) {
     const file = '/data/' + rel;
     if (!fs.lstatSync(file).isFile() || !fs.statSync(file).size) throw Error('Missing database');
     const wal = file + '-wal';
     const journal = file + '-journal';
     const hasJournal = [wal, journal].some(path => fs.existsSync(path) && fs.statSync(path).size > 0);
+    readAhead(file);
+    if (fs.existsSync(wal)) readAhead(wal);
     // A cleanly stopped WAL database still asks for a writable sidecar unless
     // opened as immutable. Use normal SQLite handling whenever a journal exists.
     const db = new DatabaseSync(hasJournal ? file : 'file:' + file + '?immutable=1', {readOnly: true});
@@ -268,11 +288,20 @@ def _check_copy_space(runner, world, image, progress):
 def _verify_data(runner, world, image, version, *, market_steps=()):
     _require_volume(runner, world)
     world.require_offline(runner)
+    ticket = uuid4().hex
+    job = "lu-verify-" + ticket
     try:
         _storage_job(runner, world, image, [(world.volume, "/data", True)],
                      "node", "-e", _CHECK_DATABASES, "--", str(version.world_data_level),
-                     json.dumps(market_steps), timeout=240)
+                     json.dumps(market_steps), timeout=900,
+                     identity=("--name", job, "--label", f"{_VERIFY_LABEL}={world.project}",
+                               "--label", f"{_TRANSACTION_LABEL}={ticket}"))
     except RuntimeError as error:
+        if isinstance(error, DockerCommandError) and error.result.timed_out:
+            # Timing out the Docker CLI does not end its container.
+            _stop_job(runner, world, job, _VERIFY_LABEL, ticket)
+            raise ValueError("The Docker database check timed out. Keep both worlds stopped "
+                             "and retry when the drive is less busy.") from error
         raise ValueError("Could not verify the Docker databases, save format, or market migrations.") from error
 
 
@@ -291,7 +320,7 @@ def _copy_data(runner, source, candidate, image, transaction_id):
     candidate.require_offline(runner)
 
 
-def _local_files(source, candidate):
+def _local_files(source, candidate, *, migrating=False):
     # Keep the export, settings and client trust inside the new project.
     if os.path.lexists(source / records.RECORDS):
         _check_plain(candidate / "_local")
@@ -308,6 +337,10 @@ def _local_files(source, candidate):
         for path in old.iterdir():
             _check_plain(path)
             if rel == "config" and path.name in {Path(STAMP).name, "version.json"}:
+                continue
+            # LU move-world preserves player LU settings, not the old server's
+            # shipped schemas and defaults (notably npc.json and world.json).
+            if migrating and rel == "config" and path.name not in {"xeve.json", sandbox.RECORD}:
                 continue
             if not path.is_file():
                 raise ValueError(f"Review custom files in {rel} before updating this Docker world.")
@@ -424,6 +457,24 @@ def _migrate_data(runner, world, image, current, candidate, world_steps, transac
     world.require_offline(runner)
 
 
+def _refresh_copied_tables(runner, world, image, transaction_id):
+    # init refuses stale tables. Use only the new image and its own copy of
+    # the volume. Compose supplies the same read-only client records as init.
+    _require_volume(runner, world)
+    world.require_offline(runner)
+    if _image_id(runner, world) != image:
+        raise ValueError("The new LU image changed before the data rebuild. Keep your original world.")
+    if not (world.root / records.RECORDS).is_dir():
+        raise ValueError("Re-export the client records for this Docker installation before migrating.")
+    for mode, timeout in (("--force", 3600), ("--check", 300)):
+        world.run(runner, "run", "--rm", "--no-deps", "--pull", "never",
+                  "--name", world.project + "-tables",
+                  "--label", f"{_MIGRATION_LABEL}={world.project}",
+                  "--label", f"{_TRANSACTION_LABEL}={transaction_id}",
+                  "maintenance", "refresh-static-data", mode, timeout=timeout)
+    world.require_offline(runner)
+
+
 def _verified_stopping_ids(runner, world, ids, matches):
     if any(not re.fullmatch(r"[0-9a-f]{12,64}", identifier) for identifier in ids):
         raise ValueError("An interrupted Docker container could not be verified.")
@@ -466,14 +517,28 @@ def _stop_candidate(runner, world, transaction_id="", *, stop_services=True):
     _check_volume_ownership(runner, world.root, world.project)
     if transaction_id:
         _stop_job(runner, world, world.project + "-copy", _COPY_LABEL, transaction_id)
+        _stop_job(runner, world, world.project + "-tables", _MIGRATION_LABEL, transaction_id)
     _stop_job(runner, world, world.project + "-migrate", _MIGRATION_LABEL, transaction_id)
     if not stop_services:
         return
     active = runner.run(("ps", "-q", "--filter", "label=com.docker.compose.project=" + world.project),
                         cwd=world.root).stdout.split()
     if active:
+        from .lu_docker_stop import stop_lu_game
+        from .runtime.docker_compose import docker_container_runtime_identity
+
+        games = []
+        others = []
+
         def matches(container):
             labels = container["Config"]["Labels"]
+            if labels.get("com.docker.compose.service") == "server":
+                cid = container["Id"]
+                epoch = docker_container_runtime_identity(
+                    cid, container["State"]["StartedAt"], expected_short_id=cid[:12])
+                games.append((cid, epoch))
+            else:
+                others.append(container["Id"])
             return (labels.get("com.docker.compose.project") == world.project
                     and labels.get("com.docker.compose.service") in SERVICES
                     and canonical_key(labels.get("com.docker.compose.project.working_dir", "")) == canonical_key(world.root)
@@ -481,7 +546,15 @@ def _stop_candidate(runner, world, transaction_id="", *, stop_services=True):
                     canonical_key(world.target.compose_file))
 
         _verified_stopping_ids(runner, world, active, matches)
-        runner.run(("stop", "--time", "50", *active), cwd=world.root, timeout=135)
+        # A plain docker stop signals the whole tini -g group, including the
+        # save worker. Use Home's verified leader-only shutdown before Market.
+        if len(games) > 1:
+            raise ValueError("Multiple LU Game containers are running for the update.")
+        if games:
+            stop_lu_game(runner, world.target, games[0],
+                         target_matches=lambda: _existing_world(world.root) == world)
+        if others:
+            runner.run(("stop", "--time", "50", *others), cwd=world.root, timeout=135)
     world.require_offline(runner)
 
 
@@ -490,15 +563,17 @@ def _validate_boot(runner, world, *, image=None, on_boot=None):
     Gate(runner,world.target,image=image).verify(trial=True)
     if on_boot is not None:
         on_boot()
-    world.run(runner, "up", "-d", "--no-build", "--wait", "--wait-timeout", "600", "market", "server",
-              timeout=630)
+    # A migrated world can spend over ten minutes rebuilding the active
+    # simulation. Keep the CLI alive for the full Compose health window.
+    world.run(runner, "up", "-d", "--no-build", "--wait", "--wait-timeout",
+              str(BOOT_WAIT_SECONDS), "market", "server", timeout=BOOT_WAIT_SECONDS + 30)
     report = ComposeInspector(runner).preflight(world.target)
     if not report.ok or report.config is None:
         raise ValueError("The updated Docker stack did not pass its readiness check.")
     endpoints = report.config.endpoints
     if not (probe_endpoint(endpoints.game, timeout=2)
-            and probe_http_health(endpoints.market, timeout=3)
-            and probe_http_health(endpoints.proxy, timeout=3)):
+            and probe_http_health(endpoints.market, timeout=12)
+            and probe_http_health(endpoints.proxy, timeout=12)):
         raise ValueError("The updated Game, Market, or proxy did not respond on its local port.")
 
 
@@ -674,6 +749,12 @@ class DockerWorldUpdater:
                   "and host disk may need extra room.")
         if candidate.world_data_level != current.world_data_level or market_steps:
             report += "\n\nAny save and market migrations run on the copy before Game and Market start."
+        if needs_move(current, candidate):
+            if not (self.root / records.RECORDS).is_dir():
+                raise ValueError("Re-export the client records for this Docker installation before migrating.")
+            records.validate_records(self.root, self.root / records.RECORDS)
+            report += ("\n\nThis move also rebuilds the game tables. LU settings are kept. Other server "
+                       "configuration uses the new release defaults. Your original project stays intact.")
         reviewed = ReviewedFiles.capture(release)
         return UpdatePlan(release, current, candidate, downloaded.package_sha256_verified, report, reviewed)
 
@@ -725,7 +806,8 @@ class DockerWorldUpdater:
         (root / RECEIPT_FILE).write_text(json.dumps(asdict(replace(receipt, target=str(root)))), encoding="utf-8")
         if sandbox.inherit_seed(self.root, root) != sandbox_id:
             raise ValueError(sandbox.PROBLEM)
-        _local_files(self.root, root)
+        migrating = needs_move(plan.current, plan.candidate)
+        _local_files(self.root, root, migrating=migrating)
         if sandbox.profile(root) != sandbox_id:
             raise ValueError(sandbox.PROBLEM)
         document = compose_document(root, self.world.ports, cdn_port=self.world.ports["cdn"],
@@ -755,6 +837,9 @@ class DockerWorldUpdater:
             if plan.candidate.world_data_level != plan.current.world_data_level or market_steps:
                 progress("Applying save and market migrations to the copied world.")
                 _migrate_data(runner, candidate, image, plan.current, plan.candidate, world_steps, record.transaction_id)
+            if migrating:
+                progress("Rebuilding and checking game data on the copied Docker world…")
+                _refresh_copied_tables(runner, candidate, image, record.transaction_id)
             _verify_data(runner, candidate, image, plan.candidate, market_steps=market_steps)
             progress("Checking that the updated Game, Market and proxy start.")
             _validate_boot(runner, candidate, image=image, on_boot=mark_trial)

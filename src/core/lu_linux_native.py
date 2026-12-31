@@ -14,7 +14,10 @@ from .linux_process import run_bounded
 from .living_universe import CURRENT_MARKERS, inspect_installation, inspect_path
 from .lu_installation import load_download, setup_environment
 
-VERSION = "261130.2"
+from .lu_compatibility import EVEJS_VERSIONS, supported
+from .mod_evejs_compatibility import installed_evejs_version
+
+VERSION = EVEJS_VERSIONS[0]
 BUILD = 3724492
 RECEIPT = "_local/lu-launcher-setup/linux-native.json"
 FULL_INSTALL = "_local/lu-install/install.json"
@@ -29,7 +32,6 @@ def _require(ok, message):
 
 
 def _source(root):
-    from .mod_evejs_compatibility import installed_evejs_version
     from .lu_docker import COMPOSE_NAME
     from .evejs_compatibility import require_completed_evejs_setup
     _require(sys.platform == "linux" and root.is_absolute() and root.resolve() == root,
@@ -37,7 +39,7 @@ def _source(root):
     _require(not os.path.lexists(root / COMPOSE_NAME), "This world is managed by Docker.")
     info = inspect_installation(str(root))
     _require(info.kind == "current" and not info.recovery_pending and
-             installed_evejs_version(root) == VERSION, "This LU source is incomplete or needs recovery.")
+             installed_evejs_version(root) in EVEJS_VERSIONS, "This LU source is incomplete or needs recovery.")
     for path in (*CURRENT_MARKERS, "config/xeve.json", "server/index.js",
                  "tools/lu-update.js", "tools/lu-update/marketProgram.js",
                  "tools/lu-monitor/panel.js", "server/src/gameStore/startupSharedStore.js"):
@@ -89,7 +91,7 @@ def _validate_full_install(root):
     bundle = data.get("bundle")
     commit = data.get("sourceCommit")
     _require(data.get("schema") == "lu.full-install.v1" and type(bundle) is int
-             and 0 < bundle <= version.bundle and version.lu and version.evejs == VERSION
+             and 0 < bundle <= version.bundle and version.lu and supported(version.evejs, version.world_data_level)
              and isinstance(commit, str) and re.fullmatch("[0-9a-fA-F]{40}", commit)
              and (bundle < version.bundle or (
                  commit.lower() == version.commit and data.get("luRelease") == version.lu
@@ -107,7 +109,7 @@ def validate_binding(root):
             # A damaged launcher-managed receipt must never fall back to another record.
             stamp = read_json(inspect_path(root, RECEIPT), limit=16384)
             _require(stamp.get("schema") == "orbit.lu-native.v1" and stamp.get("root") == str(root)
-                     and stamp.get("version") == VERSION and stamp.get("build") == BUILD
+                     and stamp.get("version") == installed_evejs_version(root) and stamp.get("build") == BUILD
                      and stamp.get("config") == file_sha256(inspect_path(root, ".evejs-linux.conf"))
                      and stamp.get("ca") == file_sha256(inspect_path(root, "_local/certs/xmpp-ca-cert.pem")),
                      "The Linux Native setup no longer matches this world.")
@@ -216,10 +218,10 @@ def _donor(inputs):
     _require(sys.platform == "linux" and Path(inputs.client_path).is_absolute(),
              "Select a separate prepared EVE client or create a copy from extracted files.")
     donor = LinuxInstallation.load(inputs.client_path)
-    _require(donor.version == VERSION and donor.build == BUILD and
+    _require(donor.version in EVEJS_VERSIONS and donor.build == BUILD and
              (inspect_installation(str(donor.root)).kind == "stock" or
               (inputs.reuse and donor.root == Path(inputs.reuse.root) and has_binding(donor.root))),
-             "Choose a separate client for EveJS 261130.2 with EVE build 3724492.")
+             "Choose a separate LU client with EVE build 3724492.")
     require_completed_evejs_setup(donor.root)
     require_separate_client(donor.client, inputs)
     from .lu_client_guard import check_client
@@ -326,7 +328,7 @@ def _prepare(root, donor, progress):
     for source in (donor.root, donor.client, donor.cache, donor.prefix):
         _require(not root.is_relative_to(source) and not source.is_relative_to(root),
                  "Choose a separate folder for the LU world.")
-    i = replace(donor, root=root)
+    i = replace(donor, root=root, version=installed_evejs_version(root))
     if os.path.lexists(root / RECEIPT):
         existing = LinuxInstallation.load(root)
         _require(existing == i, "This LU world already belongs to another client.")
@@ -376,7 +378,7 @@ def _prepare(root, donor, progress):
     i.client_endpoints()
     market_binary(i)
     _write(root/".evejs-linux.conf", _client_config(i))
-    stamp = dict(schema="orbit.lu-native.v1", root=str(root), version=VERSION, build=BUILD,
+    stamp = dict(schema="orbit.lu-native.v1", root=str(root), version=i.version, build=BUILD,
                  config=file_sha256(root/".evejs-linux.conf"), ca=file_sha256(root/"_local/certs/xmpp-ca-cert.pem"))
     (root/RECEIPT).parent.mkdir(mode=0o700, exist_ok=True)
     _write(root/RECEIPT, json.dumps(stamp).encode())

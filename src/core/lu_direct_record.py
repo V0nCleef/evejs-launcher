@@ -12,6 +12,7 @@ import stat
 from .linux_installation import LinuxSetupError
 from .living_universe import CURRENT_MARKERS, inspect_path
 from .lu_archive_review import _object
+from .path_identity import entry_info
 
 INSTALL = "_local/living-universe-direct-deploy/install.json"
 MANAGED = "_local/living-universe-direct-deploy/managed-install.json"
@@ -32,7 +33,7 @@ def _require(ok):
 
 def _read(root, name, limit):
     path = inspect_path(root, name)
-    info = path.lstat()
+    info = entry_info(path)
     _require(info.st_nlink == 1 and 0 < info.st_size <= limit)
     with path.open("rb") as stream:
         _require(os.path.samestat(info, os.fstat(stream.fileno())))
@@ -52,7 +53,7 @@ def entries(root):
 
 def _entries(root):
     from .lu_world_update import read_world_version
-    from .lu_setup_pair import VERSION
+    from .lu_compatibility import supported
     deploy = _read(root, INSTALL, 16 * 1024)
     listing = _read(root, MANAGED, 32 * 1024**2)
     version = read_world_version(root)
@@ -64,7 +65,7 @@ def _entries(root):
              and Path(path).resolve(strict=True) == root
              and isinstance(source, dict) and version.lu and version.bundle > 0
              and version.commit and source.get("candidateCommit") == version.commit == listing.get("sourceCommit")
-             and deploy.get("evejsVersion") == version.evejs == VERSION)
+             and deploy.get("evejsVersion") == version.evejs and supported(version.evejs, version.world_data_level))
     files = listing.get("files")
     _require(type(files) is list and 0 < len(files) <= 100000 and type(listing.get("fileCount")) is int
              and listing["fileCount"] == len(files))
@@ -104,7 +105,7 @@ def verify_files(root, *, hashes=False):
     for name, size, expected in entries(root):
         try:
             path = inspect_path(root, name)
-            info = path.lstat()
+            info = entry_info(path)
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise RecordError(name)
             if size is not None:
@@ -115,7 +116,7 @@ def verify_files(root, *, hashes=False):
                     with path.open("rb") as stream:
                         if not os.path.samestat(info, os.fstat(stream.fileno())) or file_digest(stream, "sha256").hexdigest() != expected:
                             raise RecordError(name)
-                    after = path.lstat()
+                    after = entry_info(path)
                     if not os.path.samestat(info, after) or info.st_mtime_ns != after.st_mtime_ns:
                         raise RecordError(name)
         except (OSError, ValueError) as error:

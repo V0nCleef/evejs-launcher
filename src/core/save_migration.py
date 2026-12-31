@@ -306,12 +306,13 @@ def classic_settings_route(source, destination, version):
 
 
 def transfer_issue(source, destination, version):
-    if version != "261130.2":
+    from .lu_compatibility import EVEJS_VERSIONS
+    if version not in EVEJS_VERSIONS:
         return None
     left, right = _living_world(source), _living_world(destination)
     if left and right:
-        return LU_TRANSFER_UNAVAILABLE
-    return INCOMPATIBLE_EDITIONS if left or right else None
+        return LU_TRANSFER_UNAVAILABLE.replace("261130.2", version)
+    return INCOMPATIBLE_EDITIONS.replace("261130.2", version) if left or right else None
 
 
 def _check_routes(request):

@@ -60,7 +60,7 @@ def package_files(version, commit, *, evejs="261130.2", level=1, bundle=5, serve
         "config/npc.json": j({"n": 1}),
         "config/economy.json": j({"e": 1}),
         "config/xeve.json": j({"miningMissions": {}, "playerCorporations": {}, "livingUniverse": {}}),
-        "config/version.json": j({"v": version}),
+        "config/version.json": j({"evejsVersion": evejs}),
         "evejs.config.x-eve.json": j({lu_sandbox.POPULATION: 10000}),
         "server/src/config/manager.js": b"// manager\n",
         "server/src/_secondary/luMonitor/server.js": server_js,
@@ -179,6 +179,41 @@ class OfflineInstall(Base):
         with self.assertRaisesRegex(ValueError, "independently verified"):
             self.install(archive)
 
+    @unittest.skipUnless(os.name == "nt", "Windows handle fallback")
+    def test_incomplete_windows_path_ids_on_default_and_custom_sandbox(self):
+        from unittest.mock import patch
+        from src.widgets.lu_sandbox_flow import Selection
+
+        class Incomplete:
+            st_ino = 0
+
+            def __init__(self, value):
+                self.value = value
+
+            def __getattr__(self, name):
+                return getattr(self.value, name)
+
+        stat = Path.stat
+
+        def partial(path, **kw):
+            info = stat(path, **kw)
+            return Incomplete(info) if path.is_relative_to(self.work) else info
+
+        archive = build_package(self.pkgs, "261230.1")
+        for backend in ("native", "docker"):
+            for pilots in (10000, 15000):
+                with self.subTest(backend=backend, pilots=pilots):
+                    target = self.target()
+                    changes = lu_sandbox.validate({lu_sandbox.POPULATION: pilots})
+                    selection = Selection(target, "package", backend, None, tuple(changes.items()))
+                    with NoNetwork(), patch.object(Path, "stat", partial):
+                        receipt = pi.install(target, progress=lambda m: None, archive=archive,
+                                             sandbox=selection, trusted_digest=hashlib.sha256(archive.read_bytes()).hexdigest())
+                        self.assertTrue(receipt.package_sha256_verified)
+                        self.assertTrue((target / base.RECEIPT_FILE).is_file())
+                    if pilots != 10000:
+                        self.assertEqual(json.loads((target / lu_sandbox.PROFILE).read_bytes())[lu_sandbox.POPULATION], pilots)
+
     def test_genuine_offline_install(self):
         archive = build_package(self.pkgs, "261230.1")
         receipt, target = self.install(archive)
@@ -292,9 +327,11 @@ class Compatibility(Base):
         ok = {"evejsVersion": "261130.2", "worldDataLevel": 1}
         self.assertIsNone(pi.compatibility_problem(ok))
         for bad, text in (
-                ({"evejsVersion": "261130.3", "worldDataLevel": 1}, "newer than this launcher supports"),
+                ({"evejsVersion": "261130.3", "worldDataLevel": 1}, "different launcher"),
                 ({"evejsVersion": "270101.1", "worldDataLevel": 1}, "newer than this launcher supports"),
-                ({"evejsVersion": "261130.2", "worldDataLevel": 2}, "newer than this launcher supports"),
+                ({"evejsVersion": "261130.2", "worldDataLevel": 2}, "different launcher"),
+                ({"evejsVersion": "261223.2", "worldDataLevel": 1}, "different launcher"),
+                ({"evejsVersion": "261223.2", "worldDataLevel": 3}, "newer than this launcher supports"),
                 ({"evejsVersion": "261125.3", "worldDataLevel": 1}, "older than this launcher supports"),
                 ({"evejsVersion": "261130.2", "worldDataLevel": 0}, "older than this launcher supports"),
                 ({"worldDataLevel": 1}, "different launcher"), ({"evejsVersion": "261130.2"}, "different launcher"),
@@ -306,19 +343,19 @@ class Compatibility(Base):
             self.assertRegex(pi.compatibility_problem(bad) or "ACCEPTED", text, bad)
 
     def test_newer_release_refused_clear_message(self):
-        archive = build_package(self.pkgs, "261230.1", evejs="261201.1")
+        archive = build_package(self.pkgs, "261230.1", evejs="261230.1")
         with self.assertRaisesRegex(ValueError, "newer than this launcher supports.*Update the launcher"):
             self.install(archive)
 
-    def test_release_inside_widened_range_accepted(self):
+    def test_unreviewed_pair_inside_bounds_refused(self):
         archive = build_package(self.pkgs, "261230.1", evejs="261201.1", level=2)
-        saved = pi.SUPPORTED_EVEJS, pi.SUPPORTED_WORLD_LEVELS
-        pi.SUPPORTED_EVEJS, pi.SUPPORTED_WORLD_LEVELS = ("261130.2", "261201.1"), (1, 2)
-        try:
-            receipt, _ = self.install(archive)
-            self.assertTrue(receipt.package_sha256_verified)
-        finally:
-            pi.SUPPORTED_EVEJS, pi.SUPPORTED_WORLD_LEVELS = saved
+        with self.assertRaisesRegex(ValueError, "different launcher"):
+            self.install(archive)
+
+    def test_level_two_release_accepted(self):
+        archive = build_package(self.pkgs, "261230.1", evejs="261223.2", level=2, bundle=36)
+        receipt, _ = self.install(archive)
+        self.assertTrue(receipt.package_sha256_verified)
 
     def test_release_declaring_nothing_refused(self):
         archive = build_package(self.pkgs, "261230.1")
