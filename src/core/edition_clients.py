@@ -98,4 +98,5 @@ def reject_other_edition(cfg, client, lu):
         path = resolve_client_tq_path(settings['client_path'], settings.get('evejs_root',''))
         if path and same_directory(client, path):
             from .lu_setup_hold import LinkLine
-            raise ValueError(LinkLine("luCrossClient"))
+            kind = "Living Universe" if living(settings) else "Classic"
+            raise ValueError(LinkLine("luCrossClient", kind=kind, name=str(row["name"])[:80]))
