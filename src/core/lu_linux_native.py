@@ -279,11 +279,6 @@ def _run(args, directory, env, timeout=1800):
     return run_bounded([str(v) for v in args], cwd=directory, env=env, timeout=timeout, limit=4*1024**2)
 
 
-def _fresh_data(i, donor, env, progress):
-    from .linux_static_data import prepare_world_data
-    prepare_world_data(i, donor, env, progress)
-
-
 def build_lu_market(i, env):
     # Same builder as LU's Dockerfile. It also checks the SQLite writer capability.
     script = """const m=require('./tools/lu-update/marketProgram');
@@ -352,15 +347,18 @@ def _prepare(root, donor, progress):
         env.pop(key, None)
     node = _node(i, env)
     require_client_patches(i)
-    progress("Installing LU server dependencies…")
-    from .linux_static_data import install_node_dependencies
-    install_node_dependencies(i, env)
-    _check_ca(i, donor, env)
-    checked = validate_native_server_config(root, env=env)
-    _require(checked.supported and checked.valid is True, checked.message)
-    progress("Building and verifying the LU Market…")
-    build_lu_market(i, env)
-    _fresh_data(i, donor, env, progress)
+    from .linux_static_data import install_node_dependencies, prepare_world_data
+
+    def prepare_server():
+        progress("Installing LU server dependencies…")
+        install_node_dependencies(i, env)
+        _check_ca(i, donor, env)
+        checked = validate_native_server_config(root, env=env)
+        _require(checked.supported and checked.valid is True, checked.message)
+        progress("Building and verifying the LU Market…")
+        build_lu_market(i, env)
+
+    prepare_world_data(i, donor, env, progress, prepare_server=prepare_server)
     _run([node, "server/src/gameStore/startupSharedStore.js", root/STORE/"gamestore.sqlite"], root, env)
     _run([node, "tools/moon-data/generate-moon-composition-pack.js", "--if-missing",
           "--out", root/STORE/"moon-compositions.json"], root, dict(env, EVEJS_GAMESTORE_DATA_DIR=str(root/STORE/"data")))

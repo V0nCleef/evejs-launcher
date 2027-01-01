@@ -1,20 +1,22 @@
-# EveJS Launcher 2.1.13 verification
+# EveJS Launcher 2.1.14 verification
 
-## What we tested
+We tested fresh Living Universe 1.0.3 installations with EveJS 261223.2 and EVE client build 3724492. Each test used a separate world, settings and writable client copy. All four installations built new game data and started Game and Market.
 
-| Setup | Checks |
+| Setup | Checks that passed |
 | --- | --- |
-| Windows Native | LU 1.0.2 to 1.0.3 migration with the Windows setup and Market build, character selection, settings, chat and gateway |
-| Windows managed Docker | Windows Compose configuration, storage identity, profile recovery, chat and gateway |
-| Linux Native | LU 1.0.2 to 1.0.3 migration with the Linux Market build, character selection, Proton settings, chat and gateway |
-| Linux managed Docker | Linux Compose configuration, storage identity, profile recovery, Proton settings, chat and gateway |
+| Windows Native | Server and Market build, official client configuration, certificate trust, Home startup, LU Monitor market query, clean shutdown and both SQLite integrity checks |
+| Windows managed Docker | Fresh data volume, container health, certificate enrollment and recheck, clean shutdown and verification of the stopped stores |
+| Linux Native | Installer error and retry, separate Proton settings, dependencies and Market build, registration, Home startup, TLS checks and clean shutdown |
+| Linux managed Docker | Fresh data volume, separate Proton settings, container health, loopback ports, read-only client records, shutdown and verification of the stopped stores |
 
-We tested both packages in isolated installations. Each executable opened Classic and Living Universe in both backend modes with the interface running offscreen. We interrupted a local launcher update from 2.1.12, checked recovery and repeated it successfully on each OS. Settings, profiles and the test save survived.
+## Download checks
 
-- **World migration.** The official Native tools moved a disposable world from LU 261223.1 to 261229.3 on each OS. We checked the world ID, data level change, database integrity and settings. The contents of all 20 Market tables matched across the move, covering 927,547 rows. Input copies stayed intact.
-- **Chat.** We reproduced the certificate failure with EVE build 3724492's SSL library on Windows and under GE-Proton 11-11. The tests used two temporary issuers with the same name, a 140-certificate bundle and isolated chat and gateway endpoints. We checked both client bundles after switching worlds and switching back. Certificate verification stayed enabled.
-- **Profiles.** We exercised character selection, shared and individual settings, rollback and recovery with a matching transfer record. The launcher refused mismatched accounts, clients and storage. Multi-account tests used a simulated client start.
-- **Docker.** We installed both official LU packages into disposable folders and validated their Compose configurations with each platform's Compose tool. Both builds used an isolated Linux Docker engine for Node TLS checks and a round trip between two real test volumes. The test containers published no ports.
-- **Setup and updater.** We tested folder choices, one and multiple playthroughs, cancellation, retry and recovery using simulated update operations in the packaged interface. Startup, installer and profile regression runs covered 1,418 distinct cases across the two operating systems.
+We compared the downloader code inside both Linux packages on the same isolated HTTPS fixture. Version 2.1.13 reproduced an unknown issuer error. Version 2.1.14 succeeded with the trusted host CA and with a custom CA. A wrong hostname and an untrusted issuer still failed.
 
-These checks used the actual client TLS library and isolated test services. This release run did not include a full in-game login, live gameplay or a full Docker world migration.
+Linux Native setup retried the full CCP archive from an HTTPS test mirror in the same wizard. Its checksum matched the expected file and a direct download from CCP. Windows and Docker used the verified cached archive. Regression tests also covered the shared Classic download path.
+
+## Scope
+
+Linux ran on Ubuntu under WSL. We did not test CachyOS directly. The fresh installation checks used the launcher source and official setup tools, with Windows Native setup split into server and client phases. Linux Docker logged a slow economy pulse at shutdown, completed its save and passed the stopped-store check. A Windows Docker test cleanup initially stopped on a launcher lock file. The isolated cleanup was verified separately.
+
+The packaged apps passed offscreen Native and Docker startup checks. Local 2.1.13 to 2.1.14 update tests covered interrupted startup, rollback, retry and profile preservation on both operating systems. We did not perform a full in-game login or migrate a played world in this run.

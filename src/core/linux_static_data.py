@@ -6,16 +6,20 @@ in our Linux archive. Only CCP game data can be downloaded by this module.
 """
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 import re
 import shutil
+import ssl
 import stat
 import sys
 import tempfile
+from urllib.error import URLError
 from urllib.request import urlopen
 import zipfile
 
+from ..updater.tls import update_ssl_context
 from .linux_installation import LinuxSetupError, file_sha256, read_json
 from .linux_process import run_bounded
 from .living_universe import inspect_path
@@ -153,7 +157,35 @@ def export_records(root, installation, output, scratch):
                               + detail) from exc
 
 
-def _sde(installation, scratch, env):
+def _download_sde(archive):
+    try:
+        context = update_ssl_context()
+    except OSError as exc:
+        raise LinuxSetupError("Could not load trusted certificates for CCP game data. "
+                              "Check the system CA bundle and SSL_CERT_FILE / SSL_CERT_DIR, then retry.") from exc
+    try:
+        with urlopen(SDE_URL, timeout=90, context=context) as response, archive.open("xb") as out:
+            total = 0
+            while chunk := response.read(1024**2):
+                total += len(chunk)
+                _require(total <= 160 * 1024**2, "Unexpected CCP archive size.")
+                out.write(chunk)
+    except (URLError, ssl.SSLError) as exc:
+        reason = exc.reason if isinstance(exc, URLError) else exc
+        if not (isinstance(reason, ssl.SSLCertVerificationError)
+                or getattr(reason, "reason", None) == "CERTIFICATE_VERIFY_FAILED"):
+            raise
+        overrides = [key for key in ("SSL_CERT_FILE", "SSL_CERT_DIR") if key in os.environ]
+        logging.getLogger(__name__).warning(
+            "CCP game data certificate rejected for developers.eveonline.com (verify_code=%s, CA overrides=%s)",
+            getattr(reason, "verify_code", "unknown"), ",".join(overrides) or "none")
+        hint = " Check " + " and ".join(overrides) + "." if overrides else ""
+        raise LinuxSetupError("Could not verify the HTTPS certificate while downloading CCP game data "
+                              "from developers.eveonline.com. Check your clock, system CA certificates "
+                              "and any HTTPS proxy." + hint + " Then retry setup.") from exc
+
+
+def _sde(installation, scratch):
     root = installation.root
     recipe = inspect_path(root, "tools/DatabaseCreator/CreateDatabase.bat")
     _require(recipe.stat().st_size < 512 * 1024, "Invalid EveJS data settings.")
@@ -166,18 +198,17 @@ def _sde(installation, scratch, env):
         _check_plain(folder)
     if not os.path.lexists(archive):
         archive = scratch / SDE_NAME
-        with urlopen(SDE_URL, timeout=90) as response, archive.open("xb") as out:
-            total = 0
-            while chunk := response.read(1024**2):
-                total += len(chunk)
-                _require(total <= 160 * 1024**2, "Unexpected CCP archive size.")
-                out.write(chunk)
+        _download_sde(archive)
     destination = scratch / "sde"
     _unpack(archive, SDE_DIGEST, destination, 1024**3)
+    return destination
+
+
+def _validate_sde(installation, destination, env):
+    root = installation.root
     validator = inspect_path(root, "tools/DatabaseCreator/validate-sde-directory.js")
     run_bounded([str(installation.node), str(validator), "--stamp", str(destination), SDE_ARCHIVE, BUILD],
                 cwd=root, env=env, timeout=120)
-    return destination
 
 
 def refresh_classic_data(installation, env):
@@ -190,7 +221,8 @@ def refresh_classic_data(installation, env):
     records = root / RECORDS / BUILD
     with tempfile.TemporaryDirectory(dir=local, prefix=".refresh-classic-") as name:
         work = Path(name)
-        sde = _sde(installation, work, env)
+        sde = _sde(installation, work)
+        _validate_sde(installation, sde, env)
         _check_plain(records.parent)
         if not os.path.lexists(records):
             records.parent.mkdir(mode=0o700, exist_ok=True)
@@ -204,7 +236,7 @@ def refresh_classic_data(installation, env):
         run_bounded([*args, "--check"], cwd=root, env=child, timeout=120)
 
 
-def prepare_world_data(installation, donor, env, progress):
+def prepare_world_data(installation, donor, env, progress, *, prepare_server):
     from .lu_docker_records import _linux_export, validate_records, RECORDS
     from .lu_docker import DockerClient
     root = installation.root
@@ -213,10 +245,14 @@ def prepare_world_data(installation, donor, env, progress):
     store = local / "gameStore"
     _require(str(installation.build) == BUILD and not os.path.lexists(store),
              "Select a fresh world and its matching EVE client.")
-    progress("Preparing static data for EVE build " + BUILD + "…")
+    progress("Getting and verifying CCP game data for EVE build " + BUILD + "…")
     with tempfile.TemporaryDirectory(dir=local, prefix=".prepare-") as name:
         work = Path(name)
-        sde = _sde(installation, work, env)
+        # A failed download must leave no npm or Market build outputs blocking a retry.
+        sde = _sde(installation, work)
+        prepare_server()
+        _require(not os.path.lexists(store), "Expected a fresh world. Existing game data was left untouched.")
+        _validate_sde(installation, sde, env)
         if not os.path.lexists(records.parent):
             records.parent.mkdir(mode=0o700)
             progress("Reading EVE client records. A first export through Proton may take a few minutes…")

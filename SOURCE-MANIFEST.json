@@ -1,32 +1,32 @@
 {
   "artifacts": [
     {
-      "bytes": 184276159,
-      "executableSha256": "225e3e78a6f2d75415e9c77d8b0b8e6a1991d4a080eea3d2dd26ad6f6501a0f3",
+      "bytes": 184278513,
+      "executableSha256": "ef57dba3784bbe8eab07b04e100c4a1770d67c3d320761fe7563d48748f9d5a2",
       "file": "EveJS-Launcher-V1.zip",
-      "sha256": "8950222443b774a7a11258e380be2fad7d6bccce472ac83805317752cf341576"
+      "sha256": "3dbb08a6c0150c8a83d1af7dccdc00a5186f7b8ca3c453593714fb6f1e25c294"
     },
     {
-      "bytes": 231915393,
-      "executableSha256": "4ab8a0937799e4fc7d1e60a48a670fdc68af6482ab607cb640002e5009633806",
+      "bytes": 231917271,
+      "executableSha256": "374638650040dd86135069ddeb7a257b2ca99d957e2fe42c6e3267ca55413749",
       "file": "EveJS-Launcher-Linux-x86_64.tar.gz",
-      "sha256": "c8c6028a7322830ae13174a5dbd28207ac30c5bdb8f1dd3bb2e4496af1ce9606"
+      "sha256": "ea7e8a8271136f71717011ef9636fdbdf22fbaa7259bf7c19f359d49d89dd771"
     }
   ],
-  "baseline": "1eab512c311d55063aa9255c4f41b33f167d9443",
+  "baseline": "00860e4afc20bb1d3edfaef0df74dba62bf0617c",
   "files": {
     ".dockerignore": "803d2d2f59e2d9fa773ff80e08650e1b5eba887c2fb1a4761b61d8d62b036d34",
     ".gitattributes": "107e60d1e44b1c73ae66578d85ae0f6b04c0bff1b0408f6bc46c2494dfe8c735",
     ".gitignore": "039726bbd05819d0f7162f065dfe93d0b1e397bce4027503269804f42df9c669",
     "After the Gate.mp3": "c05cee185fad9d9dac87044ad8706c6d0feb29b195dd4f54e8e77ac2e38d0e1a",
     "BUILDING.md": "d8e29e608779f407a49a5492c49fbf8e7e129feaf9b845a6a5566e6d235760a3",
-    "CHANGELOG.md": "162b62317cd74363fe16900c96e21d3496adabcaf092d76ec2e21debcc9e5abc",
+    "CHANGELOG.md": "3a872c78566e7129b1d19e58bcc41f4a63bb81d00af1027ba58919e8ef74df92",
     "EveJS-Launcher/config.json": "52af6b6244c877c70f02552daa01dcf7450612cbe5239c04ab9868179354a64b",
     "LICENSE": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
     "ORBIT-LOCAL.json": "22f0b0d4b07912f48a78c964e1228451ce2f7ba5a4b353c65d6ec6c1642979db",
     "Perihelion.mp3": "7ea664336fabbccdba548dfa752b8c7353a0eb049d62fdb064ad4c8da13c3499",
     "README.md": "4688997b6651eaed0af11253cff9abee28255eb4f058c431fe4daf490a0db8c5",
-    "RELEASE-VALIDATION.md": "757d318b1caf7b0dcd33e59416da9345dfceae6730379f6df6608e50ccbf9bb1",
+    "RELEASE-VALIDATION.md": "b29a5d63a3d27875ed2d1bb7819c68a6efd81debd513e562381336ad62ec73e4",
     "Stills/frames/ab2_t1.png": "363104d2633e64141444680b72ae815e3d50630629c303bf618cfe1e761fa477",
     "Stills/frames/abc2_t1.png": "cbd9cc417aee20a32205141f47bf730a57c110e41c8730566d97f1a474400ca6",
     "Stills/frames/as6.png": "0721569e8cb86639d438be74a7b3f4152c876c2bb5b6ba81bad093a1af8360bc",
@@ -49,7 +49,7 @@
     "Stills/sky/Minmatar.png": "600b8ef6d9f484e1a0e4346d47871ace9cd04d26f757219dbaa6cf4f61d28fa6",
     "THIRD_PARTY_NOTICES.md": "9603c9094295708a0df84e730f0f8eaa8abf8e15a47ffe4a3929e47275be884a",
     "The Long Return.mp3": "d3d0c8a53f1845c6e8ab1e58794b215a4f473ad5fd2fc9c69091f8cab18207e5",
-    "VERSION": "316668df3b6d60701b275922c5d4efbacc9c76a7a87a7edd8e9c9a42bc805678",
+    "VERSION": "5a958d3121cc7a44adb81fd40bd4f836bc5a877fefb42db9f32a7ceb2eebaddb",
     "approach.py": "019ed9373d783cfaf8b921536f36fe437e43ec1649ecf23f8837897dcc8a4809",
     "arrival_banner.py": "13d0dba9cc2e0c79cad20fb1da75d27bd196f7412f2c1f8404b9d3c05ee3c1e6",
     "art/console/arrival.pcm": "5b3aeca50d72f4d7fe1da52485bb210e46ea045dc2dbea66419a98fe626cd028",
@@ -545,7 +545,7 @@
     "src/core/launcher.py": "6a8850eb34e139388b3c1d199fd2be03dcd127a341851516df50a5c04141859b",
     "src/core/legacy_restore.py": "4384061ba512bc5897afa550a65464e7028cdf61fa95d8266f1f2d670249c63e",
     "src/core/linux_cdn.py": "f6bb92227e33e4a516bb7a163625e3111784d9f897e3513c4c8357fae066e950",
-    "src/core/linux_classic_setup.py": "838370b1fb9b2e956dee67d5e80e9c2eb20c9bc56ec35c414851c0f5fb81e82e",
+    "src/core/linux_classic_setup.py": "e93e5e50cccabc8fbf34e5594d8af1c8073545bb006fab62666d31444ddd3310",
     "src/core/linux_classic_update.py": "0e6c15afb38382b63d4ec0efa04389a19ff0686f9330157decdba3a6caf9570c",
     "src/core/linux_client.py": "ce74b41a5a578e834473def69cd8aefd695ea3d2c1d4207869563163d2f429ac",
     "src/core/linux_client_files.py": "247fa732854739865505e731549656113d8ccf610a4f7881542bba14a44adf7a",
@@ -558,7 +558,7 @@
     "src/core/linux_process.py": "6e1f2a75df8d53290f6de8b59701fed2fbb2daac5d895c425525635ab0253045",
     "src/core/linux_profiles.py": "e26501d5ae5d1a53817d161f1ded35e1df7323bc93097ea56660cf2d8bb6900d",
     "src/core/linux_services.py": "01fc7def4285285134e73d315be3f3d2fe44e60a458b51b9e431ac9c779c0e7b",
-    "src/core/linux_static_data.py": "53a387199a6e534498256e239326bfd87afe66790761111dde184bf0c788640a",
+    "src/core/linux_static_data.py": "2bb1822e24ab8ed2e06758806ac9d8c7f6686d330c533d362e7a45958edc6299",
     "src/core/linux_supervisor.py": "1ba9ffc540997651d8f7c1900a65683fa7e13e04513a17ef41e1e4db8eed8efe",
     "src/core/linux_update_check.py": "5c222e5ac880402c19c373521ff29a55e7e95fbaaa9b6852ba7dd72d88d262e9",
     "src/core/living_universe.py": "68228e17566db39146e1c2dff3d2d075b73cbfdf028f0c24fa53c580e3451588",
@@ -588,7 +588,7 @@
     "src/core/lu_install_artifact.py": "a07da133cd9b2cab78b7c4190e2643c1c4846394cef3d7b199e1f60f6038f0ae",
     "src/core/lu_installation.py": "150dd207df59c3bfc2f95721f2a6b73d4eb2ea349d16490fc9485db5ebe8ebc6",
     "src/core/lu_linux_client.py": "f2fd89cac75d410f43ee625357cf96114f07c24c5689287ffe9cc171894e7828",
-    "src/core/lu_linux_native.py": "872a2e733a31198d39419c7b828f6df857316c491ae58a36a1eb813ae0654752",
+    "src/core/lu_linux_native.py": "1e0fc1cf79a3fae9f66992362746e5a46ad84b527b5991667ccb461503f342c2",
     "src/core/lu_native_snapshot.py": "548d2df3a8fd391b455dd481a8c09fed9fb23e377d4430d14aaf9da91bfb13dc",
     "src/core/lu_native_trial.py": "8d5b2604e4216585adec9258f227cf07b14bbbb6458de34d047a754eebb2d3fb",
     "src/core/lu_native_upgrade.py": "e584fefbdf771877fba1cf8e64d9a15b9ab97595ba9f735df5b8213b58ef0554",
@@ -1089,6 +1089,7 @@
     "tests/test_linux_process.py": "b765459b33501a89228354b27315d32dac485f6adedce08a0c4d475cb0593748",
     "tests/test_linux_runtime_handoff.py": "e0b2c40dbe797a97c7ea081477d5108174f9a391a48ec3e7a7cf1ad81d87e62f",
     "tests/test_linux_startup_scripts.py": "25f2ebd7dbeb69ea1f530c39ed8fccebfc05a803eb287f1873575f79d84b6b15",
+    "tests/test_linux_static_data_tls.py": "f7c14d237e81b4ee4a24037bca887b6eca719e3118fd01259ab74b5dc14a21ce",
     "tests/test_linux_supervisor.py": "a568027b4b71ee597601a92bfc846b0ab8e72121b7622d7df65c1827d41fe136",
     "tests/test_linux_tool_capabilities.py": "aeee81989b89973a26ab587fa5b436c324ad590057d38efa4265a359c867b2ed",
     "tests/test_linux_update.py": "82a6b18b04b85861b9c164194b916b09817ec3faf9361718f2a384012f909442",
@@ -1403,6 +1404,6 @@
   },
   "project": "EveJS Launcher",
   "schemaVersion": 2,
-  "sourceFingerprint": "75dab530fced6b010a21ea391156af5513af9478d397c496c1a1191edc996e8c",
-  "version": "2.1.13"
+  "sourceFingerprint": "a2f85af4a5fcfc34c3cbe3c65ca3c7dcf26dc5b1e090e1cb2dae2d49ffeb2d97",
+  "version": "2.1.14"
 }

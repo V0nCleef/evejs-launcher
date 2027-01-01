@@ -2,6 +2,12 @@
 
 ## Changelog
 
+## v2.1.14 · Linux game data downloads
+
+- Fixed a certificate lookup issue when Linux Native setup downloads CCP game data for Living Universe and Classic. The launcher checks the Linux trust store and respects custom certificate settings. It still verifies the server and the downloaded archive.
+- Fresh Native setup now checks the game data before building the server and Market. If certificate verification fails, the message identifies the download and explains what to check before retrying.
+- If an earlier launcher left an incomplete server folder, choose a new empty server folder. Keep your existing playthrough and prepared client.
+
 ## v2.1.13 · Living Universe updates, chat and character settings
 
 - Fixed a chat connection error on `localhost:5222` when two LU worlds share a TQ and their certificates have the same issuer name. Launching a character now puts the selected world's existing certificate first for chat and the gateway. All certificates stay in the client. If the launcher asks, close EVE once and launch again.

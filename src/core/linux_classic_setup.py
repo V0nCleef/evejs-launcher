@@ -123,9 +123,12 @@ def _prepare_native(installation, donor, skip_market, progress):
     for name in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_TARGET_DIR"):
         env.pop(name, None)
     node = _node(installation, env)
-    _build_market(installation, env, progress)
-    _check_ca(installation, donor, env)
-    prepare_world_data(installation, donor, env, progress)
+
+    def prepare_server():
+        _build_market(installation, env, progress)
+        _check_ca(installation, donor, env)
+
+    prepare_world_data(installation, donor, env, progress, prepare_server=prepare_server)
     store = root / "_local/gameStore"
     _run([node, "server/src/gameStore/startupSharedStore.js", store/"gamestore.sqlite"], root, env)
     _run([node, "tools/moon-data/generate-moon-composition-pack.js", "--if-missing",
