@@ -35,10 +35,12 @@ from src.core.lu_inputs import (InstallationInputs, SetupCheck, check_install_in
     require_install_inputs, prepare_development, verify_prepared_install, NATIVE_CLIENT_CONFIG, STATIC_RECEIPT)
 
 
-def label(text):
+def label(text, *, heading=False):
     item = QLabel(text)
     item.setTextFormat(Qt.TextFormat.PlainText)
     item.setWordWrap(True)
+    if heading:
+        item.setProperty("setupHeading", True)
     return item
 
 
@@ -237,7 +239,8 @@ class DestinationPage(QWizardPage):
             if IS_LINUX else "Living Universe includes the EveJS server and market."
         ))
         layout = _scrolling_page_layout(self)
-        layout.addWidget(label("Where should Living Universe come from?"))
+        layout.setSpacing(6)
+        layout.addWidget(label("Where should Living Universe come from?", heading=True))
         self.source_combo = QComboBox(self)
         self.source_combo.setAccessibleName("Living Universe install source")
         self.source_combo.addItem("Latest stable release  ·  Daghie/living-universe", GITHUB_SOURCE)
@@ -270,7 +273,8 @@ class DestinationPage(QWizardPage):
         self.source_combo.currentIndexChanged.connect(self._source_changed)
         self._source_changed()
 
-        layout.addWidget(label("How should the server run?"))
+        layout.addSpacing(10)
+        layout.addWidget(label("How should the server run?", heading=True))
         self.backend_combo = QComboBox(self)
         self.backend_combo.setAccessibleName("How should the server run?")
         if not IS_LINUX:
@@ -286,9 +290,14 @@ class DestinationPage(QWizardPage):
             self.client_picker.addItem(f"Reuse LU client  ·  {choice.title}", choice)
         self.backend_help = label("")
         layout.addWidget(self.backend_help)
-        self.path_edit = self.path_row(layout, "New Living Universe server folder", "", self.browse)
+        layout.addSpacing(10)
+        self.path_edit = self.path_row(
+            layout, "New Living Universe server folder", "", self.browse, heading=True,
+            hint=label("Choose an empty folder for the server, or a parent folder to create EveJS-LU inside it."),
+        )
         self.path_edit.setPlaceholderText("Choose where to install the new server")
-        layout.addWidget(label("Choose an empty folder for the server, or a parent folder to create EveJS-LU inside it."))
+        layout.addSpacing(10)
+        layout.addWidget(label("Living Universe client", heading=True))
         layout.addWidget(label("You supply the EVE client. Classic and Living Universe need separate TQ folders."))
         from PyQt6.QtWidgets import QRadioButton
         self.use_existing = QRadioButton("Use an existing Living Universe TQ")
@@ -303,27 +312,30 @@ class DestinationPage(QWizardPage):
         self.copy_panel, self.reuse = client_copy_panel(for_lu=True, available=bool(owner.copy_sources))
         self.reuse.clicked.connect(self._copy_client)
         layout.addWidget(self.copy_panel)
-        prompt = "EVE game files or prepared Linux client" if IS_LINUX else "Your LU client · select its TQ folder"
-        self.client_edit=self.path_row(layout,prompt,owner.inputs.client_path,
-                                       lambda:self.browse_input(self.client_edit,prompt))
-        if not IS_LINUX:
-            self.client_edit.setPlaceholderText(r"Example: D:\EVE-LU-Client\tq")
+        layout.addSpacing(10)
+        prompt = "EVE client files"
         self.client_help = label("")
-        layout.addWidget(self.client_help)
+        self.client_edit = self.path_row(
+            layout, prompt, owner.inputs.client_path,
+            lambda: self.browse_input(self.client_edit, prompt), heading=True, hint=self.client_help,
+        )
         if IS_LINUX:
             self._linux_fields(layout)
         else:
             self.extracted_panel = QFrame()
             self.extracted_panel.setObjectName("luAdvice")
             box = QVBoxLayout(self.extracted_panel)
-            box.addWidget(label("Fresh EVE files? Choose an empty folder below. We’ll prepare a separate LU client "
-                                "there and share only ResFiles. Keep the original folder in place. "
-                                "Already prepared for EveJS? Leave this field blank."))
-            self.copy_edit = self.path_row(box, "New LU client folder", "", self._browse_copy)
+            self.copy_edit = self.path_row(
+                box, "New LU client folder", "", self._browse_copy, heading=True,
+                hint=label("For fresh EVE files, choose an empty folder for the new copy. "
+                           "Keep the original files in place to share ResFiles. "
+                           "If your TQ is already prepared for EveJS, leave this field blank."),
+            )
             self.copy_edit.setPlaceholderText("Choose where to create the new LU client")
             self.copy_edit.setClearButtonEnabled(True)
             self.copy_edit.textChanged.connect(owner.inputs_changed)
             layout.addWidget(self.extracted_panel)
+        layout.addSpacing(10)
         self.check_button = QPushButton("Check files")
         self.check_button.clicked.connect(owner.start_input_check)
         layout.addWidget(self.check_button)
@@ -352,9 +364,11 @@ class DestinationPage(QWizardPage):
         self.extracted_panel = QFrame()
         self.extracted_panel.setObjectName("luAdvice")
         box = QVBoxLayout(self.extracted_panel)
-        box.addWidget(label("First install? We’ll make a separate LU client and Proton profile. "
-                            "Only the large ResFiles folder is shared. Keep the original game files in place."))
-        self.copy_edit = self.path_row(box, "New LU client folder", "", self._browse_copy)
+        self.copy_edit = self.path_row(
+            box, "New LU client folder", "", self._browse_copy, heading=True,
+            hint=label("Choose an empty folder for the new LU client and Proton profile. "
+                       "Keep the original files in place to share ResFiles."),
+        )
         self.steam_edit = self.path_row(box, "Steam folder", steam,
                                       lambda: self.browse_input(self.steam_edit, "Choose Steam folder"))
         self.proton_edit = self.path_row(box, "Proton executable", proton, self._browse_proton)
@@ -412,20 +426,22 @@ class DestinationPage(QWizardPage):
     def _show_backend_help(self):
         existing = self.use_existing.isChecked()
         if existing:
-            help_text = ("Choose the existing LU server folder, its parent or its prepared client folder. "
-                         "To play that world instead of creating another, choose Use existing LU setup above." if IS_LINUX else
-                         "Browse to your existing LU tq folder, including one used with a dev build.")
-            help_text += " Already copied from Classic? Select that copy and click Check files. Saves and markets stay separate."
+            example = "~/Games/EveJS-LU-Client" if IS_LINUX else r"D:\EVE-LU-Client\tq"
+            help_text = ("Choose the prepared LU client folder, the LU server folder or its parent. "
+                         "To play that world, choose Use existing LU setup on Home." if IS_LINUX else
+                         "Choose your existing LU tq folder. If you copied it from Classic, select the LU copy.")
+            help_text += " Saves and markets stay separate."
         elif IS_LINUX:
-            help_text = ("Choose the extracted EVE folder with tq, ResFiles and index_tranquility.txt, "
-                         "or choose tq itself. No previous server or separate installer is required. "
-                         "A prepared Linux client folder also works.")
-        elif self.backend_combo.currentData() == "docker":
-            help_text = ("Choose the extracted EVE folder containing tq and ResFiles, or a separate prepared TQ. "
-                         "Never select the live game or Classic TQ.")
+            example = "~/Games/EVE-Copy/tq  or  ~/Games/EVE-Copy"
+            help_text = ("Select tq itself or the folder containing tq, ResFiles and index_tranquility.txt. "
+                         "A prepared Linux client also works. No separate installer is required.")
         else:
-            help_text = "Use the button above or browse to your own separate copy. Never select the live game or Classic TQ."
+            example = r"D:\EVE-Copy\tq  or  D:\EVE-Copy"
+            help_text = ("Select tq itself or the folder containing both tq and ResFiles. "
+                         "Use a separate copy. Never select the live game or Classic TQ.")
+        self.client_edit.setPlaceholderText(example)
         set_translatable_text(self.client_help, help_text)
+        self.client_edit.setAccessibleDescription(self.client_help.text())
         if hasattr(self, "reuse"):
             self.copy_panel.setVisible(not existing and (not IS_LINUX or self.reuse.isEnabled()))
         if IS_LINUX:
@@ -455,11 +471,17 @@ class DestinationPage(QWizardPage):
         self._show_backend_help()
         self.owner.inputs_changed()
 
-    def path_row(self, layout, title, initial, callback):
-        layout.addWidget(label(title))
+    def path_row(self, layout, title, initial, callback, *, heading=False, hint=None):
+        caption = label(title, heading=heading)
+        layout.addWidget(caption)
+        if hint is not None:
+            layout.addWidget(hint)
         row=QHBoxLayout()
         edit=QLineEdit(initial)
+        caption.setBuddy(edit)
         edit.setAccessibleName(title)
+        if hint is not None:
+            edit.setAccessibleDescription(hint.text())
         row.addWidget(edit,1)
         browse=QPushButton('Browse')
         browse.clicked.connect(callback)

@@ -64,16 +64,21 @@ def test_shared_storage_rejects_mounts_outside_stock_contract(tmp_path, shared_c
 
 
 def test_shared_storage_refuses_a_link_at_the_stock_source(tmp_path, shared_compose):
+    from src.core.shared_client_settings import _create_junction, _remove_junction
     actual = tmp_path / "unexpected"
     actual.mkdir()
     source = tmp_path / "server/certs"
     source.parent.mkdir()
+    # Create an NTFS junction on Windows without requiring symlink privileges.
+    # The same helper creates a directory symlink on Linux.
+    _create_junction(actual, source)
     try:
-        source.symlink_to(actual, target_is_directory=True)
-    except OSError:
-        pytest.skip("This host cannot create directory symlinks.")
-    with pytest.raises(save_migration.SaveMigrationError, match="cannot use symbolic links"):
-        _compose_layout(shared_compose, shared=True, root=tmp_path)
+        assert (source.is_junction() or source.is_symlink()) and source.resolve() == actual.resolve()
+        with pytest.raises(save_migration.SaveMigrationError, match="cannot use symbolic links"):
+            _compose_layout(shared_compose, shared=True, root=tmp_path)
+    finally:
+        _remove_junction(source)
+    assert actual.is_dir()
 
 
 def _installation(root, version):

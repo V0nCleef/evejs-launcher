@@ -6,7 +6,9 @@ launcher can keep using the old folder and its prepared client.
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -56,13 +58,43 @@ def _inputs(root, settings):
     return inputs
 
 
+def _build_windows_market(target, node, setup_env, stream, cancel):
+    # PowerShell needs explicit roots for database generation. LU maintenance
+    # derives those paths from its own installation and rejects even a matching
+    # EVEJS_DATA_ROOT. Keep the sanitized toolchain, never the setup bindings.
+    env = {k: v for k, v in setup_env.items() if not k.upper().startswith("EVEJS_")}
+    install._cancelled(cancel)
+    _offline()
+    result = subprocess.run(
+        [node, str(inspect_path(target, "tools/lu-update.js")), "build-market", "--json"],
+        cwd=target, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stream,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    stream.write(result.stdout)
+    try:
+        report = json.loads(result.stdout)
+    except (ValueError, RecursionError):
+        report = None
+    if not isinstance(report, dict):
+        report = {}
+    refusals = report.get("refusals", [])
+    if result.returncode == 0 and report.get("ok") is True and refusals == []:
+        return
+    # Keep compiler output and local paths in the log. Surface only a short
+    # diagnostic identifier from the upstream tool in the update dialog.
+    issue = refusals[0] if isinstance(refusals, list) and refusals else None
+    code = issue.get("code") if isinstance(issue, dict) else None
+    if not isinstance(code, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", code):
+        code = f"exit {result.returncode}" if result.returncode else "invalid build report"
+    raise ValueError(f"Market preparation failed ({code}). Your save has not been moved. Check {stream.name}")
+
+
 def _windows_setup(target, inputs, progress, cancel):
     """Run only the official server steps. No client, trust or firewall prompts here."""
     prepare_development(target, inputs, progress=progress, cancel=cancel)
     script = inspect_path(target, install.SETUP_SCRIPT)
     ps = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    env = install.setup_environment(target)
-    env.pop("PSModulePath", None)
+    env = install.windows_setup_environment(target, ps)
     env["EVEJS_DATABASE_CLIENT_ROOT"] = inputs.client_path
     node = shutil.which("node", path=env.get("PATH", ""))
     if not ps.is_file() or not node:
@@ -72,24 +104,21 @@ def _windows_setup(target, inputs, progress, cancel):
     log.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     _identity(log.parent)
     with log.open("xb", buffering=0) as stream:
-        def run(args):
-            install._cancelled(cancel)
-            _offline()
-            return subprocess.run(
-                [str(arg) for arg in args], cwd=target, env=env, stdin=subprocess.DEVNULL,
-                stdout=stream, stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            ).returncode
-
         progress("Preparing the new LU server and rebuilding the game data…")
-        code = run([ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
-                    "-Mode", "native", "-SkipClient", "-SkipMarket", "-Skip", "firewall", "-NonInteractive"])
+        install._cancelled(cancel)
+        _offline()
+        code = subprocess.run(
+            [str(ps), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script),
+             "-Mode", "native", "-SkipClient", "-SkipMarket", "-Skip", "firewall", "-NonInteractive"],
+            cwd=target, env=env, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).returncode
         install.record_setup_exit(target, code)
         if code:
             raise ValueError(f"Native server preparation failed. Check {log}")
         verify_prepared_install(target, inputs)
         progress("Building the Market for this LU release…")
-        if run([node, inspect_path(target, "tools/lu-update.js"), "build-market", "--json"]):
-            raise ValueError(f"Market preparation failed. Check {log}")
+        _build_windows_market(target, node, env, stream, cancel)
 
 
 def _prepare(target, inputs, progress, cancel):

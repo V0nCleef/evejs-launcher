@@ -219,15 +219,20 @@ def require_prefix(installation: LinuxInstallation) -> None:
         raise LinuxSetupError("The selected Proton prefix has no normal Z: drive mapping. Check the selected Proton prefix.")
 
 
+def client_trust_bundles(client: Path) -> tuple[Path, ...]:
+    """The same prepared bundle set must be checked and selected for Proton."""
+    names = ("bin64/cacert.pem", "bin64/packages/certifi/cacert.pem",
+             "bin/cacert.pem", "bin/packages/certifi/cacert.pem")
+    return tuple(client / name for name in names if (client / name).is_file())
+
+
 def require_client_trust(installation: LinuxInstallation) -> None:
     """Verify preparation in place; this stage never rotates a live shared CA."""
     ca = installation.root / "_local/certs/xmpp-ca-cert.pem"
     try:
         expected = ssl.PEM_cert_to_DER_cert(ca.read_text().strip())
         ssl.create_default_context(cafile=str(ca))
-        bundles = [installation.client / relative for relative in (
-            "bin64/cacert.pem", "bin64/packages/certifi/cacert.pem", "bin/cacert.pem", "bin/packages/certifi/cacert.pem")]
-        bundles = [bundle for bundle in bundles if bundle.is_file()]
+        bundles = client_trust_bundles(installation.client)
         if not bundles:
             raise ValueError("no client trust bundles")
         for bundle in bundles:
@@ -394,7 +399,7 @@ def perform_linux_client_launch(request):
             require_backend_tls(installation, request.launch_context.game_port)
     _resolve_client_resource_cache(installation.client, str(installation.cache / "tq"))
     wait_for_client_endpoints(request.launch_context)
-    from .linux_profiles import bind_installation, enroll_profile
+    from .linux_profiles import bind_installation, enroll_profile, transferred_settings
     from .profiles import create_profile, prefill_username
     from .mod_lifecycle_lock import acquire_mod_lifecycle_lock
     from contextlib import ExitStack
@@ -412,17 +417,26 @@ def perform_linux_client_launch(request):
         require_client_patches(installation)
         require_prefix(installation)
         profile_dir = create_profile(request.username, str(installation.client), request.profiles_root, bootstrap_settings=False)
-        enroll_profile(profile_dir, installation, request.username, settings_scope=scope)
+        settings_host, settings_scope, prior = transferred_settings(
+            profile_dir, installation, request.username, scope, request.previous_lu_profile)
+        enroll_profile(profile_dir, settings_host, request.username, settings_scope=settings_scope)
         shared = request.client_settings_mode == 'shared' and request.account_id is not None and request.character_id is not None
         if shared:
+            from .lu_authors import lu_source_registration
             from .shared_settings_profile import prepare_shared_profile_launch
-            shared_settings = prepare_shared_profile_launch(profile_dir / 'tq', request.shared_settings_source,
-                account_id=request.account_id, character_id=request.character_id, evejs_root=request.evejs_root,
-                host=request.launch_context.game_host, target_identity=request.launch_context.target_identity, legacy_folder=request.shared_settings_folder)
+            storage = {}
+            if request.shared_settings_storage_identity and lu_source_registration(request.evejs_root):
+                storage = dict(storage_identity=request.shared_settings_storage_identity,
+                               storage_root=request.shared_settings_storage_root)
+            with bind_installation(settings_host, settings_scope=settings_scope):
+                shared_settings = prepare_shared_profile_launch(profile_dir / 'tq', request.shared_settings_source,
+                    account_id=request.account_id, character_id=request.character_id, evejs_root=request.evejs_root,
+                    host=request.launch_context.game_host, target_identity=request.launch_context.target_identity,
+                    legacy_folder=request.shared_settings_folder, previous=prior, **storage)
             settings, option = shared_settings.folder, shared_settings.argument
             prefill_username(request.username, settings_dir=settings, update_username=True)
         else:
-            settings, option = prepare_account_settings(installation, request.username, scope)
+            settings, option = prepare_account_settings(settings_host, request.username, settings_scope)
         configure_profile_game_endpoint(request.username, installation.client, host=request.launch_context.game_host,
                                         port=request.launch_context.game_port, settings_dir=settings, write_preferences=not shared)
         env = proton_environment(installation, build_env(str(installation.root), request.launch_context.proxy_url))
@@ -475,6 +489,10 @@ def perform_linux_client_launch(request):
             )
             wait_for_client_endpoints(request.launch_context)
             check_backend()
+            if installation.build == 3724492:
+                from .lu_client_trust import prefer_lu_client_ca
+                prefer_lu_client_ca(Path(request.evejs_root).resolve(strict=True), installation.client, proton=True,
+                                    donor=installation.root if docker else None)
             alias.symlink_to(settings.resolve(strict=True), target_is_directory=True)
             alias_created = True
             raw = subprocess.Popen([str(installation.proton), "run", str(exe), *arguments],

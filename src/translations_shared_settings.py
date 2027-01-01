@@ -1,6 +1,62 @@
 """Shared-client-settings controls and launch diagnostics in every UI language."""
 LANGUAGES = ("zh_CN", "ja", "ko", "fr", "de", "nl", "ru")
 _ROWS = {
+    "Open Settings > Client, select the shared character again and save.": (
+        "打开“设置 > 客户端”，重新选择共享配置所用的角色并保存。",
+        "「設定 > クライアント」で共有プロファイルに使うキャラクターを選び直し、保存してください。",
+        "설정 > 클라이언트에서 공유 프로필에 사용할 캐릭터를 다시 선택하고 저장하세요.",
+        "Dans Paramètres > Client, resélectionnez le personnage du profil partagé et enregistrez.",
+        "Wähle unter Einstellungen > Client den Charakter für das gemeinsame Profil erneut aus und speichere die Auswahl.",
+        "Kies bij Instellingen > Client opnieuw het personage voor het gedeelde profiel en sla je keuze op.",
+        "В разделе «Настройки > Клиент» заново выберите персонажа для общего профиля и сохраните настройки.",
+    ),
+    "Close all EVE clients once to switch this TQ's chat certificate, then launch again.": (
+        "请先关闭所有 EVE 客户端以切换此 TQ 的聊天证书，然后重新启动游戏。",
+        "この TQ のチャット証明書を切り替えるため、すべての EVE クライアントを一度終了してから再起動してください。",
+        "이 TQ의 채팅 인증서를 전환하려면 모든 EVE 클라이언트를 닫은 후 다시 실행하세요.",
+        "Fermez tous les clients EVE pour changer le certificat de discussion de ce TQ, puis relancez le jeu.",
+        "Schließe alle EVE-Clients, damit das Chat-Zertifikat für diesen TQ-Ordner gewechselt werden kann. Starte dann das Spiel erneut.",
+        "Sluit alle EVE-clients om het chatcertificaat voor deze TQ-map te wisselen. Start daarna het spel opnieuw.",
+        "Закройте все клиенты EVE, чтобы сменить сертификат чата для этой папки TQ. Затем снова запустите игру.",
+    ),
+    ("Could not verify this world's chat certificate in the selected TQ. "
+     "Close EVE and check the client prepared for this Living Universe installation."): (
+        "无法在所选 TQ 中验证此世界的聊天证书。请关闭 EVE，检查是否选中了为此 Living Universe 安装准备的客户端。",
+        "選択した TQ でこのワールドのチャット証明書を確認できませんでした。EVE を終了し、この Living Universe 環境用に準備したクライアントを確認してください。",
+        "선택한 TQ에서 이 월드의 채팅 인증서를 확인할 수 없습니다. EVE를 닫고 이 Living Universe 설치용으로 준비한 클라이언트를 확인하세요.",
+        "Impossible de vérifier le certificat de discussion de ce monde dans le TQ sélectionné. Fermez EVE et vérifiez le client préparé pour cette installation de Living Universe.",
+        "Das Chat-Zertifikat dieser Welt konnte im gewählten TQ-Ordner nicht geprüft werden. Schließe EVE und prüfe den für diese Living Universe-Installation vorbereiteten Client.",
+        "Het chatcertificaat van deze wereld kon niet worden gecontroleerd in de gekozen TQ-map. Sluit EVE en controleer de client die voor deze Living Universe-installatie is voorbereid.",
+        "Не удалось проверить сертификат чата этого мира в выбранной папке TQ. Закройте EVE и проверьте клиент, подготовленный для этой установки Living Universe.",
+    ),
+    ("Could not switch the chat certificate. Close EVE and check that the "
+     "selected TQ is writable, then launch again."): (
+        "无法切换聊天证书。请关闭 EVE，确认所选 TQ 文件夹可写，然后重新启动游戏。",
+        "チャット証明書を切り替えられませんでした。EVE を終了し、選択した TQ フォルダーに書き込めることを確認してから再起動してください。",
+        "채팅 인증서를 전환하지 못했습니다. EVE를 닫고 선택한 TQ 폴더에 쓰기 권한이 있는지 확인한 후 다시 실행하세요.",
+        "Impossible de changer le certificat de discussion. Fermez EVE, vérifiez que le dossier TQ sélectionné est accessible en écriture et relancez le jeu.",
+        "Das Chat-Zertifikat konnte nicht gewechselt werden. Schließe EVE, prüfe die Schreibrechte für den gewählten TQ-Ordner und starte das Spiel erneut.",
+        "Het chatcertificaat kon niet worden gewisseld. Sluit EVE, controleer of je in de gekozen TQ-map kunt schrijven en start het spel opnieuw.",
+        "Не удалось сменить сертификат чата. Закройте EVE, проверьте права на запись в выбранную папку TQ и снова запустите игру.",
+    ),
+    "The Docker world and Proton setup use different client certificates.": (
+        "Docker 世界和 Proton 环境使用了不同的客户端证书。",
+        "Docker のワールドと Proton 環境で異なるクライアント証明書が使われています。",
+        "Docker 월드와 Proton 환경에서 서로 다른 클라이언트 인증서를 사용하고 있습니다.",
+        "Le monde Docker et la configuration Proton utilisent des certificats client différents.",
+        "Die Docker-Welt und die Proton-Einrichtung verwenden unterschiedliche Client-Zertifikate.",
+        "De Docker-wereld en de Proton-installatie gebruiken verschillende clientcertificaten.",
+        "Мир Docker и среда Proton используют разные сертификаты клиента.",
+    ),
+    "The previous LU profile belongs to a different Proton client or prefix.": (
+        "之前的 LU 配置属于另一个 Proton 客户端或前缀。",
+        "以前の LU プロファイルは別の Proton クライアントまたはプレフィックスに属しています。",
+        "이전 LU 프로필은 다른 Proton 클라이언트 또는 접두 경로에 연결되어 있습니다.",
+        "Le profil LU précédent est associé à un autre client ou préfixe Proton.",
+        "Das vorherige LU-Profil gehört zu einem anderen Proton-Client oder Proton-Präfix.",
+        "Het vorige LU-profiel hoort bij een andere Proton-client of een ander Proton-prefix.",
+        "Предыдущий профиль LU относится к другому клиенту или префиксу Proton.",
+    ),
     "For anti-aliasing, set Shader Quality to High in EVE first. Lower shader settings turn anti-aliasing off on restart.": (
         "要使用抗锯齿，请先在 EVE 中将着色器质量设为高。较低的设置会在重启后关闭抗锯齿。",
         "アンチエイリアスを使うには、先に EVE のシェーダー品質を「高」に設定してください。それより低い場合は再起動時に無効になります。",

@@ -48,6 +48,127 @@ def pair(tmp_path, monkeypatch):
     return world(tmp_path / "Old LU"), world(tmp_path / "New LU", 2)
 
 
+@pytest.fixture
+def windows_setup(tmp_path, monkeypatch):
+    """Keep the real environment handoff, even when running this test on Linux."""
+    root = tmp_path / "New LU"
+    ps = put(tmp_path, "System32/WindowsPowerShell/v1.0/powershell.exe")
+    node = put(tmp_path, "node.exe")
+    setup = put(root, native.install.SETUP_SCRIPT)
+    tool = put(root, "tools/lu-update.js")
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    for key in ("EVEJS_GAMESTORE_DATA_DIR", "EVEJS_DATA_ROOT", "EVEJS_REPO_ROOT",
+                "EVEJS_DATABASE_CLIENT_ROOT", "NODE_OPTIONS", "NODE_PATH"):
+        monkeypatch.setenv(key, "unrelated")
+    monkeypatch.setenv("CARGO_HOME", str(tmp_path / "cargo"))
+    monkeypatch.setattr(native.shutil, "which", lambda name, path: str(node))
+    monkeypatch.setattr(native.install, "setup_busy_ports", lambda: ())
+    monkeypatch.setattr(native, "prepare_development", Mock())
+    monkeypatch.setattr(native, "verify_prepared_install", Mock())
+    monkeypatch.setattr(native.install, "record_setup_exit", Mock())
+    inputs = SimpleNamespace(client_path=str(tmp_path / "LU Client" / "tq"))
+    calls = []
+
+    def invoke(code=0, report=b'{"ok":true,"refusals":[]}', *, on_progress=lambda _: None, cancel=None):
+        def run(args, **kw):
+            assert kw["cwd"] == root
+            calls.append(kw["env"].copy())
+            if args[0] == str(ps):
+                assert str(setup) in args and "-SkipClient" in args and "-SkipMarket" in args
+                return SimpleNamespace(returncode=0)
+            assert args == [str(node), str(tool), "build-market", "--json"]
+            return SimpleNamespace(returncode=code, stdout=report)
+        monkeypatch.setattr(native.subprocess, "run", run)
+        native._windows_setup(root, inputs, on_progress, cancel or Event())
+
+    return root, inputs, calls, invoke
+
+
+def test_windows_setup_keeps_install_paths_out_of_market_maintenance(windows_setup):
+    root, inputs, calls, invoke = windows_setup
+    invoke()
+    setup, market = calls
+    assert setup["EVEJS_DATA_ROOT"] == str(root / "_local")
+    assert setup["EVEJS_REPO_ROOT"] == str(root)
+    assert setup["EVEJS_DATABASE_CLIENT_ROOT"] == inputs.client_path
+    assert "EVEJS_GAMESTORE_DATA_DIR" not in setup
+    assert not any(key.upper().startswith("EVEJS_") for key in market)
+    assert not ({"NODE_PATH", "NODE_OPTIONS"} & (setup.keys() | market.keys()))
+    assert market["CARGO_HOME"] == setup["CARGO_HOME"] == os.environ["CARGO_HOME"]
+    assert os.environ["EVEJS_DATA_ROOT"] == "unrelated"
+    native.install.record_setup_exit.assert_called_once_with(root, 0)
+
+
+@pytest.mark.parametrize("key", ["PSModulePath", "PSMODULEPATH", "psmodulepath"])
+def test_windows_setup_uses_its_own_powershell_modules(windows_setup, monkeypatch, key):
+    root, _, calls, invoke = windows_setup
+    monkeypatch.setenv(key, "PowerShell 7 modules")
+    invoke()
+    setup, market = calls
+    expected = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/Modules"
+    for env in (setup, market):
+        assert [(k, v) for k, v in env.items() if k.upper() == "PSMODULEPATH"] == [
+            ("PSModulePath", str(expected))
+        ]
+    assert os.environ[key] == "PowerShell 7 modules"
+    assert setup["EVEJS_DATA_ROOT"] == str(root / "_local")
+    assert not any(k.upper().startswith("EVEJS_") for k in market)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Requires Windows PowerShell 5.1")
+def test_windows_lu_setup_can_hash_files_from_an_incompatible_parent(tmp_path, monkeypatch):
+    import hashlib
+    import subprocess
+
+    ps = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    monkeypatch.setenv("PSMODULEPATH", str(tmp_path / "unrelated modules"))
+    sample = put(tmp_path, "package-lock.json", b"test setup hash")
+    result = subprocess.run(
+        [str(ps), "-NoProfile", "-NonInteractive", "-Command",
+         "$ErrorActionPreference='Stop'; (Get-FileHash -LiteralPath 'package-lock.json' -Algorithm SHA256).Hash"],
+        cwd=tmp_path, env=native.install.windows_setup_environment(tmp_path, ps),
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=True,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    assert result.stdout.decode("ascii").strip().lower() == hashlib.sha256(sample.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("interrupt", ["cancel", "service"])
+def test_windows_rechecks_before_market_after_lengthy_setup(windows_setup, monkeypatch, interrupt):
+    root, _, calls, invoke = windows_setup
+    cancel = Event()
+
+    def after_setup(_):
+        if calls:
+            if interrupt == "cancel":
+                cancel.set()
+            else:
+                monkeypatch.setattr(native.install, "setup_busy_ports", lambda: (26000,))
+
+    with pytest.raises(native.install.InstallCancelled if interrupt == "cancel" else ValueError):
+        invoke(on_progress=after_setup, cancel=cancel)
+    assert len(calls) == 1
+    native.install.record_setup_exit.assert_called_once_with(root, 0)
+
+
+@pytest.mark.parametrize(("exit_code", "report", "message"), [
+    (2, b'{"ok":false,"refusals":[{"code":"DATA_ROOT_OVERRIDE","details":"private"}]}', "DATA_ROOT_OVERRIDE"),
+    (1, b'{"ok":true}', "exit 1"),
+    (0, b'{"ok":false,"refusals":[{"code":"LU_MARKET_BUILD_FAILED"}]}', "LU_MARKET_BUILD_FAILED"),
+    (0, b'{"ok":true,"refusals":[{"code":"RUN_UNFINISHED"}]}', "RUN_UNFINISHED"),
+    (2, b'{"ok":false,"refusals":[{"code":"private path"}]}', "exit 2"),
+    (0, b'{"ok":"true","refusals":[]}', "invalid build report"),
+    (0, b"not a report", "Market preparation failed"),
+])
+def test_windows_market_build_requires_positive_confirmation(windows_setup, exit_code, report, message):
+    root, _, _, invoke = windows_setup
+    with pytest.raises(ValueError, match=message) as error:
+        invoke(exit_code, report)
+    log = root / "_local/lu-launcher-setup/latest.log"
+    assert report in log.read_bytes()
+    assert str(log) in str(error.value) and "private" not in str(error.value)
+
+
 def test_native_space_includes_copy_and_vendor_move_before_writing(pair, monkeypatch):
     old, new = pair
     gib = 1024**3
@@ -344,7 +465,15 @@ def test_real_native_move(tmp_path_factory, monkeypatch):
                 run(root, node, "-e", "require('./tools/lu-update/worldUpgrade.js').initializeFreshWorld("
                     "{dbPath:process.argv[1],codeRoot:process.cwd()})", root / snapshot.GAME)
         if not old:
-            run(root, node, "tools/lu-update.js", "build-market", "--json")
+            if native.IS_WINDOWS:
+                # Exercise the production setup-to-maintenance boundary. A
+                # direct, clean-shell invocation hid the 2.1.12 regression.
+                setup_env = native.install.setup_environment(root)
+                setup_env["EVEJS_DATABASE_CLIENT_ROOT"] = str(tmp_path / "client" / "tq")
+                with (root / "_local/market-check.log").open("xb") as stream:
+                    native._build_windows_market(root, node, setup_env, stream, Event())
+            else:
+                run(root, node, "tools/lu-update.js", "build-market", "--json")
         if native.IS_LINUX:
             import shlex
             (root / ".evejs-linux.conf").write_text(

@@ -11,7 +11,19 @@ from src.core.shared_client_settings import SharedSettingsError
 
 
 @pytest.fixture
-def world(tmp_path, monkeypatch):
+def bound_prefix(tmp_path):
+    from src.core.host import IS_LINUX
+    if IS_LINUX:
+        from test_linux_installation import prepare_linux_installation
+        from src.core.linux_profiles import bind_installation
+        with bind_installation(prepare_linux_installation(tmp_path, tmp_path / "server")):
+            yield
+    else:
+        yield
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch, bound_prefix):
     root = tmp_path.resolve() / "launcher" / "Profiles"
     current = root / "account-b" / "tq"
     current.mkdir(parents=True)
@@ -191,6 +203,10 @@ def test_actual_launch_preparation_keeps_two_distinct_auto_login_targets(world, 
     from src.core.launcher import ClientLaunchContext
     from src.workers.client_launch_worker import ClientLaunchRequest
 
+    # This fixture captures the Windows launch_client call. The Proton path
+    # prepares its own settings and is covered in test_lu_profile_continuity.
+    from src.core.host import IS_LINUX
+    launch = application._prepare_and_spawn_client if IS_LINUX else application._perform_client_launch
     current, source, _, folder = world
     current.rmdir()  # Launch preparation must create its own actual client junction.
     client = current.parent.parent.parent / "Copied client" / "tq"
@@ -210,7 +226,7 @@ def test_actual_launch_preparation_keeps_two_distinct_auto_login_targets(world, 
             shared_settings_source=source,
             shared_settings_storage_identity='installation-groups:' + 'a' * 64 if scoped else None,
             shared_settings_storage_root=current.parent.parent.parent / 'SharedProfiles' if scoped else None)
-        application._perform_client_launch(request)
+        launch(request)
         monkeypatch.setattr("src.core.overview_patch.is_eve_client_running", lambda: True)
     assert [(item["auto_login"].username, item["auto_login"].character_id) for item in captured] == [
         ("account-a", 90000001), ("account-b", 90000002)]

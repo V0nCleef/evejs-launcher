@@ -1,4 +1,4 @@
-"""Actual Windows junctions and immutable per-client login with shared settings."""
+"""Independent Windows and Proton clients sharing settings without sharing login."""
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -7,14 +7,15 @@ import pytest
 
 from src import config
 from src.core import profiles, shared_client_settings as shared
+from src.core.host import IS_LINUX
 from src.core.client_autologin import AutoLoginLaunch, AutoLoginCapability
 from src.workers.client_launch_worker import ClientLaunchRequest
 from src.core.launcher import ClientLaunchContext
 
 
 @pytest.fixture
-def world(tmp_path, monkeypatch):
-    base = tmp_path.resolve()
+def world(tmp_path_factory, monkeypatch):
+    base = tmp_path_factory.mktemp("clients").resolve()
     profiles_root = base / "profiles"
     profiles_root.mkdir()
     local = base / "localappdata"
@@ -29,9 +30,26 @@ def world(tmp_path, monkeypatch):
 
 def account(root, name):
     tq = root / name / "tq"
+    if IS_LINUX:
+        # This helper tests independent client copies. Each distinct client
+        # has a prepared prefix. Concurrent pilots on a single prefix use the
+        # session-specific route in shared_settings_profile.
+        from test_linux_installation import prepare_linux_installation
+        from src.core.linux_profiles import enroll_profile, installation_for_profile
+        base = root.parent / name
+        installation = prepare_linux_installation(base, base / "server")
+        tq.parent.mkdir()
+        tq.symlink_to(installation.client, target_is_directory=True)
+        enroll_profile(tq.parent, installation, name)
+        assert installation_for_profile(tq) == installation
+        return tq
     tq.mkdir(parents=True)
     (tq / "start.ini").write_text("[main]\nserver=127.0.0.1\nport=26000\n")
     return tq
+
+
+def directory_link(path):
+    return path.is_symlink() and path.is_dir() if IS_LINUX else path.is_junction()
 
 
 def test_automatic_folder_is_created_on_demand_and_shared_by_accounts(world):
@@ -68,7 +86,7 @@ def test_managed_folder_never_adopts_a_redirected_directory(world):
     shared._create_junction(target, path)
     with pytest.raises(shared.SharedSettingsError, match="automatic shared settings folder is unavailable"):
         shared.resolve_shared_settings_folder(profiles_root=root, create=True)
-    assert path.is_junction() and path.resolve() == target
+    assert directory_link(path) and path.resolve() == target
 
 
 def test_two_accounts_share_settings_without_changing_original_folders(world):
@@ -86,7 +104,7 @@ def test_two_accounts_share_settings_without_changing_original_folders(world):
         aliases.append(result.alias)
         assert result.folder == folder
         assert result.argument == "/settingsprofile=EveJSLauncherShared"
-        assert result.alias.is_junction()
+        assert directory_link(result.alias)
         assert (original / "prefs.ini").read_text() == "original=keep\n"
     (aliases[0] / "core_char_21.dat").write_bytes(b"character-a")
     (aliases[1] / "core_char_22.dat").write_bytes(b"character-b")
@@ -103,7 +121,7 @@ def test_stable_shared_link_can_be_reused_while_other_clients_run(world, monkeyp
     monkeypatch.setattr("src.core.overview_patch.is_eve_client_running", lambda: True)
     assert shared.prepare_shared_settings(first, folder) == result
     second = account(root, "account-b")
-    assert shared.prepare_shared_settings(second, folder).alias.is_junction()
+    assert directory_link(shared.prepare_shared_settings(second, folder).alias)
     other = folder.parent / "Other shared settings"
     other.mkdir()
     with pytest.raises(shared.SharedSettingsError, match="Close EVE"):
@@ -134,7 +152,8 @@ def test_switching_shared_folder_allows_six_existing_accounts_to_launch(world, m
     first = shared.prepare_shared_settings(accounts[0], selected_folder)
     monkeypatch.setattr("src.core.overview_patch.is_eve_client_running", lambda: True)
     results = [first] + [shared.prepare_shared_settings(tq, selected_folder) for tq in accounts[1:]]
-    assert all(result.alias.is_junction() and result.alias.resolve() == target for result in results)
+    assert len({result.alias for result in results}) == len(accounts)
+    assert all(directory_link(result.alias) and result.alias.resolve() == target for result in results)
     assert all(path.read_bytes() == content for path, content in original_files.items())
 
 
@@ -154,7 +173,12 @@ def test_folder_switch_preserves_unowned_profiles_and_other_endpoints(world):
     root, _, old = world
     first, other_host, unowned = [account(root, name) for name in ("account-a", "other-host", "unowned")]
     shared.prepare_shared_settings(first, old)
-    other = shared.prepare_shared_settings(other_host, old, host="127.0.0.2")
+    if IS_LINUX:
+        from src.core.linux_installation import LinuxSetupError
+        with pytest.raises(LinuxSetupError, match="loopback"):
+            shared.prepare_shared_settings(other_host, old, host="127.0.0.2")
+    else:
+        other = shared.prepare_shared_settings(other_host, old, host="127.0.0.2")
     unowned_alias, _ = shared.shared_settings_alias(unowned)
     unowned_alias.mkdir(parents=True)
     unowned_file = unowned_alias / "core_char_90000003.dat"
@@ -162,9 +186,12 @@ def test_folder_switch_preserves_unowned_profiles_and_other_endpoints(world):
     selected = root.parent / "Selected shared settings"
     selected.mkdir()
     shared.prepare_shared_settings(first, selected)
-    assert other.alias.resolve() == old
+    if IS_LINUX:
+        assert not list(other_host.parent.glob("shared-settings-binding-*.json"))
+    else:
+        assert other.alias.resolve() == old
     assert unowned_file.read_bytes() == b"leave-alone"
-    assert not unowned_alias.is_junction()
+    assert not directory_link(unowned_alias)
 
 
 def test_folder_switch_never_adopts_a_tampered_peer_binding(world):
@@ -302,10 +329,11 @@ def test_shared_routing_keeps_existing_preferences_and_uses_exact_client_key(wor
     tq = account(root, "user@email.example")
     (folder / "prefs.ini").write_text("server=Tranquility\nport=26000\n")
     before = (folder / "prefs.ini").read_bytes()
-    result = shared.prepare_shared_settings(tq, folder, host="127.0.0.2")
+    host = "127.0.0.1" if IS_LINUX else "127.0.0.2"
+    result = shared.prepare_shared_settings(tq, folder, host=host)
     assert "user@email.example" in result.alias.parent.name
-    assert result.alias.parent.name.endswith("_127.0.0.2")
-    profiles.configure_profile_game_endpoint("user@email.example", tq, host="127.0.0.2", port=39700,
+    assert result.alias.parent.name.endswith("_" + host)
+    profiles.configure_profile_game_endpoint("user@email.example", tq, host=host, port=39700,
         settings_dir=folder, write_preferences=False)
     assert (folder / "prefs.ini").read_bytes() == before
     assert "port=39700" in (tq / "start.ini").read_text()

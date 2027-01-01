@@ -161,18 +161,24 @@ def finish_record(directory: Path, record: DockerUpdateRecord, state: str):
     sync_directory(directory)
 
 
-def activation_finished(directory: Path, profile_id: str, candidate: Path, transaction_id: str) -> bool:
+def activated_record(directory: Path, profile_id: str, candidate: Path, transaction_id: str) -> DockerUpdateRecord | None:
     if not isinstance(transaction_id, str) or not _TRANSACTION.fullmatch(transaction_id):
         raise ValueError("Invalid Docker update transaction.")
     path = directory / "receipts" / (transaction_id + ".json")
     _check_plain(path.parent)
     _check_plain(path)
     if not path.exists():
-        return False
+        return None
     record = _read_record(path, {"activated", "retained"})
-    return (record.state == "activated" and record.profile_id == profile_id
+    if (record.state == "activated" and record.profile_id == profile_id
             and record.transaction_id == transaction_id
-            and canonical_key(candidate) == canonical_key(record.candidate_root))
+            and canonical_key(candidate) == canonical_key(record.candidate_root)):
+        return record
+    return None
+
+
+def activation_finished(directory: Path, profile_id: str, candidate: Path, transaction_id: str) -> bool:
+    return activated_record(directory, profile_id, candidate, transaction_id) is not None
 
 
 def write_candidate_stamp(record: DockerUpdateRecord):

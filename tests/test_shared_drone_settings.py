@@ -92,6 +92,17 @@ def world(tmp_path_factory, monkeypatch):
     # EVE flattens the profile path into one directory name. Do not spend
     # the 255-character component limit on pytest's long scenario name.
     tmp_path = tmp_path_factory.mktemp("d")
+    from src.core.host import IS_LINUX
+    if IS_LINUX:
+        from test_linux_installation import prepare_linux_installation
+        from src.core.linux_profiles import bind_installation
+        with bind_installation(prepare_linux_installation(tmp_path, tmp_path / "server")):
+            yield _drone_world(tmp_path, monkeypatch)
+    else:
+        yield _drone_world(tmp_path, monkeypatch)
+
+
+def _drone_world(tmp_path, monkeypatch):
     current = tmp_path / 'launcher/Profiles/anna/tq'
     current.mkdir(parents=True)
     local = tmp_path / 'local'

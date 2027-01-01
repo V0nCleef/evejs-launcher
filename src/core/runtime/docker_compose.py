@@ -786,7 +786,12 @@ def _game_store_identity(payload, services):
         source = os.path.normcase(str(Path(mount.source).resolve(strict=False)))
     else:
         return None
-    material = json.dumps([mount.type, source, suffix], separators=(",", ":")).encode()
+    return game_store_identity(mount.type, source, suffix)
+
+
+def game_store_identity(mount_type: str, source: str, suffix: str) -> str:
+    """Derive the same storage key for observed mounts and verified LU predecessors."""
+    material = json.dumps([mount_type, source, suffix], separators=(",", ":")).encode()
     return "docker-game-store:" + hashlib.sha256(material).hexdigest()
 
 

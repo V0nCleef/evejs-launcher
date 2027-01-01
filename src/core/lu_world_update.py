@@ -546,10 +546,20 @@ class LUWorldUpdater:
             status = replace(status, archive_required=ticket.needs_archive)
         return status
 
-    def confirm(self, expected_backup=None):
-        if expected_backup is not None:
+    def confirm(self, expected_backup=None, *, after_trial=False):
+        if expected_backup is not None or after_trial:
             status = self.status()
-            if not status.can_confirm or status.pending_backup != expected_backup:
+            if after_trial:
+                # The verification boot may already have confirmed the move.
+                # Check once, here, immediately before the vendor's locked
+                # confirmation. Reading status re-audits the whole NPC roster.
+                if status.unfinished or status.pending_backup not in (None, expected_backup):
+                    raise ValueError("The update changed during verification. Check recovery before continuing.")
+                if status.pending_backup is None:
+                    return None
+                if not status.can_confirm:
+                    raise ValueError(status.startup_message or "The first start has not been verified. Backup kept.")
+            elif not status.can_confirm or status.pending_backup != expected_backup:
                 raise ValueError("The LU first-start verdict changed. Review the current status before confirming.")
         # The installed tool owns the run lock and verifies the durable startup
         # evidence again before it releases the pre-update backup.

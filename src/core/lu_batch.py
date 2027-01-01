@@ -102,6 +102,8 @@ def _entry(settings, identity):
 
 
 def _persist(expected, identity, change, *, undo=False):
+    from .lu_shared_settings import shared_source_move
+
     original = _disk(expected)
     data = deepcopy(original)
     target = _entry(data, identity)
@@ -122,6 +124,7 @@ def _persist(expected, identity, change, *, undo=False):
             history[identity] = dict(current=str(root), current_id=list(_identity(root)),
                                      previous_id=list(_identity(old)), version=read_world_version(old).lu,
                                      restore={k: target[k] for k in _NATIVE_FIELDS if k in target})
+    target.update(shared_source_move(target, old, root))
     target.update(change)
     _check_boundaries(identity, target, data["installation_profiles"])
     updated = ensure_profiles(data)

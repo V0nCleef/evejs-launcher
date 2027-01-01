@@ -582,6 +582,8 @@ def launch_client(
                 pre_spawn_check()
             if stock_client:
                 check_stock_offline_backend(root, stock_proxy_port)
+                from .lu_client_trust import prefer_lu_client_ca
+                prefer_lu_client_ca(root, certificate_client_path)
             process = launch_eve_client(exe, env, exe.parent, arguments=arguments)
         except Exception as exc:
             start_client_notifications(public_mods, backend=backend, error_type=type(exc).__name__)

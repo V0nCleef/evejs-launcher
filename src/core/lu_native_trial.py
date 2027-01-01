@@ -105,14 +105,9 @@ def verify(root, settings, progress):
 
 
 def _confirm(tool, expected, progress):
-    status = tool.status()
-    if status.unfinished or status.pending_backup != expected and status.pending_backup is not None:
-        raise ValueError("The update changed during verification. Check recovery before continuing.")
-    if status.pending_backup:
-        if not status.can_confirm:
-            raise ValueError(status.startup_message or "The first start has not been verified. Backup kept.")
-        progress("Confirming the verified first start…")
-        tool.confirm(expected)
+    progress("Checking the saved world and confirming the first start. Large NPC populations can take a few minutes…")
+    if tool.confirm(expected, after_trial=True) is not None:
+        progress("Checking the final update status before returning to the launcher…")
         after = tool.status()
         if after.unfinished or after.pending_backup:
             raise ValueError("LU has not finished first-start confirmation. Open recovery to retry.")

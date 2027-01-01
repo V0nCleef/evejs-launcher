@@ -25,6 +25,22 @@ from . import shared_drone_settings
 _MAX_FILE_SIZE = 16 * 1024 * 1024
 # The verified client's blue.marshal empty dictionary, not an anonymous cache.
 _EMPTY_SETTINGS = bytes.fromhex("7e000000001600")
+_SELECT_PROFILE = ("Choose a character profile for the current EveJS server.\n"
+                   "Open Settings > Client, select the shared character again and save.")
+
+
+@dataclass(frozen=True)
+class PreviousProfile:
+    """Read-only import namespace proven by a completed playthrough transfer."""
+    evejs_root: str
+    target_identity: str | None = None
+    storage_identity: str | None = None
+
+    def namespaces(self):
+        """Prefer the playthrough's store, then its pre-2.1.13 Proton key."""
+        yield self
+        if self.storage_identity is not None and self.target_identity is not None:
+            yield replace(self, storage_identity=None)
 
 
 @dataclass(frozen=True)
@@ -79,7 +95,7 @@ def _profile_identity(source: SharedSettingsSource, evejs_root: str,
                       target_identity: str | None, storage_identity: str | None) -> dict:
     if (SharedSettingsSource.from_config(source.as_dict()) != source
             or os.path.normcase(str(Path(source.evejs_root).resolve())) != os.path.normcase(str(Path(evejs_root).resolve()))):
-        raise SharedSettingsError("Choose a character profile for the current EveJS server.")
+        raise SharedSettingsError(_SELECT_PROFILE)
     if storage_identity is None:
         return {"source": source.as_dict(), "serverRoot": os.path.normcase(str(Path(evejs_root).resolve())),
                 "targetIdentity": target_identity}
@@ -105,6 +121,15 @@ def _legacy_storage_roots(profile_tq: Path, requested: Path | None) -> tuple[Pat
     return tuple(dict.fromkeys(roots))
 
 
+def _usable_main(path: Path, source: SharedSettingsSource) -> bool:
+    if not path.exists():
+        return False
+    if _is_directory_link(path) or os.path.normcase(str(path.resolve())) != os.path.normcase(str(path.absolute())):
+        raise SharedSettingsError("The shared profile backup folder is redirected.")
+    return all((path / name).is_file() for name in
+               (f"core_user_{source.account_id}.dat", f"core_char_{source.character_id}.dat"))
+
+
 def _legacy_main_folders(profile_tq: Path, source: SharedSettingsSource, evejs_root: str,
                          target_identity: str | None, storage_root: Path | None) -> tuple[Path, ...]:
     """Only import the exact current runtime's legacy namespaces, never guessed worlds."""
@@ -112,12 +137,7 @@ def _legacy_main_folders(profile_tq: Path, source: SharedSettingsSource, evejs_r
     folders = []
     for base in _legacy_storage_roots(profile_tq, storage_root):
         path = base / _digest(_json_bytes(identity)) / "main"
-        if not path.exists():
-            continue
-        if (_is_directory_link(path) or os.path.normcase(str(path.resolve())) != os.path.normcase(str(path.absolute()))):
-            raise SharedSettingsError("The shared profile backup folder is redirected.")
-        if all((path / name).is_file() for name in
-               (f"core_user_{source.account_id}.dat", f"core_char_{source.character_id}.dat")):
+        if _usable_main(path, source):
             folders.append(path)
     return tuple(folders)
 
@@ -130,11 +150,38 @@ def _safe_storage(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
 
+def _automatic_identity(settings_folder, evejs_root, target_identity, storage_identity):
+    folder = os.path.normcase(str(settings_folder.resolve()))
+    if storage_identity is not None:
+        _check_storage_identity(storage_identity)
+        return {"settingsFolder": folder, "storageIdentity": storage_identity}
+    return {"settingsFolder": folder, "serverRoot": os.path.normcase(str(Path(evejs_root).resolve())),
+            "targetIdentity": target_identity}
+
+
+def _automatic_marker(storage, identity):
+    return storage / ("automatic-source-" + _digest(_json_bytes(identity)) + ".json")
+
+
+def _read_automatic(marker, identity, *, expected_root=None):
+    try:
+        data = json.loads(_read_file(marker))
+        source = SharedSettingsSource.from_config(data.get("source"))
+        if data.get("schemaVersion") != 1 or data.get("identity") != identity or source is None:
+            raise ValueError("invalid automatic source")
+        if expected_root is not None and Path(source.evejs_root) != Path(expected_root):
+            raise ValueError("wrong automatic source")
+        return source
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        raise SharedSettingsError("The saved shared character profile could not be verified.") from exc
+
+
 def resolve_shared_profile_source(
     profile_tq: Path, settings_folder: Path, requested: SharedSettingsSource | None,
     *, account_id: int, character_id: int, evejs_root: str, custom_folder: bool = False,
     target_identity: str | None = None, initialize: bool = True,
     storage_identity: str | None = None, storage_root: Path | None = None,
+    previous: PreviousProfile | None = None,
 ) -> SharedSettingsSource:
     """Persist the first launched character as the automatic managed source."""
     from .overview_patch import is_eve_client_running
@@ -142,27 +189,15 @@ def resolve_shared_profile_source(
     if requested is not None:
         return requested
     if custom_folder:
-        raise SharedSettingsError("Choose a character profile for the current EveJS server.")
-    identity = {"settingsFolder": os.path.normcase(str(settings_folder.resolve())),
-                "serverRoot": os.path.normcase(str(Path(evejs_root).resolve())),
-                "targetIdentity": target_identity}
-    if storage_identity is not None:
-        _check_storage_identity(storage_identity)
-        identity = {"settingsFolder": os.path.normcase(str(settings_folder.resolve())),
-                    "storageIdentity": storage_identity}
+        raise SharedSettingsError(_SELECT_PROFILE)
+    identity = _automatic_identity(settings_folder, evejs_root, target_identity, storage_identity)
     storage = _storage_root(profile_tq, storage_root)
     with platform.serialize_evejs_client_trust_and_spawn():
         _safe_storage(storage)
-        marker = storage / ("automatic-source-" + _digest(_json_bytes(identity)) + ".json")
-        if marker.exists():
-            try:
-                data = json.loads(_read_file(marker))
-                source = SharedSettingsSource.from_config(data.get("source"))
-                if data.get("schemaVersion") != 1 or data.get("identity") != identity or source is None:
-                    raise ValueError("invalid automatic source")
-                return replace(source, evejs_root=evejs_root) if storage_identity is not None else source
-            except (OSError, ValueError, TypeError, AttributeError) as exc:
-                raise SharedSettingsError("The saved shared character profile could not be verified.") from exc
+        marker = _automatic_marker(storage, identity)
+        if _path_entry_exists(marker):
+            source = _read_automatic(marker, identity)
+            return replace(source, evejs_root=evejs_root) if storage_identity is not None else source
         legacy_source = None
         if storage_identity is not None:
             for legacy in _legacy_storage_roots(profile_tq, storage_root):
@@ -185,16 +220,25 @@ def resolve_shared_profile_source(
                     legacy_source = saved
                 except (OSError, ValueError, TypeError, AttributeError) as exc:
                     raise SharedSettingsError("The saved shared character profile could not be verified.") from exc
+        if previous is not None and legacy_source is None:
+            for prior in previous.namespaces():
+                previous_id = _automatic_identity(settings_folder, prior.evejs_root,
+                                                  prior.target_identity, prior.storage_identity)
+                previous_marker = _automatic_marker(storage, previous_id)
+                if _path_entry_exists(previous_marker):
+                    saved = _read_automatic(previous_marker, previous_id, expected_root=prior.evejs_root)
+                    legacy_source = replace(saved, evejs_root=evejs_root)
+                    break
         if legacy_source is not None and not initialize:
             return legacy_source
         if not initialize:
-            raise SharedSettingsError("Choose a character profile for the current EveJS server.")
+            raise SharedSettingsError(_SELECT_PROFILE)
         if is_eve_client_running():
             raise SharedSettingsError("Close EVE clients before applying the selected shared character profile.")
         source = legacy_source or SharedSettingsSource.from_config({"username": profile_tq.parent.name,
             "account_id": account_id, "character_id": character_id, "evejs_root": evejs_root})
         if source is None:
-            raise SharedSettingsError("Choose a character profile for the current EveJS server.")
+            raise SharedSettingsError(_SELECT_PROFILE)
         _atomic_bytes(marker, _json_bytes({"schemaVersion": 1, "identity": identity, "source": source.as_dict()}))
         return source
 
@@ -315,7 +359,7 @@ def prepare_shared_character_profile(
     if (SharedSettingsSource.from_config(source.as_dict()) != source
             or os.path.normcase(str(Path(source.evejs_root).resolve())) != os.path.normcase(str(Path(evejs_root).resolve()))
             or any(type(identifier) is not int or not 0 < identifier < 2**63 for identifier in (account_id, character_id))):
-        raise SharedSettingsError("Choose a character profile for the current EveJS server.")
+        raise SharedSettingsError(_SELECT_PROFILE)
     folder = settings_folder.resolve(strict=True)
     destination = destination_folder.resolve(strict=True) if destination_folder is not None else folder
     identity = {**_profile_identity(source, evejs_root, target_identity, storage_identity),
@@ -416,6 +460,7 @@ def prepare_shared_profile_launch(
     *, account_id: int, character_id: int, evejs_root: str, host: str = "127.0.0.1",
     target_identity: str | None = None, legacy_folder: str = "",
     storage_identity: str | None = None, storage_root: Path | None = None,
+    previous: PreviousProfile | None = None,
 ) -> SharedClientSettings:
     """Give the source a persistent profile and followers a fresh shared layout.
 
@@ -428,7 +473,7 @@ def prepare_shared_profile_launch(
         _safe_storage(managed)
         source = resolve_shared_profile_source(profile_tq, managed, requested, account_id=account_id,
             character_id=character_id, evejs_root=evejs_root, target_identity=target_identity,
-            storage_identity=storage_identity, storage_root=storage_root)
+            storage_identity=storage_identity, storage_root=storage_root, previous=previous)
         main = shared_profile_main_folder(profile_tq, source, evejs_root=evejs_root,
             target_identity=target_identity, storage_identity=storage_identity, storage_root=storage_root)
         storage = main.parent
@@ -438,6 +483,15 @@ def prepare_shared_profile_launch(
         _safe_storage(destination)
         legacy_mains = (_legacy_main_folders(profile_tq, source, evejs_root, target_identity, storage_root)
                         if storage_identity is not None else ())
+        if previous is not None and (not is_source or not _usable_main(main, source)):
+            for prior in previous.namespaces():
+                folder = shared_profile_main_folder(profile_tq, replace(source, evejs_root=prior.evejs_root),
+                    evejs_root=prior.evejs_root, target_identity=prior.target_identity,
+                    storage_identity=prior.storage_identity, storage_root=storage_root)
+                if folder != main and _usable_main(folder, source):
+                    legacy_mains = (*legacy_mains, folder)
+                    break
+        legacy_storages = tuple(path.parent for path in legacy_mains)
         personal = None
         if storage_identity is not None:
             from .native_drone_profiles import read_personal_settings
@@ -445,7 +499,7 @@ def prepare_shared_profile_launch(
         if personal is None and not is_source:
             personal = _previous_drone_settings(
                 storage, profile_tq, main, source, account_id, character_id,
-                legacy_storages=tuple(path.parent for path in legacy_mains))
+                legacy_storages=legacy_storages)
         prepare_shared_character_profile(profile_tq, main, source, account_id=account_id,
             character_id=character_id, evejs_root=evejs_root, target_identity=target_identity,
             automatic_source=requested is None, destination_folder=destination,
@@ -455,7 +509,7 @@ def prepare_shared_profile_launch(
         # when other accounts (or another character on this account) are running.
         name = "EveJSLauncherShared_" + _digest(os.path.normcase(str(destination)).encode("utf-8"))[:16]
         if not is_source:
-            baseline = _restore_session_graphics(storage, destination, account_id, character_id)
+            baseline = _restore_session_graphics(storage, destination, account_id, character_id, legacy_storages)
         result = _prepare_shared_settings_binding(profile_tq, destination, host=host, profile_name=name)
         if not is_source:
             personal_root = storage / "pilots"
@@ -498,7 +552,8 @@ def _previous_session(storage: Path, account_id: int, character_id: int) -> tupl
     return None
 
 
-def _restore_session_graphics(storage: Path, destination: Path, account_id: int, character_id: int) -> dict:
+def _restore_session_graphics(storage: Path, destination: Path, account_id: int, character_id: int,
+                              legacy_storages: tuple[Path, ...] = ()) -> dict:
     from .profile_graphics import personal_graphics
 
     public = destination / "core_public__.yaml"
@@ -506,6 +561,11 @@ def _restore_session_graphics(storage: Path, destination: Path, account_id: int,
         return {}
     source = _read_file(public if public.exists() else Path(__file__).parent / "template_settings" / public.name)
     previous = _previous_session(storage, account_id, character_id)
+    if previous is None:
+        for legacy in legacy_storages:
+            previous = _previous_session(legacy, account_id, character_id)
+            if previous is not None:
+                break
     saved, baseline = b"", None
     if previous:
         folder, record = previous

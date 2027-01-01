@@ -701,6 +701,7 @@ class LivingUniverseLauncher(MainWindow):
 
     def _activate_lu_docker_world(self, profile, previous_root, change, *, updater=None):
         from src.core.installation_profiles import sync_active_profile
+        from src.core.lu_shared_settings import shared_source_move
 
         saved = config.load()
         if (saved.get('active_installation_profile') != profile
@@ -715,6 +716,8 @@ class LivingUniverseLauncher(MainWindow):
                 or any(saved.get(key) != expected.get(key) for key in selection)):
             raise ValueError('The installation selection changed during the update. The current profile was kept.')
         change = dict(change)
+        if "shared_settings_source" in change:
+            raise ValueError("The saved Docker selection could not be confirmed.")
         returning = 'lu_recovery_return' in change
         return_id = change.pop('lu_recovery_return', None)
         transaction_id = change.get('lu_docker_transaction_id', '')
@@ -745,9 +748,11 @@ class LivingUniverseLauncher(MainWindow):
         # Verification may touch the disk for some time. Retain any unrelated newer settings too.
         if config.load() != saved:
             raise ValueError('The installation selection changed during the update. The current profile was kept.')
-        updated = sync_active_profile({**saved, **change, 'lu_docker_transaction_id': transaction_id})
+        source_change = shared_source_move(saved, previous_root, root)
+        proposed = {**saved, **change, **source_change, 'lu_docker_transaction_id': transaction_id}
+        updated = sync_active_profile(proposed)
         before_switch = _lu_selection_check(expected)
-        after_switch = _lu_selection_check({**saved, **change, "lu_docker_transaction_id": transaction_id})
+        after_switch = _lu_selection_check(proposed)
         before_switch()
         config.save(updated)
 

@@ -1,22 +1,20 @@
-# EveJS Launcher 2.1.12 validation
+# EveJS Launcher 2.1.13 verification
 
-## Living Universe updates
+## What we tested
 
-We migrated disposable copies of a played LU 1.0.2 world (261223.1) and its matching Market to LU 1.0.3 (261229.3). The original remained separate. The migration comparison included 810 orders, 19,842 market types, 815,042 stock rows and 603 fill receipts. We checked the pilot, wallet, skills, ship, location and portraits. Live market counts can change when simulation resumes.
-
-| Setup | Gameplay and data checks |
+| Setup | Checks |
 | --- | --- |
-| Windows Native | NPC readiness, docked login, Market quote, first-start confirmation and both database integrity checks passed. |
-| Windows Docker Desktop | Docked login, gateway, Market quote, shutdown, Game and Market pair and integrity checks passed. |
-| Linux Native | Proton showed the docked station. Market was available, both services exited cleanly and both database checks passed. |
-| Linux Docker Engine | The server confirmed the Proton client was docked for 106 seconds. Gateway, Market, pairing and integrity checks passed. The final client capture was black, so we could not verify the rendered hangar. |
+| Windows Native | LU 1.0.2 to 1.0.3 migration with the Windows setup and Market build, character selection, settings, chat and gateway |
+| Windows managed Docker | Windows Compose configuration, storage identity, profile recovery, chat and gateway |
+| Linux Native | LU 1.0.2 to 1.0.3 migration with the Linux Market build, character selection, Proton settings, chat and gateway |
+| Linux managed Docker | Linux Compose configuration, storage identity, profile recovery, Proton settings, chat and gateway |
 
-Linux ran under WSL. Linux Docker used 10,000 pilots. The 15,000-pilot setting was checked separately. Windows Native logged a corporation receipt warning and drained its persistence queue. Windows Docker reported a pending economy pulse at shutdown and completed the final flush with no rejected writes. These runs did not qualify every third-party mod.
+We tested both packages in isolated installations. Each executable opened Classic and Living Universe in both backend modes with the interface running offscreen. We interrupted a local launcher update from 2.1.12, checked recovery and repeated it successfully on each OS. Settings, profiles and the test save survived.
 
-## Packaged interface and launcher upgrade
+- **World migration.** The official Native tools moved a disposable world from LU 261223.1 to 261229.3 on each OS. We checked the world ID, data level change, database integrity and settings. The contents of all 20 Market tables matched across the move, covering 927,547 rows. Input copies stayed intact.
+- **Chat.** We reproduced the certificate failure with EVE build 3724492's SSL library on Windows and under GE-Proton 11-11. The tests used two temporary issuers with the same name, a 140-certificate bundle and isolated chat and gateway endpoints. We checked both client bundles after switching worlds and switching back. Certificate verification stayed enabled.
+- **Profiles.** We exercised character selection, shared and individual settings, rollback and recovery with a matching transfer record. The launcher refused mismatched accounts, clients and storage. Multi-account tests used a simulated client start.
+- **Docker.** We installed both official LU packages into disposable folders and validated their Compose configurations with each platform's Compose tool. Both builds used an isolated Linux Docker engine for Node TLS checks and a round trip between two real test volumes. The test containers published no ports.
+- **Setup and updater.** We tested folder choices, one and multiple playthroughs, cancellation, retry and recovery using simulated update operations in the packaged interface. Startup, installer and profile regression runs covered 1,418 distinct cases across the two operating systems.
 
-Fourteen offscreen workflows used Qt and modules from the packaged executables. They covered a single world, two selected worlds alongside a current one, cancellation during download and retry on all four setups, plus pending Native first-start recovery on each OS. The multi-world test used one download and checked that Classic and the unselected world stayed unchanged. Release feeds, services and migration work used fixtures for these interface checks. We ran gameplay and real migrations separately.
-
-Both packaged launchers opened and exited in Native and Docker modes. Isolated upgrades from 2.1.11 exercised interrupted installation, rollback, retry and successful startup. Both preserved the baseline profiles, settings and neighboring file. Archive members, executable hashes and bundled versions passed verification.
-
-The focused regression suites passed 295 tests on Windows and 294 on Linux. Linux skipped one Windows-only junction test.
+These checks used the actual client TLS library and isolated test services. This release run did not include a full in-game login, live gameplay or a full Docker world migration.

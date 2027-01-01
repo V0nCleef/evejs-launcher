@@ -474,6 +474,8 @@ def _prepare_and_spawn_client(request: ClientLaunchRequest) -> LaunchedProcess:
         storage_options = ({"storage_identity": request.shared_settings_storage_identity,
                             "storage_root": request.shared_settings_storage_root}
                            if request.shared_settings_storage_identity is not None else {})
+        if request.previous_lu_profile is not None and request.previous_lu_profile.storage_identity:
+            storage_options["previous"] = request.previous_lu_profile
         shared_settings = prepare_shared_profile_launch(profile_path, request.shared_settings_source,
             account_id=request.account_id, character_id=request.character_id, evejs_root=request.evejs_root,
             host=request.launch_context.game_host, target_identity=request.launch_context.target_identity,
@@ -7956,6 +7958,12 @@ class MainWindow(QMainWindow):
             identity = installation_group_identity(self._cfg, selection)
             if identity.startswith("installation-groups:"):
                 settings_storage_identity = identity
+        previous_lu_profile = None
+        if (self._cfg.get("installation_kind") == "living_universe"
+                and (IS_LINUX or (docker and settings_storage_identity))
+                and (not docker or getattr(selection, "target_identity", None) == launch_context.target_identity)):
+            from .core.lu_shared_settings import previous_profile_for_launch
+            previous_lu_profile = previous_profile_for_launch(self._cfg, selection)
         return ClientLaunchRequest(
             username=username,
             character_name=character_name,
@@ -7963,6 +7971,7 @@ class MainWindow(QMainWindow):
             client_path=client_path,
             profiles_root=profile_root,
             launch_context=launch_context,
+            previous_lu_profile=previous_lu_profile,
             character_id=character_id,
             auto_login_enabled=auto_login_enabled,
             hide_console=auto_login_enabled or character_id is None,
@@ -9345,6 +9354,18 @@ class MainWindow(QMainWindow):
         elif result.warnings:
             self._data_load_warning = "Characters loaded; some display statistics are unavailable. See launcher logs."
         self._accounts = list(result.accounts)
+        if (self._cfg.get("installation_kind") == "living_universe" and self._accounts
+                and not self.__dict__.get("_lu_preview")
+                and self.__dict__.get("_lu_world_update_dialog") is None):
+            from .core.lu_shared_settings import recover_shared_source
+            repaired = recover_shared_source(self._cfg, self._accounts)
+            if repaired is not None:
+                previous = self._cfg["shared_settings_source"]
+                self._cfg["shared_settings_source"] = repaired["shared_settings_source"]
+                self._cfg["installation_profiles"] = repaired["installation_profiles"]
+                rebind = getattr(self.__dict__.get("_settings_page"), "rebind_shared_profile", None)
+                if callable(rebind):
+                    rebind(previous, repaired["shared_settings_source"])
         if not result.statistics_pending and not result.warnings and self._accounts:
             updated = dict(self._cfg)
             if migrate_legacy_visibility(updated, self._accounts):

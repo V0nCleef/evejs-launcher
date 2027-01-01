@@ -1315,6 +1315,18 @@ class SettingsPage(QWidget):
         finally:
             combo.blockSignals(blocked)
 
+    def rebind_shared_profile(self, previous, current) -> None:
+        """Refresh a repaired saved choice without discarding unsaved form edits."""
+        key = self._shared_profile_key(previous)
+        if key is None:
+            return
+        if self._shared_profile_key(self._selected_shared_profile_source()) == key:
+            self._populate_shared_profile_choices(current)
+        if (self._settings_baseline is not None
+                and self._shared_profile_key(self._settings_baseline.get("shared_settings_source")) == key):
+            self._settings_baseline["shared_settings_source"] = self._normalized_shared_profile_source(current)
+        self._sync_save_enabled()
+
     def set_shared_profile_accounts(self, accounts, evejs_root: str) -> None:
         """Populate source choices from the current verified database roster."""
         selected = self._selected_shared_profile_source()

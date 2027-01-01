@@ -556,6 +556,16 @@ def setup_environment(target: Path, inherited=None):
     return environment
 
 
+def windows_setup_environment(target: Path, powershell: Path):
+    """Run Windows PowerShell with its own modules, even from a PowerShell 7 parent."""
+    # os.environ normalizes keys to uppercase on Windows. The copied dict is
+    # case-sensitive, so popping just 'PSModulePath' can leave PSMODULEPATH.
+    environment = {key: value for key, value in setup_environment(target).items()
+                   if key.upper() != 'PSMODULEPATH'}
+    environment['PSModulePath'] = str(powershell.parent / 'Modules')
+    return environment
+
+
 def setup_busy_ports():
     busy = []
     for port in SETUP_PORTS:
@@ -596,7 +606,7 @@ def launch_author_setup(target: Path, *, client, reuse=False, skip_firewall=True
     if skip_firewall or reuse:
         arguments.append('-SkipFirewall')
     return popen(arguments,
-                 cwd=str(target), env=setup_environment(target),
+                 cwd=str(target), env=windows_setup_environment(target, powershell),
                  creationflags=subprocess.CREATE_NEW_CONSOLE | subprocess.CREATE_NEW_PROCESS_GROUP)
 
 
@@ -627,8 +637,7 @@ def prepare_market(target: Path):
     ensure_native_game_dependencies(target/'server')
     wrapper=Path(__file__).parent/'helpers/lu-market-prepare.ps1'
     powershell=Path(os.environ.get('SystemRoot','C:/Windows'))/'System32/WindowsPowerShell/v1.0/powershell.exe'
-    environment=setup_environment(target)
-    environment.pop('PSModulePath',None)
+    environment = windows_setup_environment(target, powershell)
     console = get_market_console_log(target)
     console.parent.mkdir(parents=True, exist_ok=True)
     # Wait inside the lifecycle worker. Closing the launcher waits for its worker;

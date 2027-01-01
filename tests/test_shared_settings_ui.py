@@ -8,6 +8,7 @@ from PyQt6.QtCore import QEvent
 from src import config
 from src.app import MainWindow
 from src.core.db import Account, Character
+from src.core.host import IS_LINUX
 from src.i18n import LANGUAGES, current_language, set_language, translate_ui_phrase
 from src.pages.settings_page import SettingsPage
 
@@ -34,8 +35,16 @@ def source_roster(root):
     return accounts, source
 
 
+def prepare_root(tmp_path, root):
+    if IS_LINUX:
+        # A new Native selection goes through the real Linux setup importer.
+        from test_linux_installation import prepare_linux_installation
+        prepare_linux_installation(tmp_path, root)
+
+
 def choose_source(page, tmp_path):
     root = tmp_path / "EveJS"
+    prepare_root(tmp_path, root)
     accounts, source = source_roster(root)
     page.evejs_root_edit.setText(str(root))
     page.set_shared_profile_accounts(accounts, str(root))
@@ -201,6 +210,27 @@ def test_saved_source_does_not_match_other_account_character_or_server(qapp, tmp
         page.deleteLater()
 
 
+@pytest.mark.parametrize("editing", [False, True])
+def test_repaired_lu_source_matches_the_new_roster_and_keeps_unsaved_edits(qapp, tmp_path, editing):
+    accounts, current = source_roster(tmp_path / "Updated LU")
+    _, previous = source_roster(tmp_path / "Old LU")
+    config.save({"installation_kind": "living_universe", "client_settings_mode": "shared",
+                 "shared_settings_source": previous, "evejs_root": current["evejs_root"]})
+    page = SettingsPage()
+    try:
+        page.set_shared_profile_accounts(accounts, current["evejs_root"])
+        assert page.shared_profile_source_combo.currentText() == "Saved character profile"
+        if editing:
+            page.shared_profile_source_combo.setCurrentIndex(2)
+        page.rebind_shared_profile(previous, current)
+        page.set_shared_profile_accounts(accounts, current["evejs_root"])
+        assert page.shared_profile_source_combo.currentText() == (
+            "Boreal (account-b)" if editing else "Aster (account-a)")
+        assert page.is_dirty() is editing
+    finally:
+        page.deleteLater()
+
+
 def test_source_choice_is_dirty_persists_and_retains_each_clients_auto_login(qapp, tmp_path):
     page = SettingsPage()
     try:
@@ -233,6 +263,7 @@ def test_server_root_change_requires_new_verified_roster(qapp, tmp_path):
         page.client_settings_mode_combo.setCurrentIndex(1)
         page.save_settings()
         changed_root = tmp_path / "OtherEveJS"
+        prepare_root(tmp_path, changed_root)
         page.evejs_root_edit.setText(str(changed_root))
         result = []
         page.save_finished.connect(result.append)
@@ -279,3 +310,14 @@ def test_shared_feature_catalog_is_complete():
             for phrase in SOURCE_PHRASES:
                 assert UI_PHRASES_BY_LANGUAGE[option.code][phrase].strip()
                 assert translate_ui_phrase(phrase, option.code) == UI_PHRASES_BY_LANGUAGE[option.code][phrase]
+
+
+def test_profile_recovery_and_chat_errors_are_translated_in_full():
+    from src.core import lu_client_trust as trust
+    from src.core.shared_settings_profile import _SELECT_PROFILE
+    for locale in LANGUAGES:
+        if locale.code != "en":
+            for message in (_SELECT_PROFILE, trust._BUSY, trust._INVALID, trust._SWITCH_FAILED, trust._MISMATCH):
+                rendered = translate_ui_phrase(message, locale.code)
+                assert len(rendered.splitlines()) == len(message.splitlines())
+                assert not set(rendered.splitlines()) & set(message.splitlines())

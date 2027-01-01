@@ -1,7 +1,7 @@
 """Enroll a copied or shared Windows LU client without rerunning client patches."""
 import os
 from pathlib import Path
-
+import stat
 import uuid
 
 from .client_copy import CA_BUNDLES, CopySource, create_client_copy
@@ -13,10 +13,14 @@ from .edition_clients import validate_reuse
 def _read(path):
     for p in (path, *path.parents):
         _check_plain(p)
-    stat = path.stat()
-    if not path.is_file() or stat.st_nlink != 1 or not 0 < stat.st_size <= 2 * 1024**2:
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= 2 * 1024**2:
         raise ValueError("Unexpected client certificate file. No shared client update is possible.")
-    return path.read_bytes()
+    with path.open('rb') as stream:
+        data = stream.read(info.st_size + 1)
+    if len(data) != info.st_size:
+        raise ValueError("The client certificate file changed during verification.")
+    return data
 
 
 def _swap(path, original, updated):
@@ -25,6 +29,8 @@ def _swap(path, original, updated):
         try:
             f.write(updated)
             f.flush()
+            if os.name == 'posix':
+                os.fchmod(f.fileno(), path.stat().st_mode & 0o777)
             os.fsync(f.fileno())
         except BaseException:
             f.close()

@@ -2,6 +2,16 @@
 
 ## Changelog
 
+## v2.1.13 · Living Universe updates, chat and character settings
+
+- Fixed a chat connection error on `localhost:5222` when two LU worlds share a TQ and their certificates have the same issuer name. Launching a character now puts the selected world's existing certificate first for chat and the gateway. All certificates stay in the client. If the launcher asks, close EVE once and launch again.
+- Kept the selected character profile with the playthrough when updating or rolling back. For previously updated worlds, the launcher can restore the selection when the saved transfer record and the current roster agree. If it cannot verify the match, choose the character in **Settings > Client** and save.
+- Improved the progress messages after the verification session stops. Native updates now check the saved population once before confirmation and verify the result afterward.
+- Fixed Windows setup losing access to Get-FileHash when the launcher inherited another PowerShell version's modules. The launcher now uses Windows PowerShell's own modules for LU installation, upgrades and Market preparation.
+- Fixed a Windows Native update failure when moving an existing Living Universe 1.0.2 playthrough to 1.0.3. The Market builder now reads its paths from the new installation. If it refuses to continue, the launcher shows the reason code.
+- Separated the server folder, EVE client files and new client destination in Living Universe setup. Each field now explains which folder to choose, including when either `tq` or its parent works.
+- If 2.1.12 stopped at **Market preparation failed**, keep your original playthrough and backup. Select that same playthrough in **Living Universe**, open **Update or roll back world** and click **Update**. The launcher creates a separate destination. Leave the incomplete folder alone.
+
 ## v2.1.12 · Update Living Universe playthroughs together
 
 - Open **Update or roll back world** on the Living Universe tab. Click **Update** for one playthrough, or choose several and click **Update selected**. The launcher downloads the package once.

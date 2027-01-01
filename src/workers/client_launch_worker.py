@@ -12,7 +12,7 @@ from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
 from src.core.launcher import ClientLaunchContext
 from src.core.overview_state import OverviewBridgeLaunch
 from src.core.runtime.docker_autologin import DockerAutoLoginProbe
-from src.core.shared_settings_profile import SharedSettingsSource
+from src.core.shared_settings_profile import PreviousProfile, SharedSettingsSource
 
 
 log = logging.getLogger(__name__)
@@ -52,6 +52,7 @@ class ClientLaunchRequest:
     linux_setup_root: str = ""
     previous_profiles_root: Path | None = None
     client_renderer: str = "auto"
+    previous_lu_profile: PreviousProfile | None = None
 
 
 @dataclass(frozen=True)

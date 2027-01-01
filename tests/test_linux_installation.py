@@ -22,7 +22,11 @@ def test_overlong_wine_settings_path_explains_whose_folder_to_shorten():
 
 @pytest.fixture
 def linux_installation(tmp_path):
-    root = tmp_path / "prepared world"
+    return prepare_linux_installation(tmp_path, tmp_path / "prepared world")
+
+
+def prepare_linux_installation(tmp_path, root):
+    """Write a valid, disposable Proton binding without starting any process."""
     client = tmp_path / "copied client" / "tq"
     cache = client.parent
     prefix = tmp_path / "existing prefix"

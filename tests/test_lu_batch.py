@@ -126,6 +126,64 @@ def test_only_inactive_selection_changes(lab):
     assert config.load()["evejs_root"] == lab.cfg["evejs_root"]
 
 
+@pytest.mark.parametrize("active", [0, 1])
+def test_moves_only_selected_shared_sources_and_restores_current_choice(lab, monkeypatch, active):
+    cfg = config.load()
+    before = []
+    for i, row in enumerate(lab.rows):
+        settings = batch._entry(cfg, row.id)
+        source = dict(username=f"pilot{i}", account_id=10 + i, character_id=20 + i,
+                      evejs_root=settings["evejs_root"])
+        settings.update(client_settings_mode="shared", shared_settings_source=source)
+        before.append(source)
+    cfg = profiles.select_profile(profiles.ensure_profiles(cfg), lab.rows[active].id)
+    config.save(cfg)
+    lab.task = batch.Batch(config.load(), Mock())
+    lab.offer, lab.rows = lab.task.check(lab.progress, lab.cancel)
+    assert set(submit(lab).values()) == {"Updated and verified"}
+    moved = config.load()
+    assert moved["active_installation_profile"] == lab.rows[active].id
+    assert moved["installation_profiles"][2] == cfg["installation_profiles"][2]
+    for row, source in zip(lab.rows, before):
+        settings = batch._entry(moved, row.id)
+        assert settings["shared_settings_source"] == {**source, "evejs_root": source["evejs_root"] + "-new"}
+    assert moved["shared_settings_source"] == batch._entry(moved, lab.rows[active].id)["shared_settings_source"]
+
+    # A player may choose a new template after migrating. Rollback keeps that choice.
+    current = profiles.select_profile(moved, lab.rows[0].id)
+    replacement = dict(username="newpilot", account_id=51, character_id=71, evejs_root=current["evejs_root"])
+    current["shared_settings_source"] = replacement
+    config.save(current)
+    for name in ("lu_client_guard.check_start", "lu_numbered_receipt.verify_managed", "lu_playthrough_gate.check_native"):
+        monkeypatch.setattr("src.core." + name, Mock())
+    restored = batch.restore_native(config.load())
+    assert restored["shared_settings_source"] == {**replacement, "evejs_root": before[0]["evejs_root"]}
+    assert restored["installation_profiles"][1:] == moved["installation_profiles"][1:]
+
+
+def test_inactive_move_does_not_rebind_matching_active_pilot(lab):
+    cfg = config.load()
+    for row in lab.rows:
+        settings = batch._entry(cfg, row.id)
+        settings.update(client_settings_mode="shared", shared_settings_source=dict(
+            username="pilot", account_id=10, character_id=20, evejs_root=settings["evejs_root"]))
+    config.save(profiles.ensure_profiles(cfg))
+    initial = config.load()
+    inactive = lab.rows[1].id
+    target = world(lab.tmp_path / "docker-copy", True)
+    moved = batch._persist(initial, inactive, {"evejs_root": target})
+    assert moved["shared_settings_source"] == initial["shared_settings_source"]
+    assert moved["installation_profiles"][0] == initial["installation_profiles"][0]
+    assert batch._entry(moved, inactive)["shared_settings_source"]["evejs_root"] == target
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_updater_cannot_supply_a_shared_source(lab, index):
+    with pytest.raises(ValueError, match="unrelated settings"):
+        batch._persist(lab.cfg, lab.rows[index].id, {"shared_settings_source": {}})
+    assert config.load() == lab.cfg
+
+
 def test_failed_first_start_never_activates_or_runs_next_world(lab):
     trial.verify.side_effect = ValueError("No readiness")
     result = submit(lab)
@@ -164,8 +222,11 @@ def test_invalid_checksum_cannot_trigger_shutdown(lab):
     lab.task.prepare.assert_not_called()
 
 
-def test_pending_first_start_must_be_verified_and_same_backup():
-    tool = Mock()
+def test_pending_first_start_must_be_verified_and_same_backup(tmp_path):
+    tool = object.__new__(trial.LUWorldUpdater)
+    tool.root = tmp_path
+    tool.status = Mock()
+    tool._run = Mock(return_value="")
     status = SimpleNamespace(unfinished=False, pending_backup="a", can_confirm=False, startup_message="Waiting")
     tool.status.return_value = status
     with pytest.raises(ValueError, match="Waiting"):
@@ -173,10 +234,45 @@ def test_pending_first_start_must_be_verified_and_same_backup():
     status.can_confirm = True
     with pytest.raises(ValueError, match="changed"):
         trial._confirm(tool, "b", Mock())
-    tool.confirm.assert_not_called()
+    tool._run.assert_not_called()
+    tool.status.reset_mock()
     tool.status.side_effect = [status, SimpleNamespace(unfinished=False, pending_backup=None)]
-    trial._confirm(tool, "a", Mock())
-    tool.confirm.assert_called_once_with("a")
+    messages = []
+    trial._confirm(tool, "a", messages.append)
+    tool._run.assert_called_once_with(tmp_path, "confirm-update")
+    assert tool.status.call_count == 2  # One full roster audit before, one final status afterward.
+    assert len(messages) == 2
+
+
+@pytest.mark.parametrize("pending,unfinished,expected,raises", [
+    (None, False, None, False), (None, False, "a", False), (None, True, "a", True),
+    ("a", True, "a", True), ("a", False, None, True), ("other", False, "a", True),
+])
+def test_trial_never_confirms_missing_changed_or_interrupted_backup(tmp_path, pending, unfinished, expected, raises):
+    tool = object.__new__(trial.LUWorldUpdater)
+    tool.root = tmp_path
+    tool.status = Mock(return_value=SimpleNamespace(unfinished=unfinished, pending_backup=pending, can_confirm=True))
+    tool._run = Mock()
+    if raises:
+        with pytest.raises(ValueError, match="changed"):
+            trial._confirm(tool, expected, Mock())
+    else:
+        trial._confirm(tool, expected, Mock())
+    tool._run.assert_not_called()
+    tool.status.assert_called_once_with()
+
+
+def test_confirmation_manual_review_and_postcheck_still_required(tmp_path):
+    tool = object.__new__(trial.LUWorldUpdater)
+    tool.root = tmp_path
+    tool._run = Mock(return_value="")
+    tool.status = Mock(return_value=SimpleNamespace(unfinished=False, pending_backup="a", can_confirm=True))
+    with pytest.raises(ValueError, match="verdict changed"):
+        tool.confirm("other")
+    tool._run.assert_not_called()
+    with pytest.raises(ValueError, match="not finished"):
+        trial._confirm(tool, "a", Mock())
+    tool._run.assert_called_once_with(tmp_path, "confirm-update")
 
 
 def test_native_moved_world_requires_its_own_witness(tmp_path, monkeypatch):

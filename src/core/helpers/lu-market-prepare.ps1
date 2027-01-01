@@ -2,7 +2,7 @@ param([Parameter(Mandatory=$true)][string]$RepoRoot,
       [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedMarketConfig)
 $ErrorActionPreference='Stop'
 # Reuse the author's source digest, build/stamp and seed helpers; retain process ownership in the launcher.
-$env:PSModulePath=''
+$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
 $reviewRoot=[IO.Path]::GetFullPath($RepoRoot)
 . (Join-Path $RepoRoot 'tools/ServerStack/EnsureMarketServer.ps1') -RepoRoot $RepoRoot
 function Assert-SelectedMarketSync {
