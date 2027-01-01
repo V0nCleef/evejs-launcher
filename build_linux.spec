@@ -6,6 +6,7 @@ from PyInstaller.utils.hooks import collect_submodules
 from src.core.mod_guide import catalog_paths
 from src.core.linux_static_data import runtime_archive, PYTHON_DIGEST
 from src.core.linux_installation import file_sha256
+from src.core.proton_cdn import build_library
 
 
 
@@ -51,7 +52,8 @@ hidden = [name for name in collect_submodules('src') if name not in excluded]
 import orbit_assets
 datas += orbit_assets.DATA
 hidden += orbit_assets.MODULES
-a = Analysis(['main.py'], pathex=[], binaries=[], datas=datas, hiddenimports=hidden,
+cdn = build_library(Path(workpath) / 'cdn')
+a = Analysis(['main.py'], pathex=[], binaries=[(str(cdn), 'runtime/cdn')], datas=datas, hiddenimports=hidden,
              excludes=excluded, noarchive=False)
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='evejs-launcher', debug=False,

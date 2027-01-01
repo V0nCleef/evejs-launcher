@@ -2,6 +2,11 @@
 
 ## Changelog
 
+## v2.1.15 · Linux Achievements (unreleased)
+
+- Fixed a Linux connection issue that could leave Achievements showing a score and “Failed to load achievements” together. The fix applies to Native and Docker clients using the local HTTPS service on port 8443.
+- Close EVE and launch it again from the updated launcher. You can keep your existing playthrough and client files.
+
 ## v2.1.14 · Linux game data downloads
 
 - Fixed a certificate lookup issue when Linux Native setup downloads CCP game data for Living Universe and Classic. The launcher checks the Linux trust store and respects custom certificate settings. It still verifies the server and the downloaded archive.

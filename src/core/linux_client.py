@@ -491,6 +491,8 @@ def perform_linux_client_launch(request):
             check_backend()
             if installation.build == 3724492:
                 from .lu_client_trust import prefer_lu_client_ca
+                from .proton_cdn import prepare_client_cdn
+                prepare_client_cdn(installation, env)
                 prefer_lu_client_ca(Path(request.evejs_root).resolve(strict=True), installation.client, proton=True,
                                     donor=installation.root if docker else None)
             alias.symlink_to(settings.resolve(strict=True), target_is_directory=True)

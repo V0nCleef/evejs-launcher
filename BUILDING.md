@@ -29,6 +29,19 @@ Do not invoke PyInstaller directly for routine builds: that bypasses retention.
 Frozen release scripts stay historical; new release drivers must use the managed
 runner and keep their qualification/publication receipts outside its payload.
 
+## Linux client HTTPS
+
+The Linux x86-64 build needs a C compiler (`cc`) and glibc development headers.
+`build_linux.spec` compiles `src/core/client/proton_cdn.c` into the launcher's
+`_internal/runtime/cdn` folder. For a source checkout, run
+`python3 -m src.core.proton_cdn` after changing the C source and before
+launching a build 3724492 client on port 8443. Packaged players need no compiler.
+
+The launcher sets the library environment only for the selected Proton session.
+The adapter routes local TCP requests for 127.0.0.1 port 443 to the verified
+8443 endpoint. EVE still performs TLS negotiation and certificate validation.
+It requires no extra listener, root privileges or changes to the save.
+
 ## Linux client data reader
 
 Before running `scripts/build_linux.sh`, place the unmodified [Python 3.10.11 Windows x64 embeddable distribution](https://www.python.org/ftp/python/3.10.11/python-3.10.11-embed-amd64.zip) in `.qa/runtime/python-3.10.11-embed-amd64.zip` at the source root. The build checks SHA-256 `608619f8619075629c9c69f361352a0da6ed7e62f83a0e19c63e0ea32eb7629d` and ships the complete archive with its license. A missing or changed archive blocks the build.
