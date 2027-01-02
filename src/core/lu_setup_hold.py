@@ -37,6 +37,27 @@ def refuse_setup():
 
 
 _LINK_TEXT = {
+    "dockerLink": {
+        "en": "Docker · Link an existing Compose project (Connect-only)",
+        "nl": "Docker · Bestaand Compose-project koppelen (alleen verbinden)"
+    },
+    "dockerHelp": {
+        "en": "Select the original LU server folder and its prepared client. Keep both containers. Start and stop them in Docker. Linking leaves the save and Market in place.",
+        "nl": "Kies de originele LU-servermap en de bijbehorende client. Behoud beide containers en start en stop ze in Docker. De opgeslagen wereld en Market blijven staan."
+    },
+    "dockerLinuxHelp": {
+        "en": "Select the original LU server folder and the prepared Linux setup folder containing .evejs-linux.conf. Keep both containers and start and stop them in Docker.",
+        "nl": "Kies de originele LU-servermap en de Linux-installatiemap met .evejs-linux.conf. Behoud beide containers en start en stop ze in Docker."
+    },
+    "dockerSetup": {"en": "Prepared Linux client setup folder", "nl": "Linux-clientinstallatiemap"},
+    "dockerLinux": {"en": "Select the prepared Linux client setup folder containing .evejs-linux.conf."},
+    "dockerChecking": {"en": "Checking the local Docker project and Game and Market mounts…"},
+    "dockerEngine": {"en": "Check that the local Docker engine is running in Linux container mode and select the original LU Compose folder."},
+    "dockerMissing": {"en": "Both original Game and Market containers are required. Check the original project and volume in Docker. Use Stop instead of Down to keep the containers."},
+    "dockerBusy": {"en": "Wait for Game and Market to be healthy or stop both in Docker without removing them. Finish any maintenance first."},
+    "dockerConflict": {"en": "This Docker project or world volume is already linked. Check your existing playthroughs."},
+    "dockerCdn": {"en": "The Docker HTTPS port differs from the prepared client. Select the matching setup."},
+    "dockerMismatch": {"en": "Could not verify this LU Docker folder and its shared Game and Market volume. Check the original project in Docker. Keep both stores and containers."},
     "luCrossClient": {
         "en": "Classic and Living Universe need separate tq folders. Only the matching ResFiles cache may be shared between editions.",
         "nl": "Classic en Living Universe hebben elk hun eigen tq-map nodig. Alleen de passende ResFiles-cache mag tussen edities worden gedeeld."
@@ -248,7 +269,7 @@ _LINK_TEXT = {
         "ko": "이 Living Universe 폴더는 LU 업데이트 도구로 기록되었지만 기록과 일치하지 않는 파일이 있습니다: {path}. 런처는 연결하지 않습니다. 파일은 변경되지 않았습니다. LU 업데이트 도구로 폴더를 복구한 후 다시 시도하세요."
     },
     "pair": {
-        "en": "Game and Market could not be verified together. Keep both stores and all companion files. Choose a complete Native world.",
+        "en": "Game and Market could not be verified together. Keep both stores and all companion files. Choose a complete Native world. For a Compose installation, tick Docker above.",
         "de": "Game und Market konnten nicht gemeinsam geprüft werden. Bewahre beide Datenbanken mit allen Begleitdateien auf und wähle eine vollständige Native-Welt.",
         "nl": "Game en Market konden niet samen worden gecontroleerd. Bewaar beide databases en alle bijbehorende bestanden. Kies een volledige Native-wereld.",
         "fr": "Impossible de vérifier Game et Market ensemble. Conservez les deux bases et tous les fichiers associés. Choisissez un monde Native complet.",
@@ -298,7 +319,7 @@ _LINK_TEXT = {
         "ko": "이 폴더는 ‘{name}’({kind}, {backend})에서 사용 중입니다. 해당 플레이를 유지하고 LU Native에는 다른 폴더를 선택하세요."
     },
     "compose": {
-        "en": "This is an LU Docker project. Keep the project and its volume together. Choose a prepared Native folder.",
+        "en": "This is an LU Docker project. Tick Docker above to link it with its existing volume.",
         "de": "Dies ist ein LU-Docker-Projekt. Bewahre das Projekt und sein Volume zusammen auf. Wähle einen eingerichteten Native-Ordner.",
         "nl": "Dit is een LU Docker-project. Houd het project en het volume bij elkaar. Kies een voorbereide Native-map.",
         "fr": "C’est un projet LU Docker. Conservez le projet avec son volume. Choisissez un dossier Native déjà configuré.",
@@ -536,10 +557,13 @@ def link_stamp(root, client):
 
 
 def recheck_link(root, client, *, source_mode, docker_settings, reviewed):
-    # This dialog is the existing Native installation route. Never turn a
-    # delayed setup result or settings from a Docker worker into a linked world.
+    from .lu_docker_link import DockerReview
+    # Never accept arbitrary setup settings in place of a reviewed selection.
     if source_mode != "existing" or docker_settings is not None:
         refuse_setup()
+    if isinstance(reviewed, DockerReview):
+        reviewed.recheck(root, client)
+        return
     if not reviewed or reviewed != link_stamp(root, client):
         raise ValueError(LinkLine("changed"))
 
@@ -607,7 +631,7 @@ def registry_review(visible):
         raise ValueError(LinkLine("stale")) from error
 
 
-def link_available(visible, expected, root):
+def link_available(visible, expected, root, *, docker=False):
     from .lu_installation import same_directory
     current, settings = registry_review(visible)
     if current != expected:
@@ -625,13 +649,15 @@ def link_available(visible, expected, root):
         if other.resolve(strict=False) != canonical and not (other.exists() and folder.exists() and same_directory(folder, other)):
             continue
         name = entry["name"]
+        if docker:
+            raise ValueError(LinkLine("dockerConflict"))
         if values["installation_kind"] == "living_universe" and values["runtime_backend"] == "native":
             raise ValueError(LinkLine("duplicate", name=name))
         kind = "Living Universe" if values["installation_kind"] == "living_universe" else "EveJS"
         backend = "Docker" if values["runtime_backend"] == "docker_compose" else "Native"
         raise ValueError(LinkLine("conflict", name=name, kind=kind, backend=backend))
     from .lu_docker import COMPOSE_NAME
-    if os.path.lexists(folder / COMPOSE_NAME):
+    if not docker and os.path.lexists(folder / COMPOSE_NAME):
         raise ValueError(LinkLine("compose"))
     return settings
 

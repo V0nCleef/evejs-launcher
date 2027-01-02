@@ -23,6 +23,7 @@ class DockerSetupDraft:
     control_policy: str
     keep_running_on_exit: bool
     client_path: str
+    lu_link: str = ""
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -73,6 +74,7 @@ def docker_draft_fingerprint(draft: DockerSetupDraft) -> str:
             "control_policy": draft.control_policy,
             "keep_running_on_exit": draft.keep_running_on_exit,
             "client_path": draft.client_path,
+            "lu_link": draft.lu_link,
         },
         ensure_ascii=True,
         separators=(",", ":"),
@@ -104,4 +106,6 @@ def build_compose_target(draft: DockerSetupDraft) -> ComposeTarget:
     root = Path(draft.evejs_root)
     compose = Path(draft.compose_file) if draft.compose_file else root / "compose.yaml"
     project_name = draft.project_name or None
-    return ComposeTarget(compose, root, project_name)
+    if draft.lu_link and (draft.control_policy != "connect_only" or not draft.keep_running_on_exit):
+        raise ValueError("Linked Living Universe Docker projects must stay in Connect-only mode.")
+    return ComposeTarget(compose, root, project_name, lu_link=draft.lu_link)

@@ -1,22 +1,26 @@
-# EveJS Launcher 2.1.15 verification
+# EveJS Launcher 2.1.16 verification
+
+## Linking existing Living Universe worlds
+
+Windows and Linux tests exercised the existing-world dialog, configuration save and reload. Native installations retained their Game and Market files. On both Docker engines, stopped and healthy local Compose projects linked as Connect-only without replacing the containers. Tests also covered a mismatched project folder, changed storage identity and missing Market database. The launcher checks database headers when both services are healthy.
 
 ## In-game checks
 
-We logged into Living Universe with EVE client build 3724492, opened Achievements, selected Industry and inspected Calm Down Miner. All tests used disposable installations.
+We used disposable copies of a paired save and Market with LU 1.0.3 (261229.3) and EVE client build 3724492. Windows ran Docker Desktop. Linux ran Docker Engine under WSL2 with Proton. Both used the same saved pilot in two different Compose layouts.
 
-| Setup | Test world | Achievement score | Mining progress |
-| --- | --- | ---: | ---: |
-| Linux Native | Windows save transferred to LU 1.0.2 | 1,120 | 715,318 / 2,500,000 |
-| Linux managed Docker | Windows save migrated to LU 1.0.3 | 1,120 | 715,318 / 2,500,000 |
-| Windows Native | Fresh pilot on LU 1.0.3 | 0 | 0 / 2,500,000 |
-| Windows managed Docker | Windows save migrated to LU 1.0.3 | 1,120 | 715,318 / 2,500,000 |
+| Setup | Existing project | Login | Market stations quoting Tritanium |
+| --- | --- | --- | ---: |
+| Windows Docker | Launcher Compose | Docked | 814 |
+| Windows Docker | Original LU Compose | Docked | 815 |
+| Linux Docker | Launcher Compose | Docked | 815 |
+| Linux Docker | Original LU Compose | Docked | 809 |
 
-The Linux Native test reproduced the panel failure on 2.1.14. The saved progress matched the working panel on 2.1.15. Linux ran under WSL with GE-Proton11-11 and software rendering. The Native comparison disabled NPC pilots, Living Economy and Living Conflict on the test copy. Both Docker tests ran the simulation. Industry could take about a minute to populate on the busy world.
+All five saved characters across three accounts appeared in the launcher. After logout we checked the selected pilot's wallet balances, ship and location, the world identity, the skill row count and all character account assignments. All 810 original order IDs and 603 trade receipt keys remained. Database checks passed. The Market tests queried live prices without placing orders. Simulated stock changed during play.
 
-Windows Docker logged a Living Economy pulse that exceeded the five-second wait at shutdown. LU checkpointed without waiting for it and completed its save. Both Docker setups passed the Game and Market integrity checks after logout. We verified removal of the temporary Windows test certificates.
+## Observations and limits
 
-## Package and updater checks
+The Windows stock fixture initially lacked the certificate tooling. Restoring the dependency from the prepared test setup allowed the normal certificate check to pass. In one Windows session the client logged an Achievements badge error. It did not repeat in the stock Compose session. On both platforms LU sometimes checkpointed while an economy calculation was still running. Shutdown finished with no rejected writes reported. These checks cover login and save retention, not every background simulation step.
 
-Gameplay used the launcher source. The Linux package contains the same Proton component used in the in-game tests. Both packaged launchers passed offscreen startup, edition switching and exit checks for Native and Docker.
+## Packages and updates
 
-Local package tests exercised the 2.1.14 to 2.1.15 update on both operating systems. We interrupted startup, verified rollback, retried and checked that the launcher settings and playthrough profiles survived. These tests used local archives and isolated settings.
+Gameplay used launcher source. Both packaged launchers passed offscreen startup, switching between Classic and Living Universe, and shutdown checks in Native and Docker modes. Local update tests exercised rollback and retry from 2.1.15 to 2.1.16 on both platforms using isolated settings and the release archives.

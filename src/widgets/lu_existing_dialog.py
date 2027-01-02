@@ -1,7 +1,7 @@
 """Link an already prepared LU installation without running setup."""
 from pathlib import Path
 from PyQt6.QtCore import QEvent, QThread, pyqtSignal, Qt
-from PyQt6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton
+from PyQt6.QtWidgets import QCheckBox, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton
 from src.core.lu_authors import validate_existing_lu, verify_existing_lu_contents
 from src.core.lu_setup_hold import LinkLine, link_feedback, link_stamp, require_managed_pair
 from src.core.host import IS_LINUX
@@ -14,9 +14,15 @@ class _CheckExistingLU(QThread):
     def __init__(self, root, client, parent):
         super().__init__(parent)
         self.root, self.client = root, client
+        self.docker = False
 
     def run(self):
         try:
+            if self.docker:
+                from src.core.lu_docker_link import review
+                self.review = review(self.root, self.client)
+                self.result_ready.emit((self.review.selection, None))
+                return
             require_managed_pair(Path(self.root))
             result = validate_existing_lu(self.root, self.client)
             self.review = link_stamp(result.root, result.client)
@@ -25,7 +31,8 @@ class _CheckExistingLU(QThread):
                 raise ValueError("The selected installation changed while linking.")
             self.result_ready.emit((result, None))
         except Exception as error:
-            self.result_ready.emit((None, link_feedback(error, "linuxCheck" if IS_LINUX else "invalid")))
+            fallback = "dockerMismatch" if self.docker else ("linuxCheck" if IS_LINUX else "invalid")
+            self.result_ready.emit((None, link_feedback(error, fallback)))
 
 
 class ExistingLUDialog(QDialog):
@@ -41,6 +48,8 @@ class ExistingLUDialog(QDialog):
         self.check_folder = self.register_selection = None
         self._line = LinkLine("initial")
         box = QVBoxLayout(self)
+        self.docker = QCheckBox()
+        box.addWidget(self.docker)
         self.info = QLabel()
         self.info.setWordWrap(True)
         box.addWidget(self.info)
@@ -69,6 +78,8 @@ class ExistingLUDialog(QDialog):
         self.cancel = QPushButton()
         self.cancel.clicked.connect(self.reject)
         box.addWidget(self.cancel)
+        self.docker.toggled.connect(self._edited)
+        self.docker.toggled.connect(self.retranslate_ui)
         signal = getattr(getattr(parent, "_status_bar", None), "language_changed", None)
         if signal is not None:
             signal.connect(self.retranslate_ui)
@@ -122,9 +133,12 @@ class ExistingLUDialog(QDialog):
 
     def retranslate_ui(self):
         self.setWindowTitle(LinkLine("title"))
-        self.info.setText(LinkLine("linux" if IS_LINUX else "info"))
+        self.docker.setText(LinkLine("dockerLink"))
+        docker = self.docker.isChecked()
+        help_key = ("dockerLinuxHelp" if IS_LINUX else "dockerHelp") if docker else ("linux" if IS_LINUX else "info")
+        self.info.setText(LinkLine(help_key))
         for key, (label, edit, browse) in self._fields.items():
-            label.setText(LinkLine(key))
+            label.setText(LinkLine("dockerSetup" if key == "client" and docker and IS_LINUX else key))
             edit.setAccessibleName(label.text())
             browse.setText(LinkLine("browse"))
             browse.setAccessibleName(browse.text() + " " + label.text())
@@ -155,7 +169,7 @@ class ExistingLUDialog(QDialog):
                 _check_plain(selected / "server")
                 root = str(selected / "server")
                 self.root_edit.setText(root)
-            if IS_LINUX and self.client_edit.text().strip():
+            if IS_LINUX and not self.docker.isChecked() and self.client_edit.text().strip():
                 # A supplied folder is still required to match TQ_PATH.
                 from src.core.discovery import resolve_client_tq_path
                 chosen = Path(self.client_edit.text().strip())
@@ -182,9 +196,10 @@ class ExistingLUDialog(QDialog):
             self._show_line(link_feedback(error))
             return
         self.use_button.setEnabled(False)
-        self._show_line(LinkLine("checking"))
+        self._show_line(LinkLine("dockerChecking" if self.docker.isChecked() else "checking"))
         self._result, self._done = None, False
         self._worker = _CheckExistingLU(root, self.client_edit.text().strip(), self)
+        self._worker.docker = self.docker.isChecked()
         self._worker.revision = self._edit_revision
         self._worker.result_ready.connect(self._receive)
         self._worker.finished.connect(self._finished)

@@ -10,6 +10,7 @@ from PyQt6.QtTest import QTest
 from src.widgets.localized_dialogs import LocalizedFileDialog as QFileDialog
 
 from src import config
+from src.core.host import IS_LINUX
 from src.i18n import current_language, set_language
 from src.core.discovery import validate_docker_evejs_root, validate_evejs_root
 from src.core.runtime.docker_compose import PreflightReport
@@ -33,8 +34,15 @@ def _write_native_base_files(root: Path) -> None:
         path.touch()
 
 
+def _bind_linux_fixture(root):
+    if IS_LINUX:
+        from test_linux_installation import prepare_linux_installation
+        prepare_linux_installation(root.parent, root)
+
+
 def _write_fresh_native_static_data(root: Path) -> Path:
     _write_native_base_files(root)
+    _bind_linux_fixture(root)
     game_store = root / "_local" / "gameStore"
     (game_store / "data" / "accounts").mkdir(parents=True)
     (game_store / "manifest.json").write_text(
@@ -56,12 +64,13 @@ def test_native_validation_remains_strict_for_pristine_root(tmp_path: Path) -> N
     valid, diagnostic = validate_evejs_root(str(root))
 
     assert valid is False
-    assert "Missing" in diagnostic
+    assert (".evejs-linux.conf" if IS_LINUX else "Missing") in diagnostic
 
 
 def test_native_validation_still_accepts_existing_layout(tmp_path: Path) -> None:
     root = tmp_path / "native"
     _write_native_base_files(root)
+    _bind_linux_fixture(root)
     database = root / "_local" / "gameStore" / "gamestore.sqlite"
     database.parent.mkdir(parents=True)
     database.touch()
@@ -99,7 +108,8 @@ def test_native_validation_rejects_incomplete_static_data_without_database(
     valid, diagnostic = validate_evejs_root(str(root))
 
     assert valid is False
-    assert "game store" in diagnostic.casefold()
+    # A Windows layout alone is not a prepared Proton installation.
+    assert (".evejs-linux.conf" if IS_LINUX else "game store") in diagnostic.casefold()
 
 
 def test_docker_validation_accepts_pristine_compose_root(tmp_path: Path) -> None:
@@ -269,7 +279,7 @@ def test_wizard_explains_runtime_compose_and_advanced_project_defaults(
     (root / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
     wizard = SetupWizard()
 
-    assert "directly on Windows" in wizard._backend_help.text()
+    assert ("prepared Linux installation" if IS_LINUX else "directly on Windows") in wizard._backend_help.text()
     assert "does not move characters" in wizard._runtime_data_notice.text()
 
     wizard._stack.setCurrentIndex(1)
@@ -278,7 +288,7 @@ def test_wizard_explains_runtime_compose_and_advanced_project_defaults(
     )
     wizard._path_input.setText(str(root))
 
-    assert "Docker Desktop" in wizard._backend_help.text()
+    assert ("Docker Engine" if IS_LINUX else "Docker Desktop") in wizard._backend_help.text()
     assert "leave this blank" in wizard._compose_help.text().casefold()
     assert str(root / "compose.yaml") in wizard._compose_resolved.text()
     assert "(automatic)" in wizard._compose_resolved.text()
@@ -390,6 +400,7 @@ def test_wizard_docker_pristine_flow_preflights_then_persists_exact_draft(
         f'set "EVEJS_CLIENT_PATH={tq}"\n',
         encoding="utf-8",
     )
+    _bind_linux_fixture(root)
     observed: list[QThread] = []
 
     class Inspector:

@@ -124,6 +124,7 @@ class ComposeTarget:
     project_directory: Path
     project_name: str | None = None
     override_files: tuple[Path, ...] = ()
+    lu_link: str = ""
 
     def __post_init__(self) -> None:
         if not _is_absolute(self.compose_file) or not _is_absolute(self.project_directory):
@@ -345,12 +346,15 @@ class ComposeInspector:
             diagnostics.append("Safe local endpoints and effective mounts validated.")
 
             try:
+                if target.lu_link:
+                    from ..lu_docker_link import _storage
+                    self._lu_verified = None
+                    if _storage(target, config) != target.lu_link.partition(":")[0]:
+                        return PreflightReport.failed(PreflightFailureKind.INSPECT_FAILED)
                 records = self.status(target, expected=set(config.services) | {"init"})
             except (
                 DockerCommandError,
-                DockerStructuredOutputError,
-                ComposeValidationError,
-                json.JSONDecodeError,
+                ValueError,
             ):
                 return PreflightReport.failed(PreflightFailureKind.INSPECT_FAILED)
             diagnostics.append("Compose service records inspected.")
@@ -380,6 +384,8 @@ class ComposeInspector:
             parser=parse_ps_output,
         )
         found = {record.service: record for record in records if not record.one_off}
+        if len(found) != sum(not record.one_off for record in records):
+            raise ComposeValidationError("Cannot identify a unique Compose service container.")
         for service in _REQUIRED_SERVICES.union(expected):
             found.setdefault(service, ContainerRecord.absent(service))
         # Compose labels `run` containers with their source service. Keep a
@@ -389,6 +395,9 @@ class ComposeInspector:
             for record in records
             if record.one_off and record.raw_state not in {"created", "exited", "dead"}
         )
+        if target.lu_link:
+            from ..lu_docker_link import check_runtime
+            check_runtime(self, self._runner, target, found)
         return MappingProxyType(found)
 
     def container_runtime_identity(

@@ -24,7 +24,13 @@ def require_docker_runtime(request, installation, *, inspector=None):
     endpoints = report.config.endpoints
     # The proven 3396210 patch has fixed gateway/XMPP addresses. Game, image,
     # proxy and Market host ports come from the selected Compose observation.
-    if ((endpoints.assets.host, endpoints.assets.port) != ('127.0.0.1', 26003)
+    # Upstream LU Compose serves both TLS names on one published port.
+    # Launcher-created projects have separate gateway and CDN bindings.
+    shared = (probe.target.lu_link and probe.target.compose_file.name == "compose.yaml"
+              and installation.build == 3724492 and endpoints.assets.target == 26003
+              and endpoints.assets.port == installation.cdn_port)
+    gateway = installation.cdn_port if shared else 26003
+    if ((endpoints.assets.host, endpoints.assets.port) != ('127.0.0.1', gateway)
             or (endpoints.xmpp.host, endpoints.xmpp.port) != ('127.0.0.1', 5222)):
         raise LinuxSetupError('The prepared Linux client requires Docker assets at 127.0.0.1:26003 and XMPP at 127.0.0.1:5222.')
     actual = selected.container_tcp_publications(probe.target, before.record, before.container_id)
@@ -32,7 +38,7 @@ def require_docker_runtime(request, installation, *, inspector=None):
         if endpoint not in actual:
             raise LinuxSetupError('The running Docker container does not publish its observed client endpoints. Recreate the selected Compose services.')
     cdn = [endpoint for endpoint in actual if endpoint.host == '127.0.0.1'
-           and endpoint.port == installation.cdn_port and endpoint.target in (443, 8443)]
+           and endpoint.port == installation.cdn_port and endpoint.target in ((26003,) if shared else (443, 8443))]
     if len(cdn) != 1:
         raise LinuxSetupError(f'Publish the selected Docker server CDN on 127.0.0.1:{installation.cdn_port}, matching the selected EVE client.')
     lu = (probe.target.project_directory / "config/lu-version.json").is_file()

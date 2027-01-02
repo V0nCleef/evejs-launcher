@@ -18,6 +18,7 @@ WORLD_DEFAULTS = {
     "docker_control_policy": "connect_only", "docker_keep_running_on_exit": True,
     "lu_docker_previous_root": "", "lu_docker_previous_image": "",
     "lu_docker_transaction_id": "",
+    "lu_docker_link": "",
     "server_mode": "modded", "server_start_preference": "ask",
     "auto_start_server": False, "auto_start_market": False,
     "auto_login_enabled": True, "stagger_delay_sec": 3,
@@ -73,6 +74,11 @@ def _settings(values):
                          ("server_mode", {"modded","vanilla"})):
         if result[key] not in options:
             result[key] = WORLD_DEFAULTS[key]
+    if result["lu_docker_link"]:
+        if (result["runtime_backend"] != "docker_compose" or result["installation_kind"] != "living_universe"
+                or result["lu_source_mode"] != "existing" or result["docker_control_policy"] != "connect_only"
+                or not result["docker_keep_running_on_exit"]):
+            raise InstallationProfileError("Keep the linked LU Docker world in Connect-only mode.")
     return result
 
 
@@ -127,6 +133,10 @@ def sync_active_profile(cfg: dict) -> dict:
     active = result["active_installation_profile"]
     for entry in result["installation_profiles"]:
         if entry["id"] == active:
+            existing = entry["settings"]
+            if existing["lu_docker_link"] and any(values[k] != existing[k] for k in (
+                    "lu_docker_link", "docker_project_name", "docker_compose_file", "evejs_root")):
+                raise InstallationProfileError("Link the other Docker world separately to keep its save and Market together.")
             entry["settings"] = values
     result.update(deepcopy(values))
     _unique(result["installation_profiles"])

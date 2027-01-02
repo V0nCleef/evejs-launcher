@@ -151,6 +151,7 @@ class SettingsPage(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._docker_preflight_token = 0
+        self._lu_link = ""
         self._pending_docker_request: DockerPreflightRequest | None = None
         self._validated_docker_fingerprint: str | None = None
         self._save_after_docker_preflight = False
@@ -1381,7 +1382,11 @@ class SettingsPage(QWidget):
         """Populate the form from the persisted config."""
         cfg = config.load()
         self._load_startup_installation_choices(cfg)
-        self.restore_lu_project_btn.setVisible(cfg.get("installation_kind") == "living_universe")
+        self._lu_link = cfg.get("lu_docker_link", "")
+        self.restore_lu_project_btn.setVisible(cfg.get("installation_kind") == "living_universe" and not self._lu_link)
+        for field in (self.runtime_backend_combo, self.docker_policy_combo, self.docker_project_edit,
+                      self.docker_compose_edit.parentWidget(), self.evejs_root_edit.parentWidget()):
+            field.setEnabled(not self._lu_link)
         self._set_combo_data(self.close_behavior_combo, cfg.get("close_behavior", "ask"))
 
         self.evejs_root_edit.setText(str(cfg.get("evejs_root", "")))
@@ -1758,6 +1763,7 @@ class SettingsPage(QWidget):
             ),
             keep_running_on_exit=self.docker_keep_running_toggle.isChecked(),
             client_path=self.client_path_edit.text(),
+            lu_link=self._lu_link,
         )
 
     def _restore_lu_project(self) -> None:

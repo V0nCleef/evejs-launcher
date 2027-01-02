@@ -1844,6 +1844,7 @@ class MainWindow(QMainWindow):
                 self._cfg.get("docker_keep_running_on_exit", True)
             ),
             client_path=str(self._cfg.get("client_path", "")),
+            lu_link=self._cfg.get("lu_docker_link", ""),
         )
 
     def _docker_target_identity(self) -> tuple[object, ...]:

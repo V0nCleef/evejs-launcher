@@ -2,7 +2,11 @@
 
 ## Changelog
 
-## v2.1.15 · Linux Achievements (unreleased)
+## v2.1.16 · Link existing Living Universe Docker worlds
+
+- Choose **Use existing LU setup** and tick **Docker** to link an existing local Compose project on Windows or Linux. Start and stop it in Docker. The launcher connects to the original Game and Market without running setup or replacing their volume.
+
+## v2.1.15 · Linux Achievements
 
 - Fixed a Linux connection issue that could leave Achievements showing a score and “Failed to load achievements” together. The fix applies to Native and Docker clients using the local HTTPS service on port 8443.
 - Close EVE and launch it again from the updated launcher. You can keep your existing playthrough and client files.

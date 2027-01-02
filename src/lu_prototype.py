@@ -939,12 +939,16 @@ class LivingUniverseLauncher(MainWindow):
             reason = setup_rejection(self._installation_bar)
             if reason or self._close_in_progress:
                 return LinkLine("closing" if self._close_in_progress else "busy")
-            before = link_available(self._cfg, registry, root)
+            from src.core.lu_docker_link import DockerReview
+            docker = isinstance(reviewed, DockerReview)
+            before = link_available(self._cfg, registry, root, docker=docker)
             from src.core.edition_clients import reject_other_edition
             reject_other_edition(before, client, True)
             settings = dict(WORLD_DEFAULTS, evejs_root=root, client_path=client, runtime_backend="native",
                             installation_kind="living_universe", lu_source_mode="existing")
-            if IS_LINUX:
+            if docker:
+                settings.update(reviewed.settings(before))
+            elif IS_LINUX:
                 binding = platform_binding(root, client)
                 if binding != reviewed[-1]:
                     return LinkLine("linuxCheck")
@@ -959,7 +963,7 @@ class LivingUniverseLauncher(MainWindow):
                 return LinkLine("stale")
             # No nested event loop, installer dispatch or edit to any prior row.
             recheck_link(root, client, source_mode=source_mode, docker_settings=docker_settings, reviewed=reviewed)
-            link_available(self._cfg, registry, root)
+            link_available(self._cfg, registry, root, docker=docker)
             try:
                 config.save(result)
             except OSError:
@@ -993,7 +997,7 @@ class LivingUniverseLauncher(MainWindow):
             return
         from src.core.edition_clients import choices
         dialog = ExistingLUDialog(self, client="", clients=choices(self._cfg, True))
-        dialog.check_folder = lambda root: link_available(self._cfg, registry, root)
+        dialog.check_folder = lambda root: link_available(self._cfg, registry, root, docker=dialog.docker.isChecked())
         dialog.register_selection = lambda root, client, reviewed: self._register_lu_installation(
             root, client, source_mode="existing", reviewed=reviewed, registry=registry)
         dialog.exec()

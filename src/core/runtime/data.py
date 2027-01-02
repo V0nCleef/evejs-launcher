@@ -222,7 +222,7 @@ class DockerExportDataSource:
         # LU images do not ship the legacy Config Editor. A missing or
         # newer base-version record must never send LU to database-export.
         if (release in SHARED_STORE_EVEJS_VERSIONS
-                or self.target.compose_file.name.casefold() == _LU_COMPOSE_FILE):
+                or self.target.lu_link or self.target.compose_file.name.casefold() == _LU_COMPOSE_FILE):
             from .. import pilot_skills
             if pilot_skills.wanted(requested_id):
                 def checked(payload):
@@ -364,7 +364,7 @@ class DockerExportDataSource:
                 script = pilot_skills.display_script(DISPLAY_SCRIPT)
             command = (*prefix, "-e", "NODE_OPTIONS=", "server", "node", "-e", script)
             return command if char_id is None else (*command, str(char_id))
-        if self.target.compose_file.name.casefold() == _LU_COMPOSE_FILE:
+        if self.target.lu_link or self.target.compose_file.name.casefold() == _LU_COMPOSE_FILE:
             raise DataSourceError("export_unsupported", "Use the Living Universe read-only character query.")
         command = (
             *prefix,

@@ -42,6 +42,36 @@ def test_exact_container_publications_and_tls_are_required(runtime):
     assert inspector.preflight_calls == 2
 
 
+@pytest.mark.parametrize("port", [443, 8443])
+def test_linked_lu_single_https_publication_checks_both_names(runtime, monkeypatch, port):
+    from contextlib import nullcontext
+    from src.core.runtime.data import docker_project_identity
+    request, installation, inspector, actual = runtime
+    probe = request.docker_auto_login_probe
+    target = replace(probe.target, lu_link="data:"+"a"*64)
+    installation.cdn_port, installation.build = port, 3724492
+    config = inspector.report.config
+    assets = replace(config.endpoints.assets, port=port)
+    config = replace(config, endpoints=replace(config.endpoints, assets=assets))
+    inspector.report = replace(inspector.report, config=config)
+    request.docker_auto_login_probe = replace(probe, target=target)
+    request.launch_context = replace(request.launch_context, target_identity=docker_project_identity(
+        target, config.project_name, config=config))
+    actual[3] = assets
+    actual.pop()
+    names = []
+    def handshake(connection, *, server_hostname):
+        names.append(server_hostname)
+        return nullcontext()
+    monkeypatch.setattr(docker_client, "local_ca_context", lambda ca: SimpleNamespace(wrap_socket=handshake))
+    docker_client.require_docker_runtime(request, installation, inspector=inspector)
+    assert names == ["localhost", "dev-public-gateway.evetech.net", "localhost"]
+    inspector.runtime_identities.append(request.docker_auto_login_probe.expected_game_runtime_identity)
+    actual[3] = replace(assets, target=8443)
+    with pytest.raises(LinuxSetupError, match="does not publish"):
+        docker_client.require_docker_runtime(request, installation, inspector=inspector)
+
+
 def test_busy_lu_allows_slow_proxy_and_tls_without_changing_endpoint_identity(runtime, monkeypatch):
     request, installation, inspector, _ = runtime
     root = request.docker_auto_login_probe.target.project_directory
